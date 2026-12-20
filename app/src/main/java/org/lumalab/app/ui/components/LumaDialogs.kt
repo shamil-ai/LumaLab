@@ -1,0 +1,3565 @@
+package org.lumalab.app.ui.components
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import kotlinx.coroutines.delay
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.shape.CircleShape
+import org.lumalab.app.engine.CustomAssetLibrary
+
+import android.graphics.Bitmap
+import android.graphics.Typeface
+import android.util.LruCache
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.lumalab.app.LumaLabApplication
+import org.lumalab.app.R
+import org.lumalab.app.engine.AssetMediaItem
+import org.lumalab.app.engine.BitmapUtils
+import org.lumalab.app.engine.BundledAssetManager
+import org.lumalab.app.engine.CanvasRenderer
+import org.lumalab.app.engine.FontManager
+import org.lumalab.app.engine.PixelLabStorage
+import org.lumalab.app.engine.PlabTextStyle
+import org.lumalab.app.engine.ProjectSerializer
+import org.lumalab.app.model.*
+import org.lumalab.app.ui.icons.LumaLabIcons
+import org.lumalab.app.ui.icons.PixelLabIcon
+import org.lumalab.app.ui.theme.FlatHDivider
+import org.lumalab.app.ui.theme.FlatVDivider
+import org.lumalab.app.ui.theme.LumaColors
+import org.lumalab.app.ui.theme.PixelLabDialogBox
+import kotlin.math.hypot
+import org.lumalab.app.ui.theme.PixelLabFlatButton
+import org.lumalab.app.ui.theme.PixelLabRedCapHeader
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+internal fun PixelLabUnderlinedField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(label, color = LumaColors.TextMuted, fontSize = 11.sp)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+            cursorBrush = SolidColor(LumaColors.AccentBlue),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 5.dp)
+        )
+        Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(LumaColors.AccentBlue))
+    }
+}
+
+@Composable
+internal fun PixelLabDialogActions(
+    cancelLabel: String = "CANCEL",
+    okLabel: String = "OK",
+    onCancel: () -> Unit,
+    onOk: () -> Unit
+) {
+    FlatHDivider()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .clickable(onClick = onCancel)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            PixelLabIcon(R.drawable.pl_cancel, null, LumaColors.TextSecondary, Modifier.size(13.dp))
+            Text(
+                text = cancelLabel,
+                color = LumaColors.TextSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clickable(onClick = onOk)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            PixelLabIcon(R.drawable.pl_done, null, LumaColors.AccentBlue, Modifier.size(14.dp))
+            Text(
+                text = okLabel,
+                color = LumaColors.AccentBlue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+fun TextEditDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var value by remember(initialText) { mutableStateOf(initialText) }
+    var isUpper by remember { mutableStateOf(false) }
+
+    RootFullScreenOverlay(onBack = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox(modifier = Modifier.heightIn(max = 560.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Edit Text",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(if (isUpper) LumaColors.SliderBlue else LumaColors.SubtleBox)
+                                .border(1.dp, if (isUpper) LumaColors.AccentBlue else LumaColors.Divider)
+                                .clickable {
+                                    isUpper = !isUpper
+                                    value = if (isUpper) value.uppercase(Locale.getDefault())
+                                    else value.lowercase(Locale.getDefault())
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(LumaLabIcons.UpperCaseTT, "Toggle Case", tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(LumaColors.SubtleBox)
+                                .border(1.dp, LumaColors.Divider)
+                                .clickable { value = "" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PixelLabIcon(R.drawable.pl_controls_delete, "Clear Text", LumaColors.Danger, Modifier.size(16.dp))
+                        }
+                    }
+                }
+                FlatHDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp)
+                ) {
+                    BasicTextField(
+                        value = value,
+                        onValueChange = { value = it },
+                        textStyle = TextStyle(color = Color.White, fontSize = 15.sp, textDirection = androidx.compose.ui.text.style.TextDirection.Content),
+                        cursorBrush = SolidColor(LumaColors.AccentBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 96.dp, max = 180.dp)
+                            .background(LumaColors.RowBg)
+                            .border(1.dp, LumaColors.Divider)
+                            .padding(10.dp)
+                    )
+                }
+                PixelLabDialogActions(onCancel = onDismiss, onOk = { onConfirm(value) })
+            }
+        }
+    }
+}
+
+private sealed interface FontListItem {
+    val itemKey: String
+    data class Header(val title: String, val occurrence: Int = 0) : FontListItem {
+        override val itemKey: String = "hdr:$title:$occurrence"
+    }
+    data class Row(val entry: FontEntry) : FontListItem {
+        override val itemKey: String = "fnt:${entry.key}"
+    }
+}
+
+/**
+ * Full-Screen PixelLab Font Dialog (#000000):
+ * - Header: `─── Font Dialog ───` with red end caps
+ * - Live preview of selected text in highlighted font + two blue teardrop selection handles underneath
+ * - 3 full-width tabs with white active bottom underline: FONTS | MY FONTS | RECENT
+ * - Full-width search... box on left + [Add Font File (+T)] & [Add Font Folder (+📁)] on right
+ * - Full-width stacked thin-bordered rows (#262626) rendering each font's name in its own Typeface with category headers
+ * - Fixed bottom bar: CANCEL (left half) | OK (right half)
+ */
+@Composable
+fun FontPickerDialog(
+    bundledFonts: List<FontEntry>,
+    userCustomFonts: List<FontEntry>,
+    recentKeys: List<String>,
+    selectedFontKey: String,
+    sampleText: String,
+    isScanningFonts: Boolean = false,
+    scannedFontCount: Int = 0,
+    hasAllFilesAccess: Boolean = true,
+    onRescanFonts: (silent: Boolean) -> Unit = {},
+    onSelectFont: (fontKey: String, selStart: Int, selEnd: Int) -> Unit,
+    onAddFontFile: () -> Unit,
+    onAddFontFolder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var tabIndex by remember { mutableIntStateOf(1) } // 1=MY FONTS, 2=RECENT, 3=STARRED
+    val fontFavPrefs = remember(context) {
+        context.getSharedPreferences("lumalab_font_favorites", android.content.Context.MODE_PRIVATE)
+    }
+    var favoriteFontKeys by remember {
+        val raw = fontFavPrefs.getString("fav_font_keys", "") ?: ""
+        mutableStateOf(raw.split("|").filter { it.isNotBlank() })
+    }
+    val favoriteFontSet = remember(favoriteFontKeys) { favoriteFontKeys.toHashSet() }
+    fun toggleFontFavorite(key: String) {
+        val next = if (key in favoriteFontSet) favoriteFontKeys.filterNot { it == key } else listOf(key) + favoriteFontKeys
+        favoriteFontKeys = next
+        fontFavPrefs.edit().putString("fav_font_keys", next.joinToString("|")).apply()
+    }
+    var query by remember { mutableStateOf("") }
+    var highlightedKey by remember(selectedFontKey) { mutableStateOf(selectedFontKey) }
+
+    // Separate two-level category selections for FONTS (tab 0) and MY FONTS (tab 1)
+    var fontsLang by remember { mutableStateOf("All") }
+    var fontsStyle by remember { mutableStateOf("All") }
+    var myFontsLang by remember { mutableStateOf("All") }
+    var myFontsStyle by remember { mutableStateOf("All") }
+
+    val activeLang = if (tabIndex == 0) fontsLang else myFontsLang
+    val activeStyle = if (tabIndex == 0) fontsStyle else myFontsStyle
+
+    LaunchedEffect(Unit) {
+        if (userCustomFonts.isEmpty() && !isScanningFonts) {
+            onRescanFonts(true)
+        }
+    }
+
+    val previewStr = remember(sampleText) { sampleText.ifBlank { "New Text" } }
+    val textLen = previewStr.length.coerceAtLeast(1)
+    var selStart by remember(previewStr) { mutableIntStateOf(0) }
+    var selEnd by remember(previewStr) { mutableIntStateOf(textLen) }
+
+    val previewTypeface by produceState<Typeface?>(
+        initialValue = FontManager.getCachedBaseTypefaceOrNull(highlightedKey),
+        key1 = highlightedKey
+    ) {
+        value = FontManager.loadTypefaceAsync(highlightedKey)
+    }
+
+    val allLookup = remember(bundledFonts, userCustomFonts) {
+        (bundledFonts + userCustomFonts).associateBy { it.key }
+    }
+
+    val activeTabBase = remember(bundledFonts, userCustomFonts, recentKeys, favoriteFontKeys, tabIndex, allLookup) {
+        val raw = when (tabIndex) {
+            0 -> bundledFonts
+            1 -> userCustomFonts
+            3 -> favoriteFontKeys.mapNotNull { allLookup[it] }
+            else -> recentKeys.mapNotNull { allLookup[it] }
+        }
+        raw.distinctBy { it.key }
+    }
+
+    val queryMatchedBase = remember(activeTabBase, query) {
+        if (query.isBlank()) activeTabBase else activeTabBase.filter {
+            it.displayName.contains(query, ignoreCase = true) ||
+                it.folderGroup.contains(query, ignoreCase = true) ||
+                it.folderSubtitle.contains(query, ignoreCase = true) ||
+                it.languageCategory.contains(query, ignoreCase = true) ||
+                it.styleCategory.contains(query, ignoreCase = true)
+        }
+    }
+
+    val languageCounts = remember(queryMatchedBase, tabIndex) {
+        if (tabIndex == 2) emptyMap()
+        else {
+            val map = HashMap<String, Int>(12)
+            for (f in queryMatchedBase) {
+                map[f.languageCategory] = (map[f.languageCategory] ?: 0) + 1
+            }
+            map
+        }
+    }
+
+    val langFiltered = remember(queryMatchedBase, activeLang, tabIndex) {
+        if (tabIndex == 2 || activeLang == "All") queryMatchedBase
+        else queryMatchedBase.filter { it.languageCategory == activeLang }
+    }
+
+    val styleCounts = remember(langFiltered, tabIndex) {
+        if (tabIndex == 2) emptyMap()
+        else {
+            val map = HashMap<String, Int>(16)
+            for (f in langFiltered) {
+                map[f.styleCategory] = (map[f.styleCategory] ?: 0) + 1
+            }
+            map
+        }
+    }
+
+    val listItems = remember(langFiltered, activeStyle, tabIndex, query, activeLang) {
+        val filtered = if (tabIndex == 2 || activeStyle == "All") langFiltered
+        else langFiltered.filter { it.styleCategory == activeStyle }
+
+        if (tabIndex == 0 && query.isBlank() && activeLang == "All" && activeStyle == "All") {
+            val out = ArrayList<FontListItem>(filtered.size + 16)
+            val headerCounts = HashMap<String, Int>(16)
+            var lastGroup: String? = null
+            for (f in filtered) {
+                if (f.folderGroup != lastGroup) {
+                    lastGroup = f.folderGroup
+                    val occ = headerCounts[f.folderGroup] ?: 0
+                    headerCounts[f.folderGroup] = occ + 1
+                    out.add(FontListItem.Header(f.folderGroup, occ))
+                }
+                out.add(FontListItem.Row(f))
+            }
+            out
+        } else {
+            filtered.map { FontListItem.Row(it) }
+        }
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(tabIndex, activeLang, activeStyle, query) {
+        if (listItems.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    val safeS = selStart.coerceIn(0, (textLen - 1).coerceAtLeast(0))
+    val safeE = selEnd.coerceIn(safeS, textLen).coerceAtLeast((safeS + 1).coerceAtMost(textLen))
+    val isPartial = safeS > 0 || safeE < textLen
+
+    LumaFullScreenScaffoldOverlay(
+        onBack = onDismiss,
+        containerColor = LumaColors.PureBlack,
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(LumaColors.PureBlack)
+            ) {
+                Spacer(modifier = Modifier.height(4.dp))
+                PixelLabRedCapHeader("Font Dialog")
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(LumaColors.PureBlack)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CharacterAnchoredTextSelection(
+                        text = previewStr,
+                        startIndex = safeS,
+                        endIndex = safeE,
+                        fontSize = 20.sp,
+                        fontFamily = previewTypeface?.let { FontFamily(it) } ?: FontFamily.Default,
+                        onRangeChange = { s, e -> selStart = s; selEnd = e }
+                    )
+
+                    if (isPartial) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Selection: \"${previewStr.substring(safeS, safeE)}\"",
+                                color = LumaColors.AccentBlue,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Select All",
+                                color = LumaColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clickable { selStart = 0; selEnd = textLen }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                FlatHDivider()
+
+                val myFontsLabel = if (userCustomFonts.isNotEmpty()) "MY FONTS (${userCustomFonts.size})" else "MY FONTS"
+                val starLabel = if (favoriteFontKeys.isNotEmpty()) "★ ${favoriteFontKeys.size}" else "★"
+                val fontTabDefs = listOf(
+                    Triple(3, starLabel, 0.65f),
+                    Triple(1, myFontsLabel, 1.55f),
+                    Triple(2, "RECENT", 0.90f)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .background(LumaColors.PureBlack)
+                ) {
+                    fontTabDefs.forEach { (tIdx, label, wt) ->
+                        val active = tabIndex == tIdx
+                        val isStarTab = tIdx == 3
+                        Box(
+                            modifier = Modifier
+                                .weight(wt)
+                                .fillMaxHeight()
+                                .clickable { tabIndex = tIdx }
+                        ) {
+                            Text(
+                                text = label,
+                                color = when {
+                                    isStarTab && (active || favoriteFontKeys.isNotEmpty()) -> Color(0xFFFACC15)
+                                    active -> Color.White
+                                    else -> LumaColors.TextMuted
+                                },
+                                fontSize = if (isStarTab) 13.5.sp else 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.align(Alignment.Center).padding(horizontal = 3.dp)
+                            )
+                            if (active) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .background(if (isStarTab) Color(0xFFFACC15) else Color.White)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(LumaColors.PureBlack)
+                    .imePadding()
+            ) {
+                FlatHDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(LumaColors.PureBlack)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("CANCEL", color = LumaColors.TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    FlatVDivider()
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable { onSelectFont(highlightedKey, safeS, safeE) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("OK", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    ) {
+        Column(modifier = Modifier.fillMaxSize().background(LumaColors.PureBlack)) {
+            FlatHDivider()
+
+            // Full-width search... box on left + [Add Font File (+T)] & [Add Font Folder (+📁)] on right
+            GetFontsGuideBanner()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .background(LumaColors.RowBg)
+                        .border(1.dp, LumaColors.Divider)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PixelLabIcon(R.drawable.pl_search_24, "Search", LumaColors.TextMuted, Modifier.size(16.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text("search...", color = LumaColors.TextMuted, fontSize = 13.sp)
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                            cursorBrush = SolidColor(LumaColors.AccentBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        Icon(
+                            LumaLabIcons.Close,
+                            "Clear",
+                            tint = LumaColors.TextMuted,
+                            modifier = Modifier.size(16.dp).clickable { query = "" }
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(LumaColors.SubtleBox)
+                        .border(1.dp, LumaColors.Divider)
+                        .clickable { onRescanFonts(false) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    PixelLabIcon(R.drawable.pl_reset_24, "Rescan Fonts", Color.White, Modifier.size(18.dp))
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(LumaColors.SubtleBox)
+                        .border(1.dp, LumaColors.Divider)
+                        .clickable(onClick = onAddFontFile),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PixelLabIcon(R.drawable.pl_add_file, "Add Font File", Color.White, Modifier.size(20.dp))
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(LumaColors.SubtleBox)
+                        .border(1.dp, LumaColors.Divider)
+                        .clickable(onClick = onAddFontFolder),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PixelLabIcon(R.drawable.pl_add_folder, "Add Font Folder", Color.White, Modifier.size(20.dp))
+                }
+            }
+
+            if (tabIndex == 0 || tabIndex == 1) {
+                // Row 1: Top Horizontal Chip Bar — Languages (with live counts)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val totalLangCount = queryMatchedBase.size
+                    FontCategories.LANGUAGES.forEach { lang ->
+                        val count = if (lang == "All") totalLangCount else (languageCounts[lang] ?: 0)
+                        val selected = activeLang == lang
+                        if (lang != "All" && count == 0 && !selected) return@forEach
+                        FontCategoryChip(
+                            label = "$lang ($count)",
+                            selected = selected,
+                            dimmed = count == 0 && !selected,
+                            isPrimaryRow = true,
+                            onClick = {
+                                if (tabIndex == 0) {
+                                    if (fontsLang != lang) {
+                                        fontsLang = lang
+                                        fontsStyle = "All"
+                                    }
+                                } else {
+                                    if (myFontsLang != lang) {
+                                        myFontsLang = lang
+                                        myFontsStyle = "All"
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                // Row 2: Sub-Category Horizontal Chip Bar — Styles for Selected Language (with live counts)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, top = 3.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val totalStyleCount = langFiltered.size
+                    FontCategories.STYLES.forEach { style ->
+                        val count = if (style == "All") totalStyleCount else (styleCounts[style] ?: 0)
+                        val selected = activeStyle == style
+                        if (style != "All" && count == 0 && !selected) return@forEach
+                        FontCategoryChip(
+                            label = "$style ($count)",
+                            selected = selected,
+                            dimmed = count == 0 && !selected,
+                            isPrimaryRow = false,
+                            onClick = {
+                                if (tabIndex == 0) fontsStyle = style else myFontsStyle = style
+                            }
+                        )
+                    }
+                }
+
+                FlatHDivider()
+            }
+
+            if (tabIndex == 1 && !hasAllFilesAccess) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .background(Color(0xFF1E293B))
+                        .border(1.dp, Color(0xFF38BDF8))
+                        .clickable {
+                            runCatching { context.startActivity(PixelLabStorage.buildManageStorageIntent(context)) }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Grant All Files Access to load all phone fonts",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("ALLOW", color = Color(0xFF38BDF8), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (tabIndex == 1 && isScanningFonts) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = Color(0xFF38BDF8),
+                        trackColor = Color(0xFF1F2937)
+                    )
+                    Text(
+                        text = "Scanning phone fonts... ($scannedFontCount found)",
+                        color = Color(0xFF38BDF8),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            // Full-width stacked thin-bordered rows (#262626) with category headers
+            if (listItems.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = when {
+                            tabIndex == 3 -> "Tap ☆ on any font to save it to Favorites."
+                            tabIndex == 2 -> "No recently used fonts yet."
+                            tabIndex == 1 && userCustomFonts.isEmpty() ->
+                                if (isScanningFonts) "Scanning phone storage for fonts..." else "No fonts found yet. Tap ↻ or +T to import .ttf/.otf/.woff"
+                            query.isNotBlank() -> "No fonts match \"$query\""
+                            activeLang != "All" || activeStyle != "All" ->
+                                "No $activeLang${if (activeStyle != "All") " • $activeStyle" else ""} fonts found"
+                            else -> "No fonts available"
+                        },
+                        color = LumaColors.TextMuted,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(24.dp)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(
+                        items = listItems,
+                        key = { it.itemKey },
+                        contentType = { if (it is FontListItem.Header) 0 else 1 }
+                    ) { item ->
+                        when (item) {
+                            is FontListItem.Header -> {
+                                Text(
+                                    text = item.title,
+                                    color = LumaColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp, bottom = 2.dp, start = 2.dp)
+                                )
+                            }
+                            is FontListItem.Row -> {
+                                Box(modifier = Modifier.fillMaxWidth()) {
+
+                                FontPickerRow(
+                                    entry = item.entry,
+                                    isSelected = item.entry.key == highlightedKey,
+                                    onHighlight = { highlightedKey = item.entry.key }
+                                )
+                            
+                                    val isFontStarred = item.entry.key in favoriteFontSet
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .padding(end = 34.dp)
+                                            .size(38.dp)
+                                            .clickable { toggleFontFavorite(item.entry.key) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (isFontStarred) "★" else "☆",
+                                            color = if (isFontStarred) Color(0xFFFACC15) else Color(0xFF64748B),
+                                            fontSize = 20.sp
+                                        )
+                                    }
+                                }
+}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FontPickerRow(
+    entry: FontEntry,
+    isSelected: Boolean,
+    onHighlight: () -> Unit
+) {
+    val tf by produceState<Typeface?>(
+        initialValue = FontManager.getCachedBaseTypefaceOrNull(entry.key),
+        key1 = entry.key
+    ) {
+        value = FontManager.loadTypefaceAsync(entry.key)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (isSelected) Color(0xFF142236) else LumaColors.PureBlack)
+            .border(1.dp, if (isSelected) LumaColors.AccentBlue else LumaColors.Divider)
+            .clickable(onClick = onHighlight)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.displayName,
+                color = Color.White,
+                fontSize = 18.sp,
+                fontFamily = tf?.let { FontFamily(it) } ?: FontFamily.Default,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val subParts = if (entry.isCustom) {
+                listOf(entry.languageCategory, entry.styleCategory, entry.formatLabel, entry.folderSubtitle)
+            } else {
+                listOf(entry.languageCategory, entry.styleCategory)
+            }
+            val sub = subParts.filter { it.isNotBlank() }.joinToString(" • ")
+            if (sub.isNotBlank()) {
+                Text(
+                    text = sub,
+                    color = LumaColors.TextMuted,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (isSelected) {
+            Icon(LumaLabIcons.Check, "Selected", tint = LumaColors.AccentBlue, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun FontCategoryChip(
+    label: String,
+    selected: Boolean,
+    dimmed: Boolean,
+    isPrimaryRow: Boolean,
+    onClick: () -> Unit
+) {
+    val bgColor = when {
+        selected && isPrimaryRow -> LumaColors.AccentBlue
+        selected -> Color(0xFF142236)
+        else -> LumaColors.RowBg
+    }
+    val borderColor = when {
+        selected -> LumaColors.AccentBlue
+        else -> LumaColors.Divider
+    }
+    val textColor = when {
+        selected -> Color.White
+        dimmed -> LumaColors.TextMuted.copy(alpha = 0.5f)
+        else -> LumaColors.TextSecondary
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (isPrimaryRow) 11.dp else 10.dp, vertical = if (isPrimaryRow) 6.dp else 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = if (isPrimaryRow) 11.5.sp else 11.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+private data class AssetFolderGroup(
+    val name: String,
+    val items: List<AssetMediaItem>
+)
+
+@Composable
+private fun AssetFolderCard(
+    folder: AssetFolderGroup,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val previews = remember(folder.items) { folder.items.take(4) }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF171B26))
+            .border(1.dp, Color(0xFF2B3245), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // 2x2 mini preview collage
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1.18f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF6E7687))
+                .padding(4.dp)
+        ) {
+            if (previews.size == 1) {
+                AsyncAssetThumbCard(
+                    thumbAssetPath = previews[0].thumbAssetPath,
+                    onClick = onClick,
+                    modifier = Modifier.fillMaxSize(),
+                    bgColor = Color(0xFF7B8394),
+                    contentScale = ContentScale.Fit,
+                    innerPadding = 4.dp,
+                    cornerRadius = 6.dp
+                )
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        for (c in 0..1) {
+                            val p = previews.getOrNull(c)
+                            if (p != null) {
+                                AsyncAssetThumbCard(
+                                    thumbAssetPath = p.thumbAssetPath,
+                                    onClick = onClick,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    bgColor = Color(0xFF7B8394),
+                                    contentScale = ContentScale.Fit,
+                                    innerPadding = 2.dp,
+                                    cornerRadius = 4.dp
+                                )
+                            } else {
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color(0xFF5D6473), RoundedCornerShape(4.dp)))
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        for (c in 2..3) {
+                            val p = previews.getOrNull(c)
+                            if (p != null) {
+                                AsyncAssetThumbCard(
+                                    thumbAssetPath = p.thumbAssetPath,
+                                    onClick = onClick,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    bgColor = Color(0xFF7B8394),
+                                    contentScale = ContentScale.Fit,
+                                    innerPadding = 2.dp,
+                                    cornerRadius = 4.dp
+                                )
+                            } else {
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color(0xFF5D6473), RoundedCornerShape(4.dp)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = folder.name,
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${folder.items.size} ${if (folder.items.size == 1) "item" else "items"}",
+                color = Color(0xFF94A3B8),
+                fontSize = 10.sp,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun AssetLibraryBrowserBody(
+    typography: List<AssetMediaItem>,
+    stickers: List<AssetMediaItem>,
+    proStickers: List<AssetMediaItem>,
+    onPickItem: (AssetMediaItem) -> Unit,
+    modifier: Modifier = Modifier,
+    selectedImagePath: String? = null,
+    selectedImageName: String? = null,
+    onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
+    compactMode: Boolean = false,
+    onRequestExpandFull: (() -> Unit)? = null
+) {
+    val dlgCtx = LocalContext.current
+    var myStickers by remember { mutableStateOf(CustomAssetLibrary.listStickers(dlgCtx)) }
+    val galleryStickerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            CustomAssetLibrary.importStickerFromUri(dlgCtx, uri, "Sticker")?.let {
+                myStickers = CustomAssetLibrary.listStickers(dlgCtx)
+                Toast.makeText(dlgCtx, "Added to My Stickers!", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    var tab by remember { mutableIntStateOf(0) }
+    var stickerSearchQuery by remember { mutableStateOf("") }
+    var openFolder by remember(tab) { mutableStateOf<String?>(null) }
+    var quickMode by remember(tab) { mutableStateOf("Folders") }
+
+    val prefs = remember(dlgCtx) {
+        dlgCtx.getSharedPreferences("lumalab_sticker_ui_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    var favoriteIds by remember {
+        mutableStateOf(prefs.getStringSet("fav_stickers", emptySet())?.toSet() ?: emptySet())
+    }
+    var recentIds by remember {
+        val raw = prefs.getString("recent_stickers", "") ?: ""
+        mutableStateOf(raw.split("|").filter { it.isNotBlank() })
+    }
+
+    fun toggleFavorite(id: String) {
+        val next = if (id in favoriteIds) favoriteIds - id else favoriteIds + id
+        favoriteIds = next
+        prefs.edit().putStringSet("fav_stickers", next).apply()
+    }
+
+    fun recordRecent(id: String) {
+        val next = (listOf(id) + recentIds.filterNot { it == id }).take(30)
+        recentIds = next
+        prefs.edit().putString("recent_stickers", next.joinToString("|")).apply()
+    }
+
+    val rawTabItems = when (tab) {
+        0 -> typography
+        1 -> stickers
+        2 -> proStickers
+        else -> emptyList()
+    }
+
+    val folders = remember(rawTabItems) {
+        rawTabItems
+            .groupBy { it.category.ifBlank { "General" } }
+            .entries
+            .sortedBy { it.key }
+            .map { AssetFolderGroup(it.key, it.value) }
+    }
+
+    val searchQuery = stickerSearchQuery.trim().lowercase()
+    val isShowingFolderGrid = tab != 3 && quickMode == "Folders" && openFolder == null && searchQuery.isEmpty()
+
+    val displayedItems = remember(rawTabItems, searchQuery, quickMode, openFolder, favoriteIds, recentIds) {
+        if (searchQuery.isNotEmpty()) {
+            rawTabItems.filter {
+                it.title.lowercase().contains(searchQuery) ||
+                    it.category.lowercase().contains(searchQuery) ||
+                    it.id.lowercase().contains(searchQuery)
+            }
+        } else {
+            when (quickMode) {
+                "★ Favorites" -> rawTabItems.filter { it.id in favoriteIds }
+                "🕒 Recent" -> recentIds.mapNotNull { rid -> rawTabItems.firstOrNull { it.id == rid } }
+                else -> {
+                    val fName = openFolder
+                    if (fName != null) rawTabItems.filter { it.category.ifBlank { "General" } == fName }
+                    else emptyList()
+                }
+            }
+        }
+    }
+
+    val tabEntries = remember(typography.size, stickers.size, proStickers.size, myStickers.size) {
+        listOf(
+            Triple("Typography", LumaLabIcons.Font, typography.size),
+            Triple("3D", LumaLabIcons.EffectsTab, stickers.size),
+            Triple("Pro", LumaLabIcons.EffectsTab, proStickers.size),
+            Triple("My", LumaLabIcons.Add, myStickers.size)
+        )
+    }
+
+    val colCount = if (isShowingFolderGrid) (if (compactMode) 2 else 3) else 4
+
+    Column(modifier = modifier) {
+        // Drag-Up Handle in compact Bottom Dock -> swipe UP or tap Full to expand full screen
+        if (compactMode && onRequestExpandFull != null) {
+            var dragSum by remember { mutableFloatStateOf(0f) }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { dragSum = 0f },
+                            onDragEnd = {
+                                if (dragSum < -18f) onRequestExpandFull()
+                                dragSum = 0f
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                dragSum += dragAmount
+                                if (dragAmount < -4f) change.consume()
+                            }
+                        )
+                    }
+                    .clickable { onRequestExpandFull() }
+                    .padding(top = 2.dp, bottom = 5.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .width(42.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF64748B))
+                )
+                Text(
+                    text = "⤢ Full",
+                    color = Color(0xFF60A5FA),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF1A2234))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        // Unified Scrollable Grid: Tabs + Search + Chips + Actions scroll up smoothly when browsing!
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(colCount),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(if (isShowingFolderGrid) 8.dp else 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isShowingFolderGrid) 8.dp else 6.dp)
+        ) {
+            // 1. 4-Tab Top Bar (scrolls away cleanly when scrolling down)
+            item(key = "hdr_tabs", span = { GridItemSpan(maxLineSpan) }) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF141824))
+                        .border(1.dp, Color(0xFF252B3B), RoundedCornerShape(12.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    tabEntries.forEachIndexed { idx, (label, icon, _) ->
+                        val active = tab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (active) LumaColors.AccentBlue else Color.Transparent)
+                                .clickable { tab = idx }
+                                .padding(vertical = if (compactMode) 5.dp else 7.dp, horizontal = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (active) Color.White else LumaColors.TextSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = label,
+                                    color = if (active) Color.White else LumaColors.TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (tab != 3) {
+                // 2. Search Bar
+                item(key = "hdr_search", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF191D2A))
+                            .border(1.dp, Color(0xFF2B3245), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = if (compactMode) 6.dp else 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Search, "Search", tint = LumaColors.TextSecondary, modifier = Modifier.size(16.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (stickerSearchQuery.isEmpty()) {
+                                Text(
+                                    "Search typography, 3D, pro overlays...",
+                                    color = LumaColors.TextMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = stickerSearchQuery,
+                                onValueChange = { stickerSearchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = Color.White, fontSize = 12.5.sp),
+                                cursorBrush = SolidColor(LumaColors.AccentBlue),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (stickerSearchQuery.isNotEmpty()) {
+                            Text(
+                                "✕",
+                                color = LumaColors.TextSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.clickable { stickerSearchQuery = "" }.padding(horizontal = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                // 3. Folders / Favorites / Recent OR Back-to-Folders bar
+                item(key = "hdr_chips", span = { GridItemSpan(maxLineSpan) }) {
+                    if (openFolder != null && searchQuery.isEmpty() && quickMode == "Folders") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF1E2536))
+                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                                    .clickable { openFolder = null }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text("Back to Folders", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(
+                                text = "$openFolder (${displayedItems.size})",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("Folders", "★ Favorites", "🕒 Recent").forEach { mode ->
+                                val active = quickMode == mode && searchQuery.isEmpty()
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (active) LumaColors.AccentBlue else Color(0xFF1B202E))
+                                        .border(
+                                            1.dp,
+                                            if (active) LumaColors.AccentBlue else Color(0xFF2E3548),
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                        .clickable {
+                                            quickMode = mode
+                                            if (mode == "Folders") openFolder = null
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = mode,
+                                        color = if (active) Color.White else Color(0xFFCBD5E1),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Quick Actions (+ Add Selected PNG & + Gallery PNG)
+            item(key = "hdr_actions", span = { GridItemSpan(maxLineSpan) }) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!selectedImagePath.isNullOrBlank()) {
+                        PixelLabFlatButton("+ Add Selected PNG", true, icon = LumaLabIcons.Add) {
+                            val saved = CustomAssetLibrary.saveStickerFromFilePath(
+                                dlgCtx, selectedImagePath, selectedImageName ?: "Sticker", "canvas"
+                            )
+                            if (saved != null) {
+                                myStickers = CustomAssetLibrary.listStickers(dlgCtx)
+                                tab = 3
+                                Toast.makeText(dlgCtx, "Added selected PNG to My Stickers!", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    PixelLabFlatButton("+ Gallery PNG", false, icon = LumaLabIcons.Add) {
+                        galleryStickerPicker.launch("image/*")
+                        tab = 3
+                    }
+                }
+            }
+
+            // 5. Grid Content
+            if (tab == 3) {
+                if (myStickers.isEmpty()) {
+                    item(key = "empty_my", span = { GridItemSpan(maxLineSpan) }) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "Select a PNG on canvas or tap + Gallery PNG to add stickers.",
+                                color = LumaColors.TextMuted,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    items(myStickers, key = { it.id }) { st ->
+                        val bmp = remember(st.path) { BitmapUtils.getCachedBitmap(st.path, 220, allowSyncDecode = true) }
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF171922))
+                                .border(1.dp, Color(0xFF282D3D), RoundedCornerShape(10.dp))
+                                .clickable { onPickCustomSticker(st.path, st.name) }
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (bmp != null && !bmp.isRecycled) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = st.name,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xBB000000))
+                                    .clickable {
+                                        CustomAssetLibrary.deleteSticker(dlgCtx, st.id)
+                                        myStickers = CustomAssetLibrary.listStickers(dlgCtx)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("✕", color = Color(0xFFF87171), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            } else if (isShowingFolderGrid) {
+                if (folders.isEmpty()) {
+                    item(key = "empty_folders", span = { GridItemSpan(maxLineSpan) }) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                            Text("No folders available.", color = LumaColors.TextMuted, fontSize = 12.sp)
+                        }
+                    }
+                } else {
+                    items(folders, key = { "folder_${it.name}" }) { folder ->
+                        AssetFolderCard(
+                            folder = folder,
+                            onClick = { openFolder = folder.name }
+                        )
+                    }
+                }
+            } else if (displayedItems.isEmpty()) {
+                item(key = "empty_items", span = { GridItemSpan(maxLineSpan) }) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (quickMode == "★ Favorites") "Tap ★ on any asset to save it to Favorites."
+                            else if (quickMode == "🕒 Recent") "Recently used assets will appear here."
+                            else "No matching assets found.",
+                            color = LumaColors.TextMuted,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                items(displayedItems, key = { it.id }) { item ->
+                    Box(modifier = Modifier.aspectRatio(1f)) {
+                        AsyncAssetThumbCard(
+                            thumbAssetPath = item.thumbAssetPath,
+                            onClick = {
+                                recordRecent(item.id)
+                                onPickItem(item)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            bgColor = Color(0xFF737B8C),
+                            contentScale = ContentScale.Fit,
+                            innerPadding = 6.dp,
+                            cornerRadius = 10.dp
+                        )
+                        val isFav = item.id in favoriteIds
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x99000000))
+                                .clickable { toggleFavorite(item.id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (isFav) "★" else "☆",
+                                color = if (isFav) Color(0xFFFACC15) else Color(0xFFCBD5E1),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StickerEmojiBrowserDialog(
+    typography: List<AssetMediaItem>,
+    stickers: List<AssetMediaItem>,
+    proStickers: List<AssetMediaItem>,
+    onPickItem: (AssetMediaItem) -> Unit,
+    onDismiss: () -> Unit,
+    selectedImagePath: String? = null,
+    selectedImageName: String? = null,
+    onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
+    initialFraction: Float = 0.62f
+) {
+    val screenH = LocalConfiguration.current.screenHeightDp.toFloat().coerceAtLeast(600f)
+    var targetFraction by remember { mutableFloatStateOf(initialFraction) }
+    val sheetFraction by animateFloatAsState(
+        targetValue = targetFraction.coerceIn(0.45f, 1.0f),
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+        label = "sticker_sheet_fraction"
+    )
+    val isFullScreen = sheetFraction >= 0.92f
+
+    RootFullScreenOverlay(
+        onBack = {
+            if (isFullScreen) targetFraction = 0.62f else onDismiss()
+        }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .clickable(onClick = onDismiss)
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(sheetFraction)
+                    .clip(RoundedCornerShape(topStart = if (isFullScreen) 0.dp else 20.dp, topEnd = if (isFullScreen) 0.dp else 20.dp))
+                    .background(Color(0xFF141824))
+                    .border(1.dp, LumaColors.Divider, RoundedCornerShape(topStart = if (isFullScreen) 0.dp else 20.dp, topEnd = if (isFullScreen) 0.dp else 20.dp))
+                    .clickable(enabled = false) {}
+            ) {
+                // Draggable Top Handle (Drag UP for Full Screen, DOWN for Half Screen / Close)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        targetFraction < 0.36f -> onDismiss()
+                                        targetFraction > 0.78f -> targetFraction = 1.0f
+                                        else -> targetFraction = 0.62f
+                                    }
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val delta = -dragAmount / (screenH * 2.2f)
+                                    targetFraction = (targetFraction + delta).coerceIn(0.25f, 1.0f)
+                                }
+                            )
+                        }
+                        .padding(top = 10.dp, bottom = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF4B5563))
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Asset Library", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isFullScreen) "Half" else "Full",
+                            color = LumaColors.AccentBlue,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF1A2234))
+                                .clickable { targetFraction = if (isFullScreen) 0.62f else 1.0f }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                        Box(modifier = Modifier.size(26.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                            PixelLabIcon(R.drawable.pl_cancel, "Close", LumaColors.TextSecondary, Modifier.size(14.dp))
+                        }
+                    }
+                }
+                FlatHDivider()
+                AssetLibraryBrowserBody(
+                    typography = typography,
+                    stickers = stickers,
+                    proStickers = proStickers,
+                    onPickItem = onPickItem,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    selectedImagePath = selectedImagePath,
+                    selectedImageName = selectedImageName,
+                    onPickCustomSticker = onPickCustomSticker
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun BackgroundGalleryDialog(
+    backgrounds: List<AssetMediaItem>,
+    onPickBackground: (AssetMediaItem) -> Unit,
+    onPickCustomImage: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    var selectedCategory by remember { mutableStateOf("All") }
+    val categories = remember(backgrounds) {
+        val cats = backgrounds.map { it.category }.distinct().filter { it != "General" && it.isNotBlank() }.sorted()
+        listOf("All") + cats
+    }
+    val filtered = remember(backgrounds, selectedCategory) {
+        if (selectedCategory == "All") backgrounds
+        else backgrounds.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+    }
+
+    RootFullScreenOverlay(onBack = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox(modifier = Modifier.heightIn(max = 580.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Studio Backgrounds (${filtered.size})", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onPickCustomImage != null) {
+                            PixelLabFlatButton("Gallery", false, icon = LumaLabIcons.Image, onClick = onPickCustomImage)
+                        }
+                        Box(modifier = Modifier.size(26.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                            PixelLabIcon(R.drawable.pl_cancel, "Close", LumaColors.TextSecondary, Modifier.size(14.dp))
+                        }
+                    }
+                }
+                FlatHDivider()
+                if (categories.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        categories.forEach { cat ->
+                            val active = selectedCategory == cat
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (active) LumaColors.AccentBlue else Color(0xFF1B202E))
+                                    .border(1.dp, if (active) LumaColors.AccentBlue else Color(0xFF2E3548), RoundedCornerShape(16.dp))
+                                    .clickable { selectedCategory = cat }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = cat,
+                                    color = if (active) Color.White else Color(0xFFCBD5E1),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filtered, key = { it.id }) { item ->
+                        AsyncAssetThumbCard(
+                            thumbAssetPath = item.thumbAssetPath,
+                            onClick = { onPickBackground(item) },
+                            modifier = Modifier.aspectRatio(0.85f),
+                            bgColor = Color(0xFF1B202E),
+                            contentScale = ContentScale.Crop,
+                            cornerRadius = 10.dp
+                        )
+                    }
+                }
+                PixelLabDialogActions(cancelLabel = "CLOSE", okLabel = "DONE", onCancel = onDismiss, onOk = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+fun TextStylesBrowserDialog(
+    styles: List<PlabTextStyle>,
+    userStyles: List<PlabTextStyle> = emptyList(),
+    onPickStyle: (PlabTextStyle) -> Unit,
+    onDeleteUserStyle: (PlabTextStyle) -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    var activeTab by remember { mutableIntStateOf(if (userStyles.isNotEmpty()) 0 else 1) }
+    val shownList = if (activeTab == 0) userStyles else styles
+
+    RootFullScreenOverlay(onBack = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox(modifier = Modifier.heightIn(max = 580.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Styles", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Box(modifier = Modifier.size(26.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                        PixelLabIcon(R.drawable.pl_cancel, "Close", LumaColors.TextSecondary, Modifier.size(14.dp))
+                    }
+                }
+                FlatHDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PixelLabFlatButton("My Styles (${userStyles.size})", activeTab == 0, Modifier.weight(1f), icon = LumaLabIcons.Save) {
+                        activeTab = 0
+                    }
+                    PixelLabFlatButton("Sample (${styles.size})", activeTab == 1, Modifier.weight(1f), iconRes = R.drawable.pl_controls_text_styles) {
+                        activeTab = 1
+                    }
+                }
+                if (shownList.isEmpty()) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No saved styles yet.\nUse Tab 2 -> styles -> Save to save your custom text style to My Styles.",
+                            color = LumaColors.TextMuted,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(shownList, key = { "${activeTab}_${it.id}" }) { st ->
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1.25f)
+                                    .background(LumaColors.RowBg)
+                                    .border(1.dp, LumaColors.Divider)
+                                    .clickable { onPickStyle(st) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (st.thumbAssetPath != null) {
+                                    AsyncAssetThumbCard(
+                                        thumbAssetPath = st.thumbAssetPath,
+                                        onClick = { onPickStyle(st) },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(st.name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (st.isUserStyle) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(22.dp)
+                                            .background(Color(0xAA000000))
+                                            .clickable { onDeleteUserStyle(st) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        PixelLabIcon(R.drawable.pl_controls_delete, "Delete Style", LumaColors.Danger, Modifier.size(12.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                PixelLabDialogActions(cancelLabel = "CLOSE", okLabel = "DONE", onCancel = onDismiss, onOk = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+fun AsyncAssetThumbCard(
+    thumbAssetPath: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    bgColor: Color = Color(0xFF8A8A8A),
+    contentScale: ContentScale = ContentScale.Crop,
+    innerPadding: Dp = 0.dp,
+    cornerRadius: Dp = 0.dp
+) {
+    val bmp by produceState<Bitmap?>(initialValue = null, key1 = thumbAssetPath) {
+        value = BundledAssetManager.getThumbnailBitmap(thumbAssetPath, 180)
+    }
+
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, LumaColors.Divider, shape)
+            .clickable(onClick = onClick)
+            .padding(innerPadding),
+        contentAlignment = Alignment.Center
+    ) {
+        val loaded = bmp
+        if (loaded != null && !loaded.isRecycled) {
+            Image(
+                bitmap = loaded.asImageBitmap(),
+                contentDescription = null,
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
+fun StorageFilePickerDialog(
+    onPickFile: (java.io.File) -> Unit,
+    onLaunchSystemPicker: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val rootDir = remember { android.os.Environment.getExternalStorageDirectory() }
+    val defaultStart = remember {
+        val llDir = PixelLabStorage.LUMALAB_ROOT_DIR
+        val plDir = PixelLabStorage.PIXELLAB_ROOT_DIR
+        when {
+            llDir.exists() && llDir.isDirectory -> llDir
+            plDir.exists() && plDir.isDirectory -> plDir
+            else -> rootDir
+        }
+    }
+    var currentDir by remember { mutableStateOf(defaultStart) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val entries by produceState<List<java.io.File>>(
+        initialValue = emptyList(),
+        key1 = currentDir,
+        key2 = searchQuery
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val list = currentDir.listFiles()?.toList().orEmpty()
+                val filtered = list.filter { f ->
+                    if (f.name.startsWith(".")) return@filter false
+                    val matchesName = searchQuery.isBlank() || f.name.contains(searchQuery, ignoreCase = true)
+                    if (f.isDirectory) matchesName
+                    else {
+                        val low = f.name.lowercase()
+                        matchesName && (low.endsWith(".lb") || low.endsWith(".plp") || low.endsWith(".psd") || low.endsWith(".psb") || low.endsWith(".ai") || low.endsWith(".svg") || low.endsWith(".eps") || low.endsWith(".lumalab") || low.endsWith(".plab") || low == "lumalab_ext.json")
+                    }
+                }
+                filtered.sortedWith(compareBy<java.io.File>({ !it.isDirectory }, { it.name.lowercase() }))
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    LumaFullScreenScaffoldOverlay(
+        onBack = onDismiss,
+        containerColor = LumaColors.PureBlack,
+        topBar = {
+            Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1A1A1A))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(LumaLabIcons.FolderIcon, null, tint = Color(0xFF2680EB), modifier = Modifier.size(18.dp))
+                        Text("Import .LB / .PLP / .PSD / .PSB / .AI / .SVG / .EPS", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PixelLabFlatButton("System Picker", false, icon = LumaLabIcons.FolderIcon) {
+                            onLaunchSystemPicker()
+                        }
+                        Box(modifier = Modifier.size(28.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                            PixelLabIcon(R.drawable.pl_cancel, "Close", Color.White, Modifier.size(15.dp))
+                        }
+                    }
+                }
+                FlatHDivider()
+                // Quick folder breadcrumbs: /pixellab, Internal, Download
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF111111))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val llDir = PixelLabStorage.LUMALAB_ROOT_DIR
+                    val plDir = PixelLabStorage.PIXELLAB_ROOT_DIR
+                    val dlDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                        ?.takeIf { it.exists() } ?: java.io.File(rootDir, "Download")
+                    PixelLabFlatButton("LumaLab", currentDir.absolutePath == llDir.absolutePath) {
+                        if (llDir.exists()) currentDir = llDir
+                    }
+                    PixelLabFlatButton("pixellab", currentDir.absolutePath == plDir.absolutePath) {
+                        if (plDir.exists()) currentDir = plDir
+                    }
+                    PixelLabFlatButton("Download", currentDir.absolutePath == dlDir.absolutePath) {
+                        if (dlDir.exists()) currentDir = dlDir
+                    }
+                    PixelLabFlatButton("Internal", currentDir.absolutePath == rootDir.absolutePath) {
+                        currentDir = rootDir
+                    }
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LumaColors.PureBlack)
+                .imePadding()
+        ) {
+
+            // Path bar + Up button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF141414))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val canGoUp = currentDir.absolutePath != rootDir.absolutePath && currentDir.parentFile != null
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .background(LumaColors.SubtleBox)
+                        .border(1.dp, LumaColors.Divider)
+                        .clickable(enabled = canGoUp) { currentDir.parentFile?.let { currentDir = it } },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(LumaLabIcons.ArrowLeft, "Up", tint = if (canGoUp) Color.White else LumaColors.TextMuted, modifier = Modifier.size(15.dp))
+                }
+                Text(
+                    text = currentDir.absolutePath,
+                    color = Color(0xFFCCCCCC),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Search files...
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .height(38.dp)
+                    .background(LumaColors.RowBg)
+                    .border(1.dp, LumaColors.Divider)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PixelLabIcon(R.drawable.pl_search_24, "Search", LumaColors.TextMuted, Modifier.size(15.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) Text("Search files...", color = LumaColors.TextMuted, fontSize = 12.sp)
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                        cursorBrush = SolidColor(LumaColors.AccentBlue),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(LumaLabIcons.Close, "Clear", tint = Color.White, modifier = Modifier.size(15.dp).clickable { searchQuery = "" })
+                }
+            }
+
+            if (entries.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("No .lb / .plp / .psd / .psb / .ai / .svg / .eps files visible here.", color = LumaColors.TextMuted, fontSize = 12.sp)
+                        PixelLabFlatButton("Browse with System Picker", true, icon = LumaLabIcons.FolderIcon) {
+                            onLaunchSystemPicker()
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(entries, key = { it.absolutePath }) { f ->
+                        val isProjectFolder = f.isDirectory && (java.io.File(f, "data.plab").exists() || java.io.File(f, "lumalab_ext.json").exists())
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(LumaColors.RowBg)
+                                .border(1.dp, if (isProjectFolder) Color(0xFF2680EB) else LumaColors.Divider)
+                                .clickable {
+                                    if (isProjectFolder) {
+                                        onPickFile(f)
+                                    } else if (f.isDirectory) {
+                                        currentDir = f
+                                    } else {
+                                        onPickFile(f)
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (f.isDirectory) LumaLabIcons.FolderIcon else LumaLabIcons.FileDoc,
+                                contentDescription = null,
+                                tint = if (isProjectFolder) Color(0xFF38BDF8) else if (f.isDirectory) Color(0xFFFBBF24) else Color(0xFF2680EB),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = f.name,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isProjectFolder) {
+                                Text(
+                                    text = "OPEN",
+                                    color = Color(0xFF38BDF8),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .background(Color(0xFF162238))
+                                        .border(1.dp, Color(0xFF2680EB))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GridSettingsDialog(
+    initialH: Int,
+    initialV: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit
+) {
+    var hText by remember { mutableStateOf(initialH.toString()) }
+    var vText by remember { mutableStateOf(initialV.toString()) }
+
+    RootFullScreenOverlay(onBack = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox(modifier = Modifier.heightIn(max = 520.dp)) {
+                Text("Grid Settings", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(14.dp))
+                FlatHDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PixelLabUnderlinedField(
+                        value = hText,
+                        onValueChange = { hText = it.filter { c -> c.isDigit() } },
+                        label = "Number of horizontal guides",
+                        keyboardType = KeyboardType.Number
+                    )
+                    PixelLabUnderlinedField(
+                        value = vText,
+                        onValueChange = { vText = it.filter { c -> c.isDigit() } },
+                        label = "Number of vertical guides",
+                        keyboardType = KeyboardType.Number
+                    )
+                }
+                PixelLabDialogActions(
+                    onCancel = onDismiss,
+                    onOk = { onConfirm(hText.toIntOrNull() ?: initialH, vText.toIntOrNull() ?: initialV) }
+                )
+            }
+        }
+    }
+}
+
+private data class QuoteEntry(
+    val text: String,
+    val author: String,
+    val language: String,
+    val category: String
+)
+
+private val BuiltInQuotesLibrary = listOf(
+    QuoteEntry("Design is intelligence made visible.", "Alina Wheeler", "English", "Motivation"),
+    QuoteEntry("Create with clarity, craft with precision.", "LumaLab", "English", "Inspiration"),
+    QuoteEntry("Simplicity is the ultimate sophistication.", "Leonardo da Vinci", "English", "Inspiration"),
+    QuoteEntry("Success is the sum of small efforts repeated day in and day out.", "Robert Collier", "English", "Success"),
+    QuoteEntry("A true friend is someone who is there for you when they would rather be anywhere else.", "Len Wein", "English", "Friendship"),
+    QuoteEntry("Happiness is not something ready made. It comes from your own actions.", "Dalai Lama", "English", "Happiness"),
+    QuoteEntry("Positive anything is better than negative nothing.", "Elbert Hubbard", "English", "Positivity"),
+    QuoteEntry("Make it simple, but significant.", "Don Draper", "English", "Success"),
+    QuoteEntry("Every pixel tells a story.", "LumaLab", "English", "Motivation"),
+    QuoteEntry("Dream big, start small, act now.", "Robin Sharma", "English", "Motivation"),
+    QuoteEntry("സ്വപ്നങ്ങൾ യാഥാർത്ഥ്യമാക്കാൻ കഠിനാധ്വാനം ചെയ്യുക.", "Malayalam", "Malayalam", "Motivation"),
+    QuoteEntry("വിജയം എന്നത് നിരന്തരമായ പരിശ്രമത്തിന്റെ ഫലമാണ്.", "Malayalam", "Malayalam", "Success"),
+    QuoteEntry("സന്തോഷം നമ്മുടെ ഉള്ളിൽ തന്നെയാണ്.", "Malayalam", "Malayalam", "Happiness"),
+    QuoteEntry("നല്ല സൗഹൃദം ജീവിതത്തിലെ ഏറ്റവും വലിയ സമ്പത്താണ്.", "Malayalam", "Malayalam", "Friendship"),
+    QuoteEntry("നല്ല ചിന്തകൾ നല്ല നാളേയ്ക്ക് വഴികാട്ടിയാകും.", "Malayalam", "Malayalam", "Positivity"),
+    QuoteEntry("الإبداع هو الذكاء وهو يستمتع.", "أينشتاين", "Arabic", "Inspiration"),
+    QuoteEntry("النجاح لا يأتي صدفة بل بالعمل المستمر.", "حكمة عربية", "Arabic", "Success"),
+    QuoteEntry("السعادة قرار ينبع من الداخل.", "حكمة عربية", "Arabic", "Happiness"),
+    QuoteEntry("الصداقة الحقيقية كنز لا يفنى.", "حكمة عربية", "Arabic", "Friendship"),
+    QuoteEntry("تفاءلوا بالخير تجدوه.", "حكمة عربية", "Arabic", "Positivity"),
+    QuoteEntry("सफलता हमेशा छोटे प्रयासों से शुरू होती है।", "Hindi", "Hindi", "Success"),
+    QuoteEntry("मुस्कुराहट सबसे खूबसूरत आभूषण है।", "Hindi", "Hindi", "Happiness"),
+    QuoteEntry("सकारात्मक सोच जीवन को बदल देती है।", "Hindi", "Hindi", "Positivity")
+)
+
+@Composable
+fun QuotesPickerDialog(
+    onPickQuote: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val languages = listOf("English", "Malayalam", "Arabic", "Hindi")
+    val categories = listOf("All", "Motivation", "Success", "Friendship", "Happiness", "Inspiration", "Positivity")
+    var selectedLang by remember { mutableStateOf("English") }
+    var selectedCat by remember { mutableStateOf("All") }
+    var query by remember { mutableStateOf("") }
+
+    val filtered = remember(selectedLang, selectedCat, query) {
+        BuiltInQuotesLibrary.filter { q ->
+            q.language == selectedLang &&
+                (selectedCat == "All" || q.category == selectedCat) &&
+                (query.isBlank() || q.text.contains(query, ignoreCase = true) || q.author.contains(query, ignoreCase = true))
+        }
+    }
+
+    LumaFullScreenScaffoldOverlay(
+        onBack = onDismiss,
+        containerColor = LumaColors.PureBlack,
+        topBar = {
+            Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF1A1A1A))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(LumaLabIcons.QuoteMark, null, tint = Color(0xFF2196F3), modifier = Modifier.size(20.dp))
+                        Text("Quotes", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(modifier = Modifier.size(30.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                        PixelLabIcon(R.drawable.pl_cancel, "Close", Color.White, Modifier.size(16.dp))
+                    }
+                }
+                FlatHDivider()
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LumaColors.PureBlack)
+                .imePadding()
+        ) {
+
+            // Search bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .height(40.dp)
+                    .background(Color(0xFF1E1E1E))
+                    .border(1.dp, Color(0xFF3A3A3A))
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PixelLabIcon(R.drawable.pl_search_24, "Search", Color(0xFFCCCCCC), Modifier.size(16.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text("Search quotes...", color = Color(0xFF999999), fontSize = 13.sp)
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                        cursorBrush = SolidColor(Color(0xFF2196F3)),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Icon(
+                        LumaLabIcons.Close,
+                        "Clear",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp).clickable { query = "" }
+                    )
+                }
+            }
+
+            // Style Language filter chips (high contrast #2C2C2C fill, #FFFFFF text, #2196F3 active border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                languages.forEach { lang ->
+                    val active = selectedLang == lang
+                    Row(
+                        modifier = Modifier
+                            .background(if (active) Color(0xFF1B3A5C) else Color(0xFF2C2C2C))
+                            .border(1.2.dp, if (active) Color(0xFF2196F3) else Color(0xFF444444))
+                            .clickable { selectedLang = lang }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            LumaLabIcons.Font,
+                            null,
+                            tint = if (active) Color(0xFF2196F3) else Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(lang, color = Color.White, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                    }
+                }
+            }
+
+            // Category filter chips (high contrast)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { cat ->
+                    val active = selectedCat == cat
+                    Row(
+                        modifier = Modifier
+                            .background(if (active) Color(0xFF143D28) else Color(0xFF2C2C2C))
+                            .border(1.2.dp, if (active) Color(0xFF4CAF50) else Color(0xFF444444))
+                            .clickable { selectedCat = cat }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            LumaLabIcons.QuoteMark,
+                            null,
+                            tint = if (active) Color(0xFF4CAF50) else Color.White,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(cat, color = Color.White, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                    }
+                }
+            }
+
+            FlatHDivider()
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filtered, key = { "${it.language}_${it.category}_${it.text.hashCode()}" }) { q ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF1C1C1C))
+                            .border(1.dp, Color(0xFF383838))
+                            .clickable { onPickQuote(q.text) }
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(q.text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("— ${q.author}", color = Color(0xFFBBBBBB), fontSize = 11.sp)
+                            Text(q.category, color = Color(0xFF2196F3), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AboutLumaLabDialog(onDismiss: () -> Unit) {
+    RootFullScreenOverlay(onBack = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox(modifier = Modifier.heightIn(max = 520.dp)) {
+                Text("Shamil • LumaLab Studio", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(14.dp))
+                FlatHDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Crafted by Shamil • Offline Creative Studio", color = LumaColors.TextSecondary, fontSize = 12.sp)
+                    Text(
+                        "OpenCV 4.10.0 Engine: ${if (LumaLabApplication.isOpenCvReady) "Active (ARM64)" else "Fallback"}",
+                        color = LumaColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                FlatHDivider()
+                Row(modifier = Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.End) {
+                    Row(
+                        modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        PixelLabIcon(R.drawable.pl_done, null, LumaColors.AccentBlue, Modifier.size(14.dp))
+                        Text(
+                            "OK",
+                            color = LumaColors.AccentBlue,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SaveProjectDialog(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+
+    RootFullScreenOverlay(onBack = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox(modifier = Modifier.heightIn(max = 520.dp)) {
+                Text("Save Project (.lb)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(14.dp))
+                FlatHDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp)
+                ) {
+                    PixelLabUnderlinedField(value = name, onValueChange = { name = it }, label = "Project Name")
+                }
+                PixelLabDialogActions(cancelLabel = "CANCEL", okLabel = "SAVE", onCancel = onDismiss, onOk = { onConfirm(name) })
+            }
+        }
+    }
+}
+
+private enum class ImageSizeUnit(val label: String) {
+    PIXEL("Pixel (px)"),
+    INCH("Inch"),
+    CM("CM"),
+    MM("MM")
+}
+
+private data class ImageSizePresetOption(val title: String, val w: Int?, val h: Int?)
+
+private val ImageSizePresets = listOf(
+    ImageSizePresetOption("Custom", null, null),
+    ImageSizePresetOption("Square (1:1)", 1080, 1080),
+    ImageSizePresetOption("Profile Picture", 1080, 1080),
+    ImageSizePresetOption("YouTube Channel Banner", 2560, 1440),
+    ImageSizePresetOption("YouTube Thumbnail", 1280, 720),
+    ImageSizePresetOption("Facebook Cover Art", 851, 315),
+    ImageSizePresetOption("Instagram Post (4:5)", 1080, 1350),
+    ImageSizePresetOption("Poster (1080x1450)", 1080, 1450)
+)
+
+/**
+ * Exact PixelLab Image Size Dialog:
+ * - Pure #000000 dialog with crisp 1dp dividers, title `Image Size Dialog`
+ * - Live centered readout: Aspect Ratio : W:H, Pixel, Inch, CM, MM (300 DPI)
+ * - Pixel List unit dropdown
+ * - Preset dropdown
+ * - `Don't re-crop` toggle switch
+ * - Side-by-side underlined Width and Height inputs + bottom-right flat CANCEL and OK
+ */
+@Composable
+fun ImageSizeDialog(
+    currentWidth: Int,
+    currentHeight: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (widthPx: Int, heightPx: Int, dontRecrop: Boolean) -> Unit
+) {
+    var selectedUnit by remember { mutableStateOf(ImageSizeUnit.PIXEL) }
+    var showUnitMenu by remember { mutableStateOf(false) }
+
+    var selectedPreset by remember {
+        mutableStateOf(
+            ImageSizePresets.firstOrNull { it.w == currentWidth && it.h == currentHeight }
+                ?: ImageSizePresets.first()
+        )
+    }
+    var showPresetMenu by remember { mutableStateOf(false) }
+    var dontRecrop by remember { mutableStateOf(false) }
+
+    var wPx by remember { mutableIntStateOf(currentWidth) }
+    var hPx by remember { mutableIntStateOf(currentHeight) }
+    var wText by remember { mutableStateOf(currentWidth.toString()) }
+    var hText by remember { mutableStateOf(currentHeight.toString()) }
+
+    fun pxToUnitStr(px: Int, unit: ImageSizeUnit): String = when (unit) {
+        ImageSizeUnit.PIXEL -> px.toString()
+        ImageSizeUnit.INCH -> String.format(Locale.US, "%.2f", px / 300f)
+        ImageSizeUnit.CM -> String.format(Locale.US, "%.2f", (px / 300f) * 2.54f)
+        ImageSizeUnit.MM -> String.format(Locale.US, "%.1f", (px / 300f) * 25.4f)
+    }
+
+    fun unitValToPx(raw: String, unit: ImageSizeUnit, fallback: Int): Int {
+        val v = raw.toFloatOrNull() ?: return fallback
+        val px = when (unit) {
+            ImageSizeUnit.PIXEL -> v.roundToInt()
+            ImageSizeUnit.INCH -> (v * 300f).roundToInt()
+            ImageSizeUnit.CM -> ((v / 2.54f) * 300f).roundToInt()
+            ImageSizeUnit.MM -> ((v / 25.4f) * 300f).roundToInt()
+        }
+        return px.coerceIn(64, 4096)
+    }
+
+    val safeW = wPx.coerceIn(64, 4096)
+    val safeH = hPx.coerceIn(64, 4096)
+    val g = gcd(safeW, safeH).coerceAtLeast(1)
+    val inchW = String.format(Locale.US, "%.2f", safeW / 300f)
+    val inchH = String.format(Locale.US, "%.2f", safeH / 300f)
+    val cmW = String.format(Locale.US, "%.2f", (safeW / 300f) * 2.54f)
+    val cmH = String.format(Locale.US, "%.2f", (safeH / 300f) * 2.54f)
+    val mmW = String.format(Locale.US, "%.1f", (safeW / 300f) * 25.4f)
+    val mmH = String.format(Locale.US, "%.1f", (safeH / 300f) * 25.4f)
+
+    LumaFullScreenScaffoldOverlay(
+        onBack = onDismiss,
+        containerColor = LumaColors.PureBlack,
+        topBar = {
+            Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack)) {
+                Spacer(modifier = Modifier.height(6.dp))
+                PixelLabRedCapHeader("Image Size Dialog")
+            }
+        },
+        bottomBar = {
+            Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack).imePadding()) {
+                PixelLabDialogActions(
+                    onCancel = onDismiss,
+                    onOk = { onConfirm(safeW, safeH, dontRecrop) }
+                )
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LumaColors.PureBlack)
+                .imePadding()
+        ) {
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Live centered readout
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(LumaColors.RowBg)
+                        .border(1.dp, LumaColors.Divider)
+                        .padding(vertical = 8.dp, horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "Aspect Ratio : ${safeW / g}:${safeH / g}",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Pixel: $safeW x $safeH  |  Inch: $inchW x $inchH",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "CM: $cmW x $cmH  |  MM: $mmW x $mmH",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                // Pixel List unit dropdown
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Pixel List", color = LumaColors.TextSecondary, fontSize = 12.sp)
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .width(175.dp)
+                                .background(LumaColors.SubtleBox)
+                                .border(1.dp, LumaColors.Divider)
+                                .clickable { showUnitMenu = true }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(selectedUnit.label, color = Color.White, fontSize = 12.sp)
+                            Icon(LumaLabIcons.ArrowDown, null, tint = LumaColors.TextSecondary, modifier = Modifier.size(14.dp))
+                        }
+                        DropdownMenu(
+                            expanded = showUnitMenu,
+                            onDismissRequest = { showUnitMenu = false },
+                            containerColor = LumaColors.PureBlack
+                        ) {
+                            ImageSizeUnit.entries.forEach { u ->
+                                DropdownMenuItem(
+                                    text = { Text(u.label, color = Color.White, fontSize = 12.sp) },
+                                    leadingIcon = { Icon(LumaLabIcons.Ruler, null, tint = Color.White, modifier = Modifier.size(15.dp)) },
+                                    onClick = {
+                                        selectedUnit = u
+                                        wText = pxToUnitStr(safeW, u)
+                                        hText = pxToUnitStr(safeH, u)
+                                        showUnitMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Preset dropdown
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Preset", color = LumaColors.TextSecondary, fontSize = 12.sp)
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .width(175.dp)
+                                .background(LumaColors.SubtleBox)
+                                .border(1.dp, LumaColors.Divider)
+                                .clickable { showPresetMenu = true }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                selectedPreset.title,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(LumaLabIcons.ArrowDown, null, tint = LumaColors.TextSecondary, modifier = Modifier.size(14.dp))
+                        }
+                        DropdownMenu(
+                            expanded = showPresetMenu,
+                            onDismissRequest = { showPresetMenu = false },
+                            containerColor = LumaColors.PureBlack
+                        ) {
+                            ImageSizePresets.forEach { p ->
+                                DropdownMenuItem(
+                                    text = { Text(p.title, color = Color.White, fontSize = 12.sp) },
+                                    leadingIcon = { PixelLabIcon(R.drawable.pl_resize_image, null, Color.White, Modifier.size(15.dp)) },
+                                    onClick = {
+                                        selectedPreset = p
+                                        if (p.w != null && p.h != null) {
+                                            wPx = p.w
+                                            hPx = p.h
+                                            wText = pxToUnitStr(p.w, selectedUnit)
+                                            hText = pxToUnitStr(p.h, selectedUnit)
+                                        }
+                                        showPresetMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Don't re-crop switch
+                PixelLabToggleRow("Don't re-crop", dontRecrop) { dontRecrop = it }
+
+                // Side-by-side underlined Width & Height numeric inputs
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    PixelLabUnderlinedField(
+                        value = wText,
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() || it == '.' }
+                            wText = clean
+                            wPx = unitValToPx(clean, selectedUnit, wPx)
+                            selectedPreset = ImageSizePresets.first()
+                        },
+                        label = "Width",
+                        keyboardType = KeyboardType.Decimal,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PixelLabUnderlinedField(
+                        value = hText,
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() || it == '.' }
+                            hText = clean
+                            hPx = unitValToPx(clean, selectedUnit, hPx)
+                            selectedPreset = ImageSizePresets.first()
+                        },
+                        label = "Height",
+                        keyboardType = KeyboardType.Decimal,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun gcd(a: Int, b: Int): Int {
+    var x = kotlin.math.abs(a)
+    var y = kotlin.math.abs(b)
+    while (y != 0) {
+        val t = x % y
+        x = y
+        y = t
+    }
+    return x
+}
+
+private enum class CropAspectPreset(val label: String, val ratio: Float?) {
+    FREE("Free", null),
+    R1_1("1:1", 1f),
+    R16_9("16:9", 16f / 9f),
+    R4_3("4:3", 4f / 3f),
+    R3_2("3:2", 3f / 2f),
+    R9_16("9:16", 9f / 16f),
+    R3_4("3:4", 3f / 4f),
+    R2_3("2:3", 2f / 3f),
+    R4_6("4:6", 4f / 6f),
+    R6_8("6:8", 6f / 8f)
+}
+
+@Composable
+fun ImageCropDialog(
+    sourceBitmap: Bitmap,
+    initialCrop: NormalizedRect = NormalizedRect(),
+    alwaysReturnCroppedBitmap: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirmResult: (cropRect: NormalizedRect, transformedBitmap: Bitmap?) -> Unit
+) {
+    var rotSteps by remember { mutableIntStateOf(0) } // 0, 90, 180, 270
+    var flipH by remember { mutableStateOf(false) }
+    var flipV by remember { mutableStateOf(false) }
+    var circleCrop by remember { mutableStateOf(false) }
+    var showGrid by remember { mutableStateOf(true) }
+    var lockAspect by remember { mutableStateOf(false) }
+    var selectedPreset by remember { mutableStateOf(CropAspectPreset.FREE) }
+    var isZoomed by remember { mutableStateOf(false) }
+
+    val orientedBmp = remember(sourceBitmap, rotSteps, flipH, flipV) {
+        if (rotSteps == 0 && !flipH && !flipV) {
+            sourceBitmap
+        } else {
+            val m = android.graphics.Matrix().apply {
+                if (flipH || flipV) postScale(if (flipH) -1f else 1f, if (flipV) -1f else 1f)
+                if (rotSteps != 0) postRotate(rotSteps.toFloat())
+            }
+            Bitmap.createBitmap(sourceBitmap, 0, 0, sourceBitmap.width, sourceBitmap.height, m, true)
+        }
+    }
+
+    var left by remember(sourceBitmap) { mutableFloatStateOf(initialCrop.left) }
+    var top by remember(sourceBitmap) { mutableFloatStateOf(initialCrop.top) }
+    var right by remember(sourceBitmap) { mutableFloatStateOf(initialCrop.right) }
+    var bottom by remember(sourceBitmap) { mutableFloatStateOf(initialCrop.bottom) }
+
+    val bw = orientedBmp.width.coerceAtLeast(1)
+    val bh = orientedBmp.height.coerceAtLeast(1)
+    val cropPxW = ((right - left) * bw).roundToInt().coerceAtLeast(1)
+    val cropPxH = ((bottom - top) * bh).roundToInt().coerceAtLeast(1)
+
+    fun applyAspect(ratio: Float?) {
+        if (ratio == null) return
+        val curCx = (left + right) / 2f
+        val curCy = (top + bottom) / 2f
+        val imgAspect = bw.toFloat() / bh.toFloat()
+        val normRatio = ratio / imgAspect // (right-left)/(bottom-top)
+        var nh = (bottom - top).coerceIn(0.15f, 1f)
+        var nw = nh * normRatio
+        if (nw > 1f) {
+            nw = 1f
+            nh = (nw / normRatio).coerceIn(0.15f, 1f)
+        }
+        val nl = (curCx - nw / 2f).coerceIn(0f, 1f - nw)
+        val nt = (curCy - nh / 2f).coerceIn(0f, 1f - nh)
+        left = nl; top = nt; right = nl + nw; bottom = nt + nh
+    }
+
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LumaFullScreenScaffoldOverlay(
+        onBack = onDismiss,
+        containerColor = Color.Black,
+        topBar = {
+            // Pure #000000 top bar (52.dp) with centered Zoom button
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+                        .background(if (isZoomed) Color(0xFF162B4D) else Color(0xFF181818))
+                        .border(
+                            1.dp,
+                            if (isZoomed) Color(0xFF2680EB) else Color(0xFF2A2A2A),
+                            androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+                        )
+                        .clickable { isZoomed = !isZoomed },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        LumaLabIcons.Zoom,
+                        "Zoom",
+                        tint = if (isZoomed) Color(0xFF2680EB) else Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        },
+        bottomBar = {
+            // Fixed compact 3-row dock (#0A0A0A) strictly inside Scaffold bottomBar above navigation bar
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0A0A0A))
+            ) {
+                FlatHDivider()
+                // Row 1: Aspect Ratios (48.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CropAspectPreset.entries.forEach { preset ->
+                        val active = selectedPreset == preset
+                        val tintColor = if (active) Color(0xFF2680EB) else Color.White
+                        Column(
+                            modifier = Modifier
+                                .width(52.dp)
+                                .height(42.dp)
+                                .background(if (active) Color(0xFF162B4D) else Color(0xFF141414))
+                                .border(1.dp, if (active) Color(0xFF2680EB) else Color(0xFF262626))
+                                .clickable {
+                                    selectedPreset = preset
+                                    if (preset.ratio != null) {
+                                        lockAspect = true
+                                        applyAspect(preset.ratio)
+                                    } else {
+                                        lockAspect = false
+                                    }
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Canvas(modifier = Modifier.size(width = 22.dp, height = 16.dp)) {
+                                val r = preset.ratio
+                                if (r == null) {
+                                    val wPx = size.width * 0.78f
+                                    val hPx = size.height * 0.78f
+                                    val ox = (size.width - wPx) / 2f
+                                    val oy = (size.height - hPx) / 2f
+                                    val cl = 4.dp.toPx()
+                                    val sw = 1.dp.toPx()
+                                    drawLine(tintColor, Offset(ox, oy), Offset(ox + cl, oy), sw)
+                                    drawLine(tintColor, Offset(ox, oy), Offset(ox, oy + cl), sw)
+                                    drawLine(tintColor, Offset(ox + wPx, oy), Offset(ox + wPx - cl, oy), sw)
+                                    drawLine(tintColor, Offset(ox + wPx, oy), Offset(ox + wPx, oy + cl), sw)
+                                    drawLine(tintColor, Offset(ox, oy + hPx), Offset(ox + cl, oy + hPx), sw)
+                                    drawLine(tintColor, Offset(ox, oy + hPx), Offset(ox, oy + hPx - cl), sw)
+                                    drawLine(tintColor, Offset(ox + wPx, oy + hPx), Offset(ox + wPx - cl, oy + hPx), sw)
+                                    drawLine(tintColor, Offset(ox + wPx, oy + hPx), Offset(ox + wPx, oy + hPx - cl), sw)
+                                } else {
+                                    val maxW = size.width * 0.88f
+                                    val maxH = size.height * 0.88f
+                                    val boxW: Float
+                                    val boxH: Float
+                                    if (r >= maxW / maxH) {
+                                        boxW = maxW
+                                        boxH = (maxW / r).coerceAtLeast(5f)
+                                    } else {
+                                        boxH = maxH
+                                        boxW = (maxH * r).coerceAtLeast(5f)
+                                    }
+                                    drawRect(
+                                        color = tintColor,
+                                        topLeft = Offset((size.width - boxW) / 2f, (size.height - boxH) / 2f),
+                                        size = Size(boxW, boxH),
+                                        style = Stroke(width = 1.dp.toPx())
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = preset.label,
+                                color = if (active) Color(0xFF2680EB) else Color(0xFFCCCCCC),
+                                fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                FlatHDivider()
+
+                // Row 2: 5 Transform & Mode Icons (44.dp): ↺ | ↻ | Full Size (⤢) | Lock | ○
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    CropBottomBtn(LumaLabIcons.RotateLeft, "Rotate 90° CCW", iconSize = 22.dp) { rotSteps = (rotSteps + 270) % 360 }
+                    CropBottomBtn(LumaLabIcons.Rotate, "Rotate 90° CW", iconSize = 22.dp) { rotSteps = (rotSteps + 90) % 360 }
+                    CropBottomBtn(LumaLabIcons.FullSizeArrows, "Full Size / Reset Fit", iconSize = 22.dp) {
+                        left = 0f; top = 0f; right = 1f; bottom = 1f
+                        selectedPreset = CropAspectPreset.FREE; lockAspect = false
+                    }
+                    CropBottomBtn(if (lockAspect) LumaLabIcons.Lock else LumaLabIcons.Unlock, "Lock Aspect Ratio", lockAspect, iconSize = 22.dp) {
+                        lockAspect = !lockAspect
+                    }
+                    CropBottomBtn(LumaLabIcons.ShapeCircle, "Circle Crop", circleCrop, iconSize = 22.dp) {
+                        circleCrop = !circleCrop
+                    }
+                }
+                FlatHDivider()
+
+                // Row 3: 4 Flip & Confirm Icons (48.dp, #0D0D0D): Flip V | Flip H | × | ✓
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .background(Color(0xFF0D0D0D))
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    CropBottomBtn(LumaLabIcons.FlipV, "Flip Vertical", flipV, iconSize = 24.dp) { flipV = !flipV }
+                    CropBottomBtn(LumaLabIcons.FlipH, "Flip Horizontal", flipH, iconSize = 24.dp) { flipH = !flipH }
+                    CropBottomBtn(LumaLabIcons.Close, "Cancel", iconSize = 24.dp) { onDismiss() }
+                    CropBottomBtn(LumaLabIcons.Check, "Confirm", active = false, iconSize = 24.dp) {
+                        try {
+                            val norm = NormalizedRect(left, top, right, bottom).clamped()
+                            val needsCropBitmap = alwaysReturnCroppedBitmap || rotSteps != 0 || flipH || flipV || circleCrop
+                            if (!needsCropBitmap) {
+                                onConfirmResult(norm, null)
+                            } else {
+                                val safeBmp = BitmapUtils.ensureSoftwareArgb8888(orientedBmp)
+                                val sbw = safeBmp.width.coerceAtLeast(1)
+                                val sbh = safeBmp.height.coerceAtLeast(1)
+                                val sx = (norm.left * sbw).roundToInt().coerceIn(0, (sbw - 1).coerceAtLeast(0))
+                                val sy = (norm.top * sbh).roundToInt().coerceIn(0, (sbh - 1).coerceAtLeast(0))
+                                val sw = ((norm.right - norm.left) * sbw).roundToInt().coerceIn(1, (sbw - sx).coerceAtLeast(1))
+                                val sh = ((norm.bottom - norm.top) * sbh).roundToInt().coerceIn(1, (sbh - sy).coerceAtLeast(1))
+                                val rawCrop = Bitmap.createBitmap(safeBmp, sx, sy, sw, sh)
+                                val cropped = if (rawCrop === sourceBitmap) {
+                                    rawCrop.copy(Bitmap.Config.ARGB_8888, true)
+                                } else {
+                                    BitmapUtils.ensureSoftwareArgb8888(rawCrop)
+                                }
+                                val finalBmp = if (circleCrop) {
+                                    val out = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+                                    val c = android.graphics.Canvas(out)
+                                    val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                                    c.drawOval(android.graphics.RectF(0f, 0f, sw.toFloat(), sh.toFloat()), p)
+                                    p.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+                                    c.drawBitmap(cropped, 0f, 0f, p)
+                                    if (cropped !== orientedBmp && !cropped.isRecycled) cropped.recycle()
+                                    out
+                                } else cropped
+                                onConfirmResult(NormalizedRect(), finalBmp)
+                            }
+                        } catch (_: Throwable) {
+                            onDismiss()
+                        }
+                    }
+                }
+            }
+        }
+    ) {
+        // Center Crop Viewport strictly bounded between topBar and 3-row bottomBar
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clipToBounds()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .onSizeChanged { boxSize = it },
+            contentAlignment = Alignment.Center
+        ) {
+                val aspectScale = if (boxSize.width > 0 && boxSize.height > 0) {
+                    val base = minOf(boxSize.width.toFloat() / bw, boxSize.height.toFloat() / bh)
+                    if (isZoomed) base * 1.45f else base
+                } else 1f
+                val drawW = bw * aspectScale
+                val drawH = bh * aspectScale
+                val origX = (boxSize.width - drawW) / 2f
+                val origY = (boxSize.height - drawH) / 2f
+
+                val curL by rememberUpdatedState(left)
+                val curT by rememberUpdatedState(top)
+                val curR by rememberUpdatedState(right)
+                val curB by rememberUpdatedState(bottom)
+                val curOrigX by rememberUpdatedState(origX)
+                val curOrigY by rememberUpdatedState(origY)
+                val curDrawW by rememberUpdatedState(drawW)
+                val curDrawH by rememberUpdatedState(drawH)
+                val curLock by rememberUpdatedState(lockAspect)
+                val curPreset by rememberUpdatedState(selectedPreset)
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(orientedBmp) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                val lPx = curOrigX + curL * curDrawW
+                                val tPx = curOrigY + curT * curDrawH
+                                val rPx = curOrigX + curR * curDrawW
+                                val bPx = curOrigY + curB * curDrawH
+                                val cxPx = (lPx + rPx) / 2f
+                                val cyPx = (tPx + bPx) / 2f
+                                val hitR = 48f
+                                val pos = down.position
+
+                                val handle = when {
+                                    hypot(pos.x - lPx, pos.y - tPx) <= hitR -> 1 // TL
+                                    hypot(pos.x - rPx, pos.y - tPx) <= hitR -> 2 // TR
+                                    hypot(pos.x - lPx, pos.y - bPx) <= hitR -> 3 // BL
+                                    hypot(pos.x - rPx, pos.y - bPx) <= hitR -> 4 // BR
+                                    hypot(pos.x - cxPx, pos.y - tPx) <= hitR -> 5 // T
+                                    hypot(pos.x - cxPx, pos.y - bPx) <= hitR -> 6 // B
+                                    hypot(pos.x - lPx, pos.y - cyPx) <= hitR -> 7 // L
+                                    hypot(pos.x - rPx, pos.y - cyPx) <= hitR -> 8 // R
+                                    pos.x in lPx..rPx && pos.y in tPx..bPx -> 9 // Move box
+                                    else -> 0
+                                }
+                                if (handle == 0) return@awaitEachGesture
+
+                                val startL = curL; val startT = curT; val startR = curR; val startB = curB
+                                val lockedNormRatio = if (curLock || curPreset.ratio != null) {
+                                    (startR - startL) / (startB - startT).coerceAtLeast(0.05f)
+                                } else null
+
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) { ch.consume(); break }
+                                    val dx = (ch.position.x - pos.x) / curDrawW.coerceAtLeast(1f)
+                                    val dy = (ch.position.y - pos.y) / curDrawH.coerceAtLeast(1f)
+                                    ch.consume()
+
+                                    when (handle) {
+                                        9 -> {
+                                            val nw = startR - startL; val nh = startB - startT
+                                            val nl = (startL + dx).coerceIn(0f, 1f - nw)
+                                            val nt = (startT + dy).coerceIn(0f, 1f - nh)
+                                            left = nl; top = nt; right = nl + nw; bottom = nt + nh
+                                        }
+                                        1 -> {
+                                            var nl = (startL + dx).coerceIn(0f, startR - 0.08f)
+                                            var nt = (startT + dy).coerceIn(0f, startB - 0.08f)
+                                            if (lockedNormRatio != null) {
+                                                val nw = startR - nl
+                                                val nh = (nw / lockedNormRatio).coerceIn(0.08f, startB)
+                                                nt = (startB - nh).coerceIn(0f, startB - 0.08f)
+                                                nl = startR - (startB - nt) * lockedNormRatio
+                                            }
+                                            left = nl.coerceIn(0f, startR - 0.08f); top = nt.coerceIn(0f, startB - 0.08f)
+                                        }
+                                        2 -> {
+                                            var nr = (startR + dx).coerceIn(startL + 0.08f, 1f)
+                                            var nt = (startT + dy).coerceIn(0f, startB - 0.08f)
+                                            if (lockedNormRatio != null) {
+                                                val nw = nr - startL
+                                                val nh = (nw / lockedNormRatio).coerceIn(0.08f, startB)
+                                                nt = (startB - nh).coerceIn(0f, startB - 0.08f)
+                                                nr = startL + (startB - nt) * lockedNormRatio
+                                            }
+                                            right = nr.coerceIn(startL + 0.08f, 1f); top = nt.coerceIn(0f, startB - 0.08f)
+                                        }
+                                        3 -> {
+                                            var nl = (startL + dx).coerceIn(0f, startR - 0.08f)
+                                            var nb = (startB + dy).coerceIn(startT + 0.08f, 1f)
+                                            if (lockedNormRatio != null) {
+                                                val nw = startR - nl
+                                                val nh = (nw / lockedNormRatio).coerceIn(0.08f, 1f - startT)
+                                                nb = (startT + nh).coerceIn(startT + 0.08f, 1f)
+                                                nl = startR - (nb - startT) * lockedNormRatio
+                                            }
+                                            left = nl.coerceIn(0f, startR - 0.08f); bottom = nb.coerceIn(startT + 0.08f, 1f)
+                                        }
+                                        4 -> {
+                                            var nr = (startR + dx).coerceIn(startL + 0.08f, 1f)
+                                            var nb = (startB + dy).coerceIn(startT + 0.08f, 1f)
+                                            if (lockedNormRatio != null) {
+                                                val nw = nr - startL
+                                                val nh = (nw / lockedNormRatio).coerceIn(0.08f, 1f - startT)
+                                                nb = (startT + nh).coerceIn(startT + 0.08f, 1f)
+                                                nr = startL + (nb - startT) * lockedNormRatio
+                                            }
+                                            right = nr.coerceIn(startL + 0.08f, 1f); bottom = nb.coerceIn(startT + 0.08f, 1f)
+                                        }
+                                        5 -> {
+                                            val nt = (startT + dy).coerceIn(0f, startB - 0.08f)
+                                            if (lockedNormRatio != null) {
+                                                val nh = startB - nt
+                                                val nw = nh * lockedNormRatio
+                                                val midX = (startL + startR) / 2f
+                                                if (nw <= 1f) {
+                                                    left = (midX - nw / 2f).coerceIn(0f, 1f - nw)
+                                                    right = left + nw
+                                                    top = nt
+                                                }
+                                            } else top = nt
+                                        }
+                                        6 -> {
+                                            val nb = (startB + dy).coerceIn(startT + 0.08f, 1f)
+                                            if (lockedNormRatio != null) {
+                                                val nh = nb - startT
+                                                val nw = nh * lockedNormRatio
+                                                val midX = (startL + startR) / 2f
+                                                if (nw <= 1f) {
+                                                    left = (midX - nw / 2f).coerceIn(0f, 1f - nw)
+                                                    right = left + nw
+                                                    bottom = nb
+                                                }
+                                            } else bottom = nb
+                                        }
+                                        7 -> {
+                                            val nl = (startL + dx).coerceIn(0f, startR - 0.08f)
+                                            if (lockedNormRatio != null) {
+                                                val nw = startR - nl
+                                                val nh = nw / lockedNormRatio
+                                                val midY = (startT + startB) / 2f
+                                                if (nh <= 1f) {
+                                                    top = (midY - nh / 2f).coerceIn(0f, 1f - nh)
+                                                    bottom = top + nh
+                                                    left = nl
+                                                }
+                                            } else left = nl
+                                        }
+                                        8 -> {
+                                            val nr = (startR + dx).coerceIn(startL + 0.08f, 1f)
+                                            if (lockedNormRatio != null) {
+                                                val nw = nr - startL
+                                                val nh = nw / lockedNormRatio
+                                                val midY = (startT + startB) / 2f
+                                                if (nh <= 1f) {
+                                                    top = (midY - nh / 2f).coerceIn(0f, 1f - nh)
+                                                    bottom = top + nh
+                                                    right = nr
+                                                }
+                                            } else right = nr
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    drawImage(
+                        image = orientedBmp.asImageBitmap(),
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(bw, bh),
+                        dstOffset = IntOffset(origX.roundToInt(), origY.roundToInt()),
+                        dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), drawH.roundToInt().coerceAtLeast(1))
+                    )
+
+                    val l = origX + left * drawW
+                    val t = origY + top * drawH
+                    val r = origX + right * drawW
+                    val b = origY + bottom * drawH
+
+                    // Dimmed mask outside crop rect
+                    drawRect(Color(0x99000000), Offset(origX, origY), Size(drawW, (t - origY).coerceAtLeast(0f)))
+                    drawRect(Color(0x99000000), Offset(origX, b), Size(drawW, (origY + drawH - b).coerceAtLeast(0f)))
+                    drawRect(Color(0x99000000), Offset(origX, t), Size((l - origX).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
+                    drawRect(Color(0x99000000), Offset(r, t), Size((origX + drawW - r).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
+
+                    if (circleCrop) {
+                        drawOval(Color(0xFF2680EB), Offset(l, t), Size((r - l).coerceAtLeast(4f), (b - t).coerceAtLeast(4f)), style = Stroke(2.dp.toPx()))
+                    }
+
+                    // 3x3 Rule-of-Thirds Grid
+                    if (showGrid) {
+                        val cw = r - l; val ch = b - t
+                        drawLine(Color(0x66FFFFFF), Offset(l + cw / 3f, t), Offset(l + cw / 3f, b), 1f)
+                        drawLine(Color(0x66FFFFFF), Offset(l + cw * 2f / 3f, t), Offset(l + cw * 2f / 3f, b), 1f)
+                        drawLine(Color(0x66FFFFFF), Offset(l, t + ch / 3f), Offset(r, t + ch / 3f), 1f)
+                        drawLine(Color(0x66FFFFFF), Offset(l, t + ch * 2f / 3f), Offset(r, t + ch * 2f / 3f), 1f)
+                    }
+
+                    // Crisp crop box + 8 circular 14.dp white handles
+                    drawRect(Color.White, Offset(l, t), Size((r - l).coerceAtLeast(4f), (b - t).coerceAtLeast(4f)), style = Stroke(1.5.dp.toPx()))
+                    val hR = 7.dp.toPx() // 14dp solid white circle handles
+                    listOf(
+                        Offset(l, t), Offset(r, t), Offset(l, b), Offset(r, b),
+                        Offset((l + r) / 2f, t), Offset((l + r) / 2f, b),
+                        Offset(l, (t + b) / 2f), Offset(r, (t + b) / 2f)
+                    ).forEach { pt ->
+                        drawCircle(Color(0xAA000000), radius = hR + 1.5f, center = pt)
+                        drawCircle(Color.White, radius = hR, center = pt)
+                    }
+                }
+            }
+        }
+    }
+
+@Composable
+fun PixelLabStoragePermissionDialog(
+    onGrantFolderAccess: () -> Unit,
+    onUseSystemPicker: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    RootFullScreenOverlay(onBack = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox {
+                Text(
+                    "LumaLab Storage Access",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(14.dp)
+                )
+                FlatHDivider()
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Grant folder access so LumaLab can save your presets, styles, and exports inside /storage/emulated/0/LumaLab/ and read your PixelLab presets from /storage/emulated/0/pixellab/.",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PixelLabFlatButton(
+                            text = "System Picker",
+                            active = false,
+                            modifier = Modifier.weight(1f),
+                            icon = LumaLabIcons.FolderIcon,
+                            onClick = onUseSystemPicker
+                        )
+                        PixelLabFlatButton(
+                            text = "Grant Folder Access",
+                            active = true,
+                            modifier = Modifier.weight(1f),
+                            icon = LumaLabIcons.Lock,
+                            onClick = onGrantFolderAccess
+                        )
+                    }
+                }
+                PixelLabDialogActions(
+                    cancelLabel = "LATER",
+                    okLabel = "ALLOW",
+                    onCancel = onDismiss,
+                    onOk = onGrantFolderAccess
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ProjectImportTwoStepDialog(
+    fileName: String,
+    step: Int,
+    onSelectMode: (addToProjects: Boolean) -> Unit,
+    onConfirmOpen: () -> Unit,
+    onCancel: () -> Unit
+) {
+    if (step != 1 && step != 2) return
+    RootFullScreenOverlay(onBack = onCancel) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox {
+                if (step == 1) {
+                    Text(
+                        text = "Open Project",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                    FlatHDivider()
+                    Text(
+                        text = "Opening project: $fileName — Do you want to add it to your projects as well?",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                    FlatHDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .background(LumaColors.PureBlack)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable { onSelectMode(false) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "OPEN ONLY",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(LumaColors.Divider)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable { onSelectMode(true) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "OPEN AND ADD",
+                                color = LumaColors.AccentBlue,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Confirmation",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                    FlatHDivider()
+                    Text(
+                        text = "Are you sure you want to open the project? Any unsaved progress will be lost.",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                    PixelLabDialogActions(
+                        cancelLabel = "CANCEL",
+                        okLabel = "OK",
+                        onCancel = onCancel,
+                        onOk = onConfirmOpen
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CropBottomBtn(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    active: Boolean = false,
+    iconSize: androidx.compose.ui.unit.Dp = 20.dp,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .background(if (active) Color(0xFF162B4D) else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, desc, tint = if (active) Color(0xFF2680EB) else Color.White, modifier = Modifier.size(iconSize))
+    }
+}
+
+@Composable
+private fun GetFontsGuideBanner() {
+    val fontLinkCtx = androidx.compose.ui.platform.LocalContext.current
+    var langIndex by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(4500L)
+            langIndex = (langIndex + 1) % 3
+        }
+    }
+
+    fun openUrl(url: String) {
+        runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            fontLinkCtx.startActivity(intent)
+        }
+    }
+
+    val langTags = listOf("ML", "EN", "AR")
+    val titles = listOf(
+        "Get Fonts • എല്ലാ ഫോണ്ടുകളും & ഫോണ്ട് പാക്കുകളും",
+        "Get Fonts • All Fonts & Complete Font Packs",
+        "Get Fonts • جميع الخطوط وحزم الخطوط الكاملة"
+    )
+    val messages = listOf(
+        "മലയാളം, ഇംഗ്ലീഷ്, അറബി തുടങ്ങി എല്ലാ ഫോണ്ടുകളും ഫോണ്ട് പാക്കുകളും (പ്രത്യേകിച്ച് Pencemo-ൽ) താഴെയുള്ള ലിങ്കുകളിൽ നിന്ന് ZIP ആയി ഡൗൺലോഡ് ചെയ്യാം. എക്സ്ട്രാക്ട് ചെയ്താൽ ഇതിൽ ഓട്ടോമാറ്റിക് വരും.",
+        "Download all fonts — Malayalam, English, Arabic & complete font packs (especially on Pencemo Telegram) from the links below. Extract the ZIP files and they will appear here automatically.",
+        "قم بتحميل جميع الخطوط وحزم الخطوط الكاملة (العربية والإنجليزية والمالايالامية، خاصةً في Pencemo) من الروابط أدناه. فك ضغط ملفات ZIP وستظهر هنا تلقائياً."
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF141824))
+            .border(1.dp, Color(0xFF253047), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AnimatedContent(
+                targetState = langIndex,
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(650)) togetherWith fadeOut(animationSpec = tween(500))
+                },
+                label = "get_fonts_title_fade",
+                modifier = Modifier.weight(1f)
+            ) { idx ->
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides if (idx == 2) LayoutDirection.Rtl else LayoutDirection.Ltr
+                ) {
+                    Text(
+                        text = titles[idx],
+                        color = Color(0xFF38BDF8),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = if (idx == 2) TextAlign.End else TextAlign.Start,
+                        maxLines = 1,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                langTags.forEachIndexed { idx, tag ->
+                    val active = langIndex == idx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (active) Color(0xFF1D4ED8) else Color(0xFF1E293B))
+                            .clickable { langIndex = idx }
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = tag,
+                            color = if (active) Color.White else Color(0xFF94A3B8),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedContent(
+            targetState = langIndex,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(700)) togetherWith fadeOut(animationSpec = tween(550))
+            },
+            label = "get_fonts_body_fade"
+        ) { idx ->
+            CompositionLocalProvider(
+                LocalLayoutDirection provides if (idx == 2) LayoutDirection.Rtl else LayoutDirection.Ltr
+            ) {
+                Text(
+                    text = messages[idx],
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.5.sp,
+                    textAlign = if (idx == 2) TextAlign.End else TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "Pencemo Font Packs" to "https://t.me/pencemodesign",
+                "Kalkandam.in" to "https://kalkandam.in/",
+                "MalayalamFontFinder.in" to "https://malayalamfontfinder.in/"
+            ).forEach { (label, url) ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF1D4ED8))
+                        .clickable { openUrl(url) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "↗ $label",
+                        color = Color.White,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,4557 @@
+package org.lumalab.app.state
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.lumalab.app.engine.*
+import org.lumalab.app.model.*
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+enum class ImportTarget {
+    LAYER,
+    BACKGROUND,
+    TEXTURE
+}
+
+sealed interface PendingImportProject {
+    val displayName: String
+    data class LocalFile(val file: File, override val displayName: String) : PendingImportProject
+    data class ContentUri(val uri: Uri, override val displayName: String) : PendingImportProject
+}
+
+enum class ToolKey {
+    NONE,
+    // Text tools
+    TEXT_STYLES, TEXT_PADDING, TEXT_FONT, TEXT_SIZE, TEXT_COLOR, TEXT_STYLE, TEXT_FORMAT, TEXT_ALIGN,
+    TEXT_SPACING, TEXT_LINE_SPACING, TEXT_BACKGROUND, TEXT_STROKE, TEXT_SHADOW,
+    TEXT_INNER_SHADOW, TEXT_EMBOSS, TEXT_FILTER, TEXT_OPACITY, TEXT_ROTATE, TEXT_3D_ROTATE,
+    TEXT_3D_DEPTH, TEXT_3D_SHADOW, TEXT_REFLECTION, TEXT_PERSPECTIVE, TEXT_CURVE,
+    TEXT_TEXTURE,
+    // Element / Image / Shape tools
+    SHAPE_PICKER, STICKER_PICKER, BEZIER_EDITOR, ARROW_EDITOR, IMAGE_TO_VECTOR,
+    LAYER_COLOR, LAYER_COLOR_OVERLAY, LAYER_TEXTURE, LAYER_CORNERS, LAYER_BLENDING, LAYER_FILTER, LAYER_ADJUST,
+    LAYER_SIZE, LAYER_OPACITY, LAYER_STROKE, LAYER_SHADOW, LAYER_INNER_SHADOW,
+    LAYER_EMBOSS, LAYER_ROTATE, LAYER_3D_ROTATE, LAYER_3D_SHAPE, LAYER_PERSPECTIVE,
+    LAYER_POSITION, LAYER_RELATIVE_POS, LAYER_ERASE_COLOR, LAYER_TEXT_WRAP,
+    // Background tools
+    BG_COLOR, BG_SIZE,
+    // Effects tools
+    FX_ROTATE, FX_ADJUST,
+    FX_VIGNETTE, FX_NOISE, FX_STRIPES,
+    FX_BRIGHTNESS, FX_CONTRAST, FX_HUE, FX_SATURATION
+}
+
+data class OperationProgress(
+    val title: String,
+    val step: String,
+    val fraction: Float
+)
+
+data class FileErrorReport(
+    val title: String,
+    val message: String,
+    val diagnosticLog: String
+)
+
+data class LumaUiState(
+    val activeTab: BottomTab = BottomTab.TEXT,
+    val activeTool: ToolKey = ToolKey.NONE,
+    val isZoomMode: Boolean = false,
+    val autoResetZoomOnOff: Boolean = false,
+    val zoomLevelPercent: Int = 100,
+    val resetZoomTrigger: Int = 0,
+    val isRulerEnabled: Boolean = false,
+    val rulerUnit: RulerUnit = RulerUnit.PIXELS,
+    val isGridEnabled: Boolean = false,
+    val gridConfig: GridConfig = GridConfig(),
+    val selectedGuideHorizontal: Boolean? = null,
+    val selectedGuideIndex: Int? = null,
+    val isLayerDrawerOpen: Boolean = false,
+    val isFullscreenMode: Boolean = false,
+    val isDrawMode: Boolean = false,
+    val drawColor: Int = 0xFF38BDF8.toInt(),
+    val drawSize: Float = 14f,
+    val drawIsEraser: Boolean = false,
+    val drawSmoothness: Float = 0.5f,
+    val drawFillInside: Boolean = false,
+    val drawIsDashed: Boolean = false,
+    val drawIsNeon: Boolean = false,
+    val drawNeonRadius: Float = 12f,
+    val bezierEditMode: Int = 0, // 0=Move, 1=Add Node, 2=Delete Node
+    val bezierTextMode: Boolean = false,
+    val selectedBezierNodeIdx: Int? = null,
+    // Modals & Full-screen Editors
+    val showTextInputDialog: Boolean = false,
+    val editingTextLayerId: String? = null,
+    val showExportSheet: Boolean = false,
+    val showCropDialog: Boolean = false,
+    val cropIsForBackground: Boolean = false,
+    val pendingImportCropBitmap: Bitmap? = null,
+    val pendingImportTarget: ImportTarget = ImportTarget.LAYER,
+    val pendingImportReplaceLayerId: String? = null,
+    val showCustomBgSizeDialog: Boolean = false,
+    val showSaveProjectDialog: Boolean = false,
+    val showGridSettingsDialog: Boolean = false,
+    val showFontDialog: Boolean = false,
+    val showBezierFontDialog: Boolean = false,
+    val showStickerBrowserDialog: Boolean = false,
+    val showBgGalleryDialog: Boolean = false,
+    val showTextStylesDialog: Boolean = false,
+    val showProjectBrowserDialog: Boolean = false,
+    val showStorageImportDialog: Boolean = false,
+    val isPageRailExpanded: Boolean = false,
+    val showQuoteDialog: Boolean = false,
+    val showAboutDialog: Boolean = false,
+    val showAiStudioDialog: Boolean = false,
+    val aiBusy: Boolean = false,
+    val aiStatusMessage: String? = null,
+    val aiChatMessages: List<AiChatMessage> = emptyList(),
+    val currentAiSessionId: String = java.util.UUID.randomUUID().toString().take(8),
+    val showRecoverSessionDialog: Boolean = false,
+    val showProAdjustSheet: Boolean = false,
+    val proAdjustForLayer: Boolean = false,
+    val adjustmentPreviewBitmap: Bitmap? = null,
+    val showEraseEditor: Boolean = false,
+    val showModernEraseEditor: Boolean = false,
+    val isMaskEditMode: Boolean = false,
+    val maskEditTabIsBezier: Boolean = false,
+    val maskEditMode: Int = 0, // 0=Shape, 1=Bezier, 2=Brush
+    val maskBrushSize: Float = 42f,
+    val maskBrushHardness: Float = 0.75f,
+    val maskBrushReveal: Boolean = false,
+    val filterBrushActive: Boolean = false,
+    val filterBrushSize: Float = 48f,
+    val filterBrushEraser: Boolean = false,
+    // Bundled & Saved Libraries
+    val savedProjects: List<SavedProjectMeta> = emptyList(),
+    val isScanningProjects: Boolean = false,
+    val bundledFonts: List<FontEntry> = FontManager.builtInFonts,
+    val userCustomFonts: List<FontEntry> = emptyList(),
+    val recentFontKeys: List<String> = emptyList(),
+    val isScanningFonts: Boolean = false,
+    val scannedFontCount: Int = 0,
+    val hasAllFilesAccessForFonts: Boolean = true,
+    val typography: List<AssetMediaItem> = emptyList(),
+    val stickers: List<AssetMediaItem> = emptyList(),
+    val proStickers: List<AssetMediaItem> = emptyList(),
+    val bundledBackgrounds: List<AssetMediaItem> = emptyList(),
+    val plabTextStyles: List<PlabTextStyle> = emptyList(),
+    val userTextStyles: List<PlabTextStyle> = emptyList(),
+    val plabPresets: List<PlabPreset> = emptyList(),
+    val showStoragePermissionDialog: Boolean = false,
+    val currentProjectSource: String? = null,
+    val currentProjectDisplayName: String? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val isBusy: Boolean = false,
+    val operationProgress: OperationProgress? = null,
+    val fileErrorReport: FileErrorReport? = null,
+    val snackbarMessage: String? = null,
+    val vectorizeMode: VectorizeMode = VectorizeMode.COLOR_VECTOR,
+    val vectorizeColors: Int = 8,
+    val vectorizeSmoothness: Float = 45f,
+    val vectorizeRemoveBg: Boolean = false,
+    val vectorizeThreshold: Float = 128f,
+    val vectorizeInvert: Boolean = false,
+    val vectorizeDespeckle: Float = 15f,
+    val vectorizeGrayscale: Boolean = false,
+    val vectorizeSplitGroups: Boolean = true,
+    val vectorizePathCount: Int = 0,
+    val vectorizePreview: VectorizeResult? = null,
+    val pendingSvgShareIntent: android.content.Intent? = null,
+    val svgSavedLabel: String? = null,
+    val pendingImportProject: PendingImportProject? = null,
+    val pendingImportStep: Int = 0, // 0=none, 1=OPEN ONLY / OPEN AND ADD, 2=confirm overwrite unsaved
+    val pendingImportAddToProjects: Boolean = false
+)
+
+class LumaViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val _project = MutableStateFlow(
+        ProjectState(
+            projectName = "New Project",
+            canvasWidth = 1080,
+            canvasHeight = 1080,
+            background = CanvasBackground.Image("asset:presets/new_project_cover.webp"),
+            layers = emptyList(),
+            selectedLayerId = null
+        )
+    )
+    val project: StateFlow<ProjectState> = _project.asStateFlow()
+
+    private val _ui = MutableStateFlow(LumaUiState())
+    val ui: StateFlow<LumaUiState> = _ui.asStateFlow()
+
+    private val pageUndoStacks = HashMap<String, ArrayDeque<ProjectState>>()
+    private val pageRedoStacks = HashMap<String, ArrayDeque<ProjectState>>()
+    private val maxHistory = 40
+    private var gestureSnapshot: ProjectState? = null
+    private var toolSnapshot: ProjectState? = null
+    private var drawSnapshot: ProjectState? = null
+
+    private fun activePageId(state: ProjectState = _project.value): String {
+        return state.pages.getOrNull(state.currentPageIndex)?.id ?: "page_0"
+    }
+
+    private fun curUndoStack(state: ProjectState = _project.value): ArrayDeque<ProjectState> =
+        pageUndoStacks.getOrPut(activePageId(state)) { ArrayDeque() }
+
+    private fun curRedoStack(state: ProjectState = _project.value): ArrayDeque<ProjectState> =
+        pageRedoStacks.getOrPut(activePageId(state)) { ArrayDeque() }
+
+    @Volatile
+    private var hasUserEditedSession: Boolean = false
+
+    init {
+        refreshLibraries()
+        preloadBundledAssets()
+        checkForRecoverableAutosave()
+    }
+
+    private fun checkForRecoverableAutosave() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val internalLb = File(ctx.filesDir, "autosave.lb")
+            val internalLegacy = File(ctx.filesDir, "autosave.lumalab")
+            val hasInternal = (internalLb.exists() && internalLb.length() > 120L) || (internalLegacy.exists() && internalLegacy.length() > 120L)
+            val hasExt = runCatching {
+                PixelLabStorage.hasAllFilesAccess(ctx) &&
+                    PixelLabStorage.LUMALAB_AUTOSAVE_DIR.exists() &&
+                    PixelLabStorage.LUMALAB_AUTOSAVE_DIR.listFiles()?.any { d ->
+                        d.isDirectory && File(d, "valid").exists() &&
+                            (File(d, "lumalab_ext.json").exists() || File(d, "data.plab").exists())
+                    } == true
+            }.getOrDefault(false)
+            if (hasInternal || hasExt) {
+                _ui.update { it.copy(showRecoverSessionDialog = true) }
+            }
+        }
+    }
+
+    fun dismissRecoverSessionDialog(discardAutosave: Boolean = false) {
+        _ui.update { it.copy(showRecoverSessionDialog = false) }
+        if (discardAutosave) {
+            val ctx = getApplication<Application>()
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { File(ctx.filesDir, "autosave.lb").delete(); File(ctx.filesDir, "autosave.lumalab").delete() }
+            }
+        }
+    }
+
+    fun saveAutosaveNow() {
+        if (!hasUserEditedSession) return
+        val ctx = getApplication<Application>()
+        val latest = _project.value
+        autosaveJob?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            ProjectSerializer.saveAutosave(ctx, latest)
+        }
+    }
+
+    private fun preloadBundledAssets() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val fonts = FontManager.listBundledFonts(ctx)
+            val typography = BundledAssetManager.loadTypography(ctx)
+            val stickers = BundledAssetManager.loadStickers(ctx)
+            val proStickers = BundledAssetManager.loadProStickers(ctx)
+            val bgs = BundledAssetManager.loadBackgrounds(ctx)
+            val styles = BundledAssetManager.loadTextStyles(ctx)
+            val presets = BundledAssetManager.loadPresets(ctx)
+            _ui.update {
+                it.copy(
+                    bundledFonts = fonts,
+                    typography = typography,
+                    stickers = stickers,
+                    proStickers = proStickers,
+                    bundledBackgrounds = bgs,
+                    plabTextStyles = styles,
+                    plabPresets = presets
+                )
+            }
+        }
+    }
+
+    private var fontScanJob: kotlinx.coroutines.Job? = null
+    private var lastFontScanCompletedMs: Long = 0L
+    private var projectsScanJob: kotlinx.coroutines.Job? = null
+    private var lastProjectsScanCompletedMs: Long = 0L
+
+    fun refreshLibraries(force: Boolean = false) {
+        val ctx = getApplication<Application>()
+        val now = System.currentTimeMillis()
+        val alreadyRunning = projectsScanJob?.isActive == true
+        val recentlyCompleted = _ui.value.savedProjects.isNotEmpty() && (now - lastProjectsScanCompletedMs) < 10_000L
+
+        if (force || (!alreadyRunning && !recentlyCompleted)) {
+            projectsScanJob?.cancel()
+            projectsScanJob = viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val hasAccess = PixelLabStorage.hasAllFilesAccess(ctx)
+                    // 1. Instant warm-cache hydration (< 30ms) so My Projects & My Fonts never show empty
+                    val cachedPresets = if (_ui.value.savedProjects.isEmpty()) {
+                        runCatching { MyProjectsRepository.loadCachedPresetsIndex(ctx) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    val cachedFonts = if (_ui.value.userCustomFonts.isEmpty()) {
+                        runCatching { FontManager.loadCachedCustomFontsIndex(ctx) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    val recents = runCatching { FontManager.getRecentFontKeys(ctx) }.getOrDefault(emptyList())
+
+                    _ui.update {
+                        it.copy(
+                            savedProjects = if (cachedPresets.isNotEmpty()) cachedPresets else it.savedProjects,
+                            userCustomFonts = if (cachedFonts.isNotEmpty()) cachedFonts else it.userCustomFonts,
+                            recentFontKeys = recents,
+                            hasAllFilesAccessForFonts = hasAccess,
+                            isScanningProjects = true
+                        )
+                    }
+
+                    // 2. Live preset scan (updates My Projects immediately when done)
+                    val presets = runCatching { MyProjectsRepository.scanAllPresets(ctx) }.getOrElse { _ui.value.savedProjects }
+                    lastProjectsScanCompletedMs = System.currentTimeMillis()
+                    _ui.update {
+                        it.copy(
+                            savedProjects = presets,
+                            isScanningProjects = false,
+                            hasAllFilesAccessForFonts = hasAccess
+                        )
+                    }
+
+                    // 3. Text styles scan (never blocks My Projects!)
+                    val userStyles = runCatching { ProjectSerializer.listUserTextStyles(ctx) }.getOrElse { _ui.value.userTextStyles }
+                    _ui.update { it.copy(userTextStyles = userStyles) }
+                } catch (_: Throwable) {
+                    _ui.update { it.copy(isScanningProjects = false) }
+                }
+            }
+        }
+
+        // 4. Incremental background font sync (never blocks My Projects!)
+        if (fontScanJob?.isActive != true) {
+            rescanDeviceFonts(silent = true)
+        }
+    }
+
+    fun importSharedPlpUri(uri: Uri) {
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            try {
+                val resolvedName = withContext(Dispatchers.IO) {
+                    runCatching {
+                        ctx.contentResolver.query(
+                            uri,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null
+                        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    }.getOrNull()
+                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Shared_${System.currentTimeMillis() % 10000}.plp"
+                val dispName = if (resolvedName.contains('.')) resolvedName else "$resolvedName.plp"
+
+                val parsed = ProjectSerializer.parseProjectFromUri(ctx, uri, dispName)
+                if (parsed == null) {
+                    val diag = PsdAiImporter.lastImportDiagnostic ?: "Could not open shared file ($dispName)."
+                    _ui.update {
+                        it.copy(
+                            isBusy = false,
+                            fileErrorReport = FileErrorReport(
+                                title = "Import Failed ($dispName)",
+                                message = diag.lineSequence().firstOrNull() ?: "Could not open shared file.",
+                                diagnosticLog = diag
+                            )
+                        )
+                    }
+                    return@launch
+                }
+                val cleanName = parsed.projectName.ifBlank { dispName.substringBeforeLast('.').ifBlank { "PixelLab_${System.currentTimeMillis() % 10000}" } }
+                val namedState = parsed.copy(projectName = cleanName)
+                val savedKey = ProjectSerializer.saveProject(ctx, namedState, cleanName)
+                refreshLibraries(force = true)
+                BitmapUtils.clearPinnedProxies()
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { BitmapUtils.predecodeProjectLayers(namedState.layers, namedState.background, maxParallel = 6) }
+                }
+                commitProjectChange { namedState }
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        activeTool = ToolKey.NONE,
+                        isDrawMode = false,
+                        currentProjectSource = savedKey,
+                        currentProjectDisplayName = cleanName,
+                        snackbarMessage = "Imported '$cleanName' into LumaLab/presets"
+                    )
+                }
+            } catch (t: Throwable) {
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        fileErrorReport = FileErrorReport(
+                            title = "Import Failed",
+                            message = t.message ?: "Unexpected error while opening shared file.",
+                            diagnosticLog = t.stackTraceToString()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun rescanDeviceFonts(silent: Boolean = false) {
+        if (silent && fontScanJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (silent && _ui.value.userCustomFonts.isNotEmpty() && (now - lastFontScanCompletedMs) < 60_000L) {
+            return
+        }
+        val ctx = getApplication<Application>()
+        fontScanJob?.cancel()
+        fontScanJob = viewModelScope.launch(Dispatchers.IO) {
+            val hasAccess = PixelLabStorage.hasAllFilesAccess(ctx)
+            _ui.update {
+                it.copy(
+                    isScanningFonts = true,
+                    scannedFontCount = it.userCustomFonts.size,
+                    hasAllFilesAccessForFonts = hasAccess
+                )
+            }
+            val allFonts = FontManager.scanAllDeviceFonts(ctx) { partial, count ->
+                _ui.update { st ->
+                    st.copy(
+                        userCustomFonts = if (partial.isNotEmpty()) partial else st.userCustomFonts,
+                        scannedFontCount = count,
+                        isScanningFonts = true
+                    )
+                }
+            }
+            lastFontScanCompletedMs = System.currentTimeMillis()
+            _ui.update {
+                it.copy(
+                    userCustomFonts = allFonts,
+                    scannedFontCount = allFonts.size,
+                    isScanningFonts = false,
+                    hasAllFilesAccessForFonts = hasAccess,
+                    snackbarMessage = if (!silent) "Found ${allFonts.size} fonts on device" else it.snackbarMessage
+                )
+            }
+        }
+    }
+
+    private var autosaveJob: kotlinx.coroutines.Job? = null
+
+    private fun pushHistory(snapshot: ProjectState) {
+        val uStack = curUndoStack(snapshot)
+        val rStack = curRedoStack(snapshot)
+        if (uStack.lastOrNull() == snapshot) return
+        if (uStack.size >= maxHistory) uStack.removeFirst()
+        uStack.addLast(snapshot)
+        rStack.clear()
+        syncUndoFlags()
+        val ctx = getApplication<Application>()
+        val latest = _project.value
+        autosaveJob?.cancel()
+        hasUserEditedSession = true
+        autosaveJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(400L)
+            ProjectSerializer.saveAutosave(ctx, latest)
+        }
+    }
+
+    private fun syncUndoFlags() {
+        val u = curUndoStack()
+        val r = curRedoStack()
+        _ui.update { it.copy(canUndo = u.isNotEmpty(), canRedo = r.isNotEmpty()) }
+    }
+
+    private var activeMaskStrokePath: String? = null
+
+    fun beginGestureBatch() {
+        if (gestureSnapshot == null) gestureSnapshot = _project.value
+        activeMaskStrokePath = null
+    }
+
+    fun endGestureBatch() {
+        activeMaskStrokePath = null
+        val snap = gestureSnapshot ?: return
+        gestureSnapshot = null
+        if (snap != _project.value) pushHistory(snap)
+    }
+
+    private fun commitProjectChange(recordHistory: Boolean = true, transform: (ProjectState) -> ProjectState) {
+        val current = _project.value
+        val updated = transform(current)
+        if (updated == current) return
+        if (recordHistory) pushHistory(current)
+        _project.value = updated
+    }
+
+    fun undo() {
+        val uStack = curUndoStack()
+        val rStack = curRedoStack()
+        if (uStack.isEmpty()) return
+        val prev = uStack.removeLast()
+        rStack.addLast(_project.value)
+        _project.value = prev
+        syncUndoFlags()
+    }
+
+    fun redo() {
+        val uStack = curUndoStack()
+        val rStack = curRedoStack()
+        if (rStack.isEmpty()) return
+        val next = rStack.removeLast()
+        uStack.addLast(_project.value)
+        _project.value = next
+        syncUndoFlags()
+    }
+
+    fun setActiveTab(tab: BottomTab) {
+        _ui.update {
+            it.copy(
+                activeTab = tab,
+                activeTool = ToolKey.NONE,
+                isDrawMode = false,
+                isMaskEditMode = false,
+                filterBrushActive = false
+            )
+        }
+    }
+
+    fun toggleTool(tool: ToolKey) {
+        when (tool) {
+            ToolKey.TEXT_FONT -> {
+                _ui.update { it.copy(showFontDialog = true) }
+                return
+            }
+            ToolKey.BG_SIZE -> {
+                _ui.update { it.copy(showCustomBgSizeDialog = true) }
+                return
+            }
+            ToolKey.SHAPE_PICKER -> {
+                if (_project.value.selectedLayer !is ShapeLayer) {
+                    addShapeLayer(ShapeType.RECTANGLE)
+                    return
+                }
+            }
+            else -> Unit
+        }
+        val current = _ui.value.activeTool
+        if (current == tool) {
+            applyToolDrawer()
+        } else {
+            toolSnapshot = _project.value
+            _ui.update { it.copy(activeTool = tool, filterBrushActive = false, vectorizePreview = null) }
+            if (tool == ToolKey.IMAGE_TO_VECTOR) {
+                scheduleVectorizePreview()
+            }
+        }
+    }
+
+    fun openImageTrace(isColorMode: Boolean) {
+        toolSnapshot = _project.value
+        val nextMode = if (isColorMode) VectorizeMode.COLOR_VECTOR else VectorizeMode.LOGO_BW
+        _ui.update {
+            it.copy(
+                activeTool = ToolKey.IMAGE_TO_VECTOR,
+                vectorizeMode = nextMode,
+                vectorizePathCount = 0,
+                filterBrushActive = false,
+                vectorizePreview = null
+            )
+        }
+        scheduleVectorizePreview()
+    }
+
+    fun applyToolDrawer() {
+        val snap = toolSnapshot
+        toolSnapshot = null
+        vectorizePreviewJob?.cancel()
+        if (snap != null && snap != _project.value) {
+            pushHistory(snap)
+        }
+        _ui.update { it.copy(activeTool = ToolKey.NONE, bezierTextMode = false, filterBrushActive = false, vectorizePreview = null) }
+    }
+
+    fun cancelToolDrawer() {
+        val snap = toolSnapshot
+        toolSnapshot = null
+        vectorizePreviewJob?.cancel()
+        if (snap != null) {
+            _project.value = snap
+        }
+        _ui.update { it.copy(activeTool = ToolKey.NONE, bezierTextMode = false, filterBrushActive = false, vectorizePreview = null) }
+    }
+
+    fun toggleZoomMode() {
+        _ui.update { s ->
+            val nextZoomMode = !s.isZoomMode
+            if (!nextZoomMode && s.autoResetZoomOnOff && s.zoomLevelPercent != 100) {
+                s.copy(
+                    isZoomMode = false,
+                    zoomLevelPercent = 100,
+                    resetZoomTrigger = s.resetZoomTrigger + 1,
+                    isDrawMode = false
+                )
+            } else {
+                s.copy(isZoomMode = nextZoomMode, isDrawMode = false)
+            }
+        }
+    }
+
+    fun resetZoomTo100() {
+        _ui.update { s ->
+            s.copy(
+                isZoomMode = false,
+                zoomLevelPercent = 100,
+                resetZoomTrigger = s.resetZoomTrigger + 1,
+                isDrawMode = false
+            )
+        }
+    }
+
+    fun toggleAutoResetZoom() {
+        _ui.update { it.copy(autoResetZoomOnOff = !it.autoResetZoomOnOff) }
+    }
+
+    fun toggleRuler() {
+        _ui.update { it.copy(isRulerEnabled = !it.isRulerEnabled) }
+    }
+
+    fun setRulerUnit(unit: RulerUnit) {
+        _ui.update { it.copy(rulerUnit = unit) }
+    }
+
+    fun updateZoomPercent(pct: Int) {
+        _ui.update { it.copy(zoomLevelPercent = pct.coerceIn(100, 800)) }
+    }
+
+    fun toggleGrid() {
+        _ui.update { it.copy(isGridEnabled = !it.isGridEnabled) }
+    }
+
+    fun toggleMagnetSnap() {
+        _ui.update {
+            it.copy(gridConfig = it.gridConfig.copy(magnetEnabled = !it.gridConfig.magnetEnabled))
+        }
+    }
+
+    fun setGridCounts(hCount: Int, vCount: Int) {
+        val hc = hCount.coerceIn(0, 12)
+        val vc = vCount.coerceIn(0, 12)
+        val hList = if (hc == 0) emptyList() else (1..hc).map { it.toFloat() / (hc + 1) }
+        val vList = if (vc == 0) emptyList() else (1..vc).map { it.toFloat() / (vc + 1) }
+        _ui.update {
+            it.copy(
+                gridConfig = it.gridConfig.copy(
+                    horizontalCount = hc,
+                    verticalCount = vc,
+                    customHorizontal = hList,
+                    customVertical = vList
+                ),
+                showGridSettingsDialog = false
+            )
+        }
+    }
+
+    fun addHorizontalGuide() {
+        _ui.update {
+            val next = it.gridConfig.customHorizontal + 0.5f
+            it.copy(
+                gridConfig = it.gridConfig.copy(customHorizontal = next),
+                selectedGuideHorizontal = true,
+                selectedGuideIndex = next.lastIndex
+            )
+        }
+    }
+
+    fun addVerticalGuide() {
+        _ui.update {
+            val next = it.gridConfig.customVertical + 0.5f
+            it.copy(
+                gridConfig = it.gridConfig.copy(customVertical = next),
+                selectedGuideHorizontal = false,
+                selectedGuideIndex = next.lastIndex
+            )
+        }
+    }
+
+    fun selectGuide(isHorizontal: Boolean?, index: Int?) {
+        _ui.update { it.copy(selectedGuideHorizontal = isHorizontal, selectedGuideIndex = index) }
+    }
+
+    fun moveGuide(isHorizontal: Boolean, index: Int, pos: Float) {
+        val p = pos.coerceIn(0.02f, 0.98f)
+        _ui.update { s ->
+            if (isHorizontal) {
+                val list = s.gridConfig.customHorizontal.toMutableList()
+                if (index in list.indices) list[index] = p
+                s.copy(gridConfig = s.gridConfig.copy(customHorizontal = list))
+            } else {
+                val list = s.gridConfig.customVertical.toMutableList()
+                if (index in list.indices) list[index] = p
+                s.copy(gridConfig = s.gridConfig.copy(customVertical = list))
+            }
+        }
+    }
+
+    fun removeSelectedGuide() {
+        _ui.update { s ->
+            val isH = s.selectedGuideHorizontal ?: return@update s
+            val idx = s.selectedGuideIndex ?: return@update s
+            if (isH) {
+                val list = s.gridConfig.customHorizontal.toMutableList()
+                if (idx in list.indices) list.removeAt(idx)
+                s.copy(
+                    gridConfig = s.gridConfig.copy(customHorizontal = list),
+                    selectedGuideHorizontal = null,
+                    selectedGuideIndex = null
+                )
+            } else {
+                val list = s.gridConfig.customVertical.toMutableList()
+                if (idx in list.indices) list.removeAt(idx)
+                s.copy(
+                    gridConfig = s.gridConfig.copy(customVertical = list),
+                    selectedGuideHorizontal = null,
+                    selectedGuideIndex = null
+                )
+            }
+        }
+    }
+
+    fun centerSelectedGuide(horizontal: Boolean) {
+        _ui.update { s ->
+            val idx = s.selectedGuideIndex
+            if (horizontal && s.selectedGuideHorizontal == true && idx != null) {
+                val list = s.gridConfig.customHorizontal.toMutableList()
+                if (idx in list.indices) list[idx] = 0.5f
+                s.copy(gridConfig = s.gridConfig.copy(customHorizontal = list))
+            } else if (!horizontal && s.selectedGuideHorizontal == false && idx != null) {
+                val list = s.gridConfig.customVertical.toMutableList()
+                if (idx in list.indices) list[idx] = 0.5f
+                s.copy(gridConfig = s.gridConfig.copy(customVertical = list))
+            } else s
+        }
+    }
+
+    fun resetGuides() {
+        _ui.update {
+            it.copy(
+                gridConfig = GridConfig(),
+                selectedGuideHorizontal = null,
+                selectedGuideIndex = null
+            )
+        }
+    }
+
+    fun setLayerDrawerOpen(open: Boolean) {
+        _ui.update { it.copy(isLayerDrawerOpen = open) }
+    }
+
+    fun toggleLayerDrawer() {
+        _ui.update { it.copy(isLayerDrawerOpen = !it.isLayerDrawerOpen) }
+    }
+
+    fun toggleFullscreen() {
+        _ui.update { it.copy(isFullscreenMode = !it.isFullscreenMode) }
+    }
+
+    fun enterDrawMode() {
+        drawSnapshot = _project.value
+        val existingDrawing = _project.value.selectedLayer as? DrawingLayer
+            ?: _project.value.layers.lastOrNull { it is DrawingLayer && !it.isLocked && it.isVisible } as? DrawingLayer
+
+        if (existingDrawing == null) {
+            val cw = _project.value.canvasWidth.toFloat()
+            val ch = _project.value.canvasHeight.toFloat()
+            val drawLayer = DrawingLayer(
+                name = "Drawing ${countLayersOfType<DrawingLayer>() + 1}",
+                x = cw / 2f,
+                y = ch / 2f,
+                width = cw,
+                height = ch
+            )
+            _project.update { state ->
+                state.copy(layers = state.layers + drawLayer, selectedLayerId = drawLayer.id)
+            }
+        } else {
+            _project.update { it.copy(selectedLayerId = existingDrawing.id) }
+        }
+        _ui.update { it.copy(isDrawMode = true, isZoomMode = false, activeTool = ToolKey.NONE, isMaskEditMode = false) }
+    }
+
+    fun exitDrawMode(commit: Boolean = true) {
+        val snap = drawSnapshot
+        drawSnapshot = null
+        _ui.update { it.copy(isDrawMode = false) }
+        if (!commit) {
+            if (snap != null) _project.value = snap
+            return
+        }
+        val state = _project.value
+        val drawLayer = (state.selectedLayer as? DrawingLayer)
+            ?: (state.layers.lastOrNull { it is DrawingLayer } as? DrawingLayer)
+        if (drawLayer == null) {
+            if (snap != null && snap != state) pushHistory(snap)
+            return
+        }
+        val nonEraser = drawLayer.strokes.filter { !it.isEraser && it.points.isNotEmpty() }
+        if (nonEraser.isEmpty()) {
+            val cleaned = state.layers.filterNot { it.id == drawLayer.id }
+            val nextSel = cleaned.lastOrNull()?.id
+            _project.value = state.copy(layers = cleaned, selectedLayerId = nextSel)
+            if (snap != null && snap != _project.value) pushHistory(snap)
+            return
+        }
+
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val converted = withContext(Dispatchers.Default) {
+                val tightLocal = CanvasRenderer.computeLocalTightBounds(drawLayer)
+                val tw = tightLocal.width().coerceAtLeast(16f)
+                val th = tightLocal.height().coerceAtLeast(16f)
+                val maxSide = maxOf(tw, th).coerceAtLeast(1f)
+                val ss = minOf(2f, 2048f / maxSide).coerceAtLeast(1f)
+                val bw = kotlin.math.ceil(tw * ss).toInt().coerceIn(16, 2400)
+                val bh = kotlin.math.ceil(th * ss).toInt().coerceIn(16, 2400)
+                val rawBmp = BitmapUtils.safeCreateBitmap(bw, bh)
+                val c = android.graphics.Canvas(rawBmp)
+                c.scale(bw / tw, bh / th)
+                c.translate(-tightLocal.left, -tightLocal.top)
+                CanvasRenderer.drawDrawingLayer(
+                    c,
+                    drawLayer.copy(
+                        shadow = ShadowConfig(),
+                        stroke = StrokeConfig(),
+                        emboss = EmbossConfig()
+                    )
+                )
+                val trimmed = BitmapUtils.trimTransparentPadding(rawBmp, marginPx = 3)
+                val outBmp = trimmed?.first ?: rawBmp
+                val trimRectPx = trimmed?.second ?: android.graphics.Rect(0, 0, bw, bh)
+                if (trimmed != null && outBmp !== rawBmp && !rawBmp.isRecycled) rawBmp.recycle()
+
+                val invSx = tw / bw.toFloat()
+                val invSy = th / bh.toFloat()
+                val localTrimCx = tightLocal.left + trimRectPx.exactCenterX() * invSx
+                val localTrimCy = tightLocal.top + trimRectPx.exactCenterY() * invSy
+                val localTrimW = (trimRectPx.width() * invSx).coerceAtLeast(12f)
+                val localTrimH = (trimRectPx.height() * invSy).coerceAtLeast(12f)
+
+                val rad = Math.toRadians(drawLayer.rotation.toDouble())
+                val cosA = kotlin.math.cos(rad).toFloat()
+                val sinA = kotlin.math.sin(rad).toFloat()
+                val scaledLx = localTrimCx * drawLayer.scaleX
+                val scaledLy = localTrimCy * drawLayer.scaleY
+                val worldCx = drawLayer.x + scaledLx * cosA - scaledLy * sinA
+                val worldCy = drawLayer.y + scaledLx * sinA + scaledLy * cosA
+
+                val savedPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, outBmp)
+                if (!outBmp.isRecycled) outBmp.recycle()
+                if (savedPath == null) null else ImageLayer(
+                    id = drawLayer.id,
+                    name = drawLayer.name,
+                    x = worldCx,
+                    y = worldCy,
+                    width = localTrimW,
+                    height = localTrimH,
+                    scaleX = drawLayer.scaleX,
+                    scaleY = drawLayer.scaleY,
+                    rotation = drawLayer.rotation,
+                    opacity = drawLayer.opacity,
+                    isVisible = drawLayer.isVisible,
+                    isLocked = drawLayer.isLocked,
+                    rotateX = drawLayer.rotateX,
+                    rotateY = drawLayer.rotateY,
+                    perspectiveX = drawLayer.perspectiveX,
+                    perspectiveY = drawLayer.perspectiveY,
+                    perspective = drawLayer.perspective,
+                    shadow = drawLayer.shadow,
+                    stroke = drawLayer.stroke,
+                    emboss = drawLayer.emboss,
+                    isClippedToBelow = drawLayer.isClippedToBelow,
+                    blendMode = drawLayer.blendMode,
+                    parentGroupId = drawLayer.parentGroupId,
+                    imagePath = savedPath
+                )
+            }
+            if (converted != null) {
+                val cur = _project.value
+                val replaced = cur.layers.map { if (it.id == drawLayer.id) converted else it }
+                _project.value = cur.copy(
+                    layers = replaced,
+                    selectedLayerId = if (cur.selectedLayerId == drawLayer.id) converted.id else cur.selectedLayerId
+                )
+                if (snap != null && snap != _project.value) pushHistory(snap)
+                BitmapUtils.notifyAsyncUpdate()
+            } else if (snap != null && snap != state) {
+                pushHistory(snap)
+            }
+        }
+    }
+
+    fun updateBrushSettings(
+        color: Int? = null,
+        size: Float? = null,
+        isEraser: Boolean? = null,
+        smoothness: Float? = null,
+        fillInside: Boolean? = null,
+        isDashed: Boolean? = null,
+        isNeon: Boolean? = null,
+        neonRadius: Float? = null
+    ) {
+        _ui.update {
+            it.copy(
+                drawColor = color ?: it.drawColor,
+                drawSize = size ?: it.drawSize,
+                drawIsEraser = isEraser ?: it.drawIsEraser,
+                drawSmoothness = smoothness ?: it.drawSmoothness,
+                drawFillInside = fillInside ?: it.drawFillInside,
+                drawIsDashed = isDashed ?: it.drawIsDashed,
+                drawIsNeon = isNeon ?: it.drawIsNeon,
+                drawNeonRadius = neonRadius ?: it.drawNeonRadius
+            )
+        }
+    }
+
+    fun setBezierEditMode(mode: Int) {
+        _ui.update { it.copy(bezierEditMode = mode) }
+    }
+
+    fun setBezierTextMode(enabled: Boolean) {
+        _ui.update { it.copy(bezierTextMode = enabled) }
+        if (enabled) {
+            updateSelectedBezier(false) { bl ->
+                if (!bl.textOnPathEnabled) bl.copy(textOnPathEnabled = true) else bl
+            }
+        }
+    }
+
+    fun applyBezierPathFont(fontKey: String) {
+        val ctx = getApplication<Application>()
+        FontManager.recordRecentFont(ctx, fontKey)
+        updateSelectedBezier(true) { it.copy(pathFontKey = fontKey, textOnPathEnabled = true) }
+        _ui.update {
+            it.copy(
+                recentFontKeys = FontManager.getRecentFontKeys(ctx),
+                showBezierFontDialog = false
+            )
+        }
+    }
+
+    fun updateSelectedTextBox(width: Float? = null, fontSize: Float? = null, recordHistory: Boolean = false) {
+        val id = _project.value.selectedLayerId ?: return
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == id && l is TextLayer && !l.isLocked) {
+                        val nextFs = (fontSize ?: l.fontSize).coerceAtLeast(6f)
+                        val fsRatio = if (fontSize != null && l.fontSize > 1f) nextFs / l.fontSize else 1f
+                        val temp = l.copy(fontSize = nextFs)
+                        val minWordW = CanvasRenderer.measureMinWordWidth(temp)
+                        val targetW = if (width != null) width else (l.width * fsRatio)
+                        val nextW = maxOf(targetW, minWordW, 48f)
+                        val updated = temp.copy(width = nextW)
+                        val measuredH = CanvasRenderer.measureTextLayerHeight(updated)
+                        updated.copy(height = measuredH)
+                    } else l
+                }
+            )
+        }
+    }
+
+    fun commitTextCornerResize(x: Float, y: Float, ratio: Float) {
+        val id = _project.value.selectedLayerId ?: return
+        val safeRatio = if (ratio.isFinite() && ratio > 0.01f) ratio else 1f
+        commitProjectChange(recordHistory = false) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == id && l is TextLayer && !l.isLocked) {
+                        val nextFs = (l.fontSize * safeRatio).coerceAtLeast(6f)
+                        val actualRatio = if (l.fontSize > 0.5f) nextFs / l.fontSize else safeRatio
+                        val rawW = (l.width * actualRatio).coerceAtLeast(48f)
+                        val updated = l.copy(
+                            x = x,
+                            y = y,
+                            fontSize = nextFs,
+                            width = rawW,
+                            paddingH = l.paddingH * actualRatio,
+                            paddingV = l.paddingV * actualRatio,
+                            paddingLeft = l.paddingLeft * actualRatio,
+                            paddingRight = l.paddingRight * actualRatio,
+                            paddingTop = l.paddingTop * actualRatio,
+                            paddingBottom = l.paddingBottom * actualRatio,
+                            textBgRadius = l.textBgRadius * actualRatio,
+                            stroke = l.stroke.copy(width = l.stroke.width * actualRatio)
+                        )
+                        // Clamp width to widest single word (never unwrap multi-line wraps, never break words into 1-letter lines)
+                        val finalW = maxOf(rawW, CanvasRenderer.measureMinWordWidth(updated))
+                        val measured = updated.copy(width = finalW)
+                        measured.copy(height = CanvasRenderer.measureTextLayerHeight(measured))
+                    } else l
+                }
+            )
+        }
+    }
+
+    fun selectBezierNode(idx: Int?) {
+        _ui.update { it.copy(selectedBezierNodeIdx = idx) }
+    }
+
+    fun openBezierCreator() {
+        val existing = _project.value.selectedLayer as? BezierLayer
+        if (existing != null) {
+            toolSnapshot = _project.value
+            _ui.update {
+                it.copy(
+                    activeTab = BottomTab.ELEMENTS,
+                    activeTool = ToolKey.BEZIER_EDITOR,
+                    selectedBezierNodeIdx = 0,
+                    bezierEditMode = 0
+                )
+            }
+            return
+        }
+        toolSnapshot = _project.value
+        val cw = _project.value.canvasWidth.toFloat()
+        val ch = _project.value.canvasHeight.toFloat()
+        val sz = minOf(cw, ch) * 0.56f
+        val newLayer = BezierLayer(
+            name = "Bezier ${countLayersOfType<BezierLayer>() + 1}",
+            x = cw / 2f,
+            y = ch / 2f,
+            width = sz,
+            height = sz
+        )
+        _project.update { state ->
+            state.copy(layers = state.layers + newLayer, selectedLayerId = newLayer.id)
+        }
+        _ui.update {
+            it.copy(
+                activeTab = BottomTab.ELEMENTS,
+                activeTool = ToolKey.BEZIER_EDITOR,
+                isDrawMode = false,
+                selectedBezierNodeIdx = 0,
+                bezierEditMode = 0
+            )
+        }
+    }
+
+    fun openArrowCreator() {
+        val existing = _project.value.selectedLayer as? ArrowLayer
+        if (existing != null) {
+            toolSnapshot = _project.value
+            _ui.update { it.copy(activeTab = BottomTab.ELEMENTS, activeTool = ToolKey.ARROW_EDITOR) }
+            return
+        }
+        toolSnapshot = _project.value
+        val cw = _project.value.canvasWidth.toFloat()
+        val ch = _project.value.canvasHeight.toFloat()
+        val w = (minOf(cw, ch) * 0.42f).coerceIn(220f, 640f)
+        val h = (w * 0.42f).coerceIn(100f, 280f)
+        val newLayer = ArrowLayer(
+            name = "Arrow ${countLayersOfType<ArrowLayer>() + 1}",
+            x = cw / 2f,
+            y = ch / 2f,
+            width = w,
+            height = h
+        )
+        _project.update { state ->
+            state.copy(layers = state.layers + newLayer, selectedLayerId = newLayer.id)
+        }
+        _ui.update {
+            it.copy(
+                activeTab = BottomTab.ELEMENTS,
+                activeTool = ToolKey.ARROW_EDITOR,
+                isDrawMode = false
+            )
+        }
+    }
+
+    fun openStickerDrawer() {
+        toolSnapshot = _project.value
+        _ui.update {
+            it.copy(
+                activeTab = BottomTab.ELEMENTS,
+                activeTool = ToolKey.STICKER_PICKER,
+                isDrawMode = false,
+                isMaskEditMode = false
+            )
+        }
+    }
+
+    fun commitDrawStroke(stroke: DrawStroke) {
+        if (stroke.points.isEmpty()) return
+        val targetId = (_project.value.selectedLayer as? DrawingLayer)?.id
+            ?: (_project.value.layers.lastOrNull { it is DrawingLayer } as? DrawingLayer)?.id
+            ?: return
+        commitProjectChange { state ->
+            state.copy(
+                layers = state.layers.map { layer ->
+                    if (layer.id == targetId && layer is DrawingLayer) {
+                        layer.copy(strokes = layer.strokes + stroke)
+                    } else layer
+                }
+            )
+        }
+    }
+
+    fun undoLastDrawStroke() {
+        val target = _project.value.selectedLayer as? DrawingLayer ?: return
+        if (target.strokes.isEmpty()) return
+        commitProjectChange { state ->
+            state.copy(
+                layers = state.layers.map { layer ->
+                    if (layer.id == target.id && layer is DrawingLayer) {
+                        layer.copy(strokes = layer.strokes.dropLast(1))
+                    } else layer
+                }
+            )
+        }
+    }
+
+    fun selectLayer(layerId: String?) {
+        _project.update { state ->
+            if (state.selectedLayerId == layerId) return@update state
+            state.copy(selectedLayerId = layerId)
+        }
+        val selected = _project.value.layers.firstOrNull { it.id == layerId }
+        when (selected) {
+            is TextLayer -> _ui.update { it.copy(activeTab = BottomTab.TEXT, activeTool = ToolKey.NONE, isMaskEditMode = false) }
+            is ImageLayer, is ShapeLayer, is DrawingLayer, is BezierLayer, is ArrowLayer, is VectorLayer, is GroupLayer ->
+                _ui.update { it.copy(activeTab = BottomTab.ELEMENTS, activeTool = ToolKey.NONE, isMaskEditMode = false) }
+            null -> _ui.update { it.copy(activeTool = ToolKey.NONE, isMaskEditMode = false) }
+        }
+    }
+
+    fun startDefaultProject() {
+        BitmapUtils.clearPinnedProxies()
+        commitProjectChange { cur ->
+            cur.copy(
+                projectName = "New Project",
+                canvasWidth = 1080,
+                canvasHeight = 1080,
+                background = CanvasBackground.Image("asset:presets/new_project_cover.webp"),
+                layers = emptyList(),
+                selectedLayerId = null
+            )
+        }
+        _ui.update {
+            it.copy(
+                activeTool = ToolKey.NONE,
+                isDrawMode = false,
+                currentProjectSource = null,
+                currentProjectDisplayName = "Untitled"
+            )
+        }
+    }
+
+    fun addTextLayer(initialText: String = "New Text", openEditor: Boolean = true, withHighContrastShadow: Boolean = false) {
+        val cw = _project.value.canvasWidth.toFloat()
+        val ch = _project.value.canvasHeight.toFloat()
+        val draftLayer = TextLayer(
+            name = initialText.lineSequence().firstOrNull()?.take(18) ?: "Text ${countLayersOfType<TextLayer>() + 1}",
+            x = cw / 2f,
+            y = ch / 2f,
+            width = (cw * 0.86f).coerceIn(320f, 1400f),
+            height = 120f,
+            text = initialText,
+            fontSize = (minOf(cw, ch) * 0.085f).coerceIn(48f, 140f),
+            color = 0xFFFFFFFF.toInt(),
+            shadow = if (withHighContrastShadow) {
+                ShadowConfig(enabled = true, blurRadius = 8f, offsetX = 0f, offsetY = 2f, color = 0xBB000000.toInt())
+            } else {
+                ShadowConfig()
+            }
+        )
+        val (tightW, tightH) = CanvasRenderer.measureTextLayerTightSize(draftLayer)
+        val newLayer = draftLayer.copy(
+            width = (tightW + 24f).coerceIn(80f, (cw * 0.88f).coerceAtLeast(320f)),
+            height = tightH.coerceAtLeast(draftLayer.fontSize * 1.15f)
+        )
+        commitProjectChange { state ->
+            state.copy(layers = state.layers + newLayer, selectedLayerId = newLayer.id)
+        }
+        _ui.update {
+            it.copy(
+                activeTab = BottomTab.TEXT,
+                isDrawMode = false,
+                showTextInputDialog = openEditor,
+                editingTextLayerId = if (openEditor) newLayer.id else null
+            )
+        }
+    }
+
+    fun openTextEditor(layerId: String) {
+        _ui.update { it.copy(showTextInputDialog = true, editingTextLayerId = layerId) }
+    }
+
+    fun closeTextEditor() {
+        _ui.update { it.copy(showTextInputDialog = false, editingTextLayerId = null) }
+    }
+
+    fun updateTextContent(layerId: String, newText: String) {
+        val clean = newText.ifBlank { "Text" }
+        commitProjectChange { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    when {
+                        l.id == layerId && l is TextLayer -> {
+                            val temp = l.copy(text = clean, name = clean.lineSequence().firstOrNull()?.take(18) ?: l.name)
+                            val unwrappedW = CanvasRenderer.measureMinUnwrappedTextWidth(temp)
+                            val maxBoxW = (state.canvasWidth * 0.90f).coerceAtLeast(320f)
+                            val sized = temp.copy(width = unwrappedW.coerceIn(80f, maxBoxW))
+                            sized.copy(height = CanvasRenderer.measureTextLayerHeight(sized))
+                        }
+                        l.id == layerId && l is BezierLayer -> {
+                            l.copy(textOnPathEnabled = true, pathText = clean)
+                        }
+                        else -> l
+                    }
+                }
+            )
+        }
+        closeTextEditor()
+    }
+
+    fun addShapeLayer(shapeType: ShapeType) {
+        toolSnapshot = _project.value
+        val cw = _project.value.canvasWidth.toFloat()
+        val ch = _project.value.canvasHeight.toFloat()
+        val size = minOf(cw, ch) * 0.36f
+        val newLayer = ShapeLayer(
+            name = shapeType.displayName,
+            x = cw / 2f,
+            y = ch / 2f,
+            width = size,
+            height = size,
+            shapeType = shapeType,
+            fillColor = 0xFFFFFFFF.toInt(),
+            cornerRadius = if (shapeType == ShapeType.ROUNDED_RECT) 36f else 0f
+        )
+        _project.update { state ->
+            state.copy(layers = state.layers + newLayer, selectedLayerId = newLayer.id)
+        }
+        _ui.update { it.copy(activeTab = BottomTab.ELEMENTS, activeTool = ToolKey.SHAPE_PICKER, isDrawMode = false) }
+    }
+
+    fun addImageAssetLayer(assetPath: String, title: String) {
+        viewModelScope.launch {
+            val dims = withContext(Dispatchers.IO) {
+                BitmapUtils.getSourceDimensions(assetPath) ?: run {
+                    val bmp = BitmapUtils.getCachedBitmap(assetPath, BitmapUtils.MAX_PREVIEW_DIM)
+                    if (bmp != null) bmp.width to bmp.height else null
+                }
+            }
+            val imgW = (dims?.first ?: 420).toFloat().coerceAtLeast(1f)
+            val imgH = (dims?.second ?: 420).toFloat().coerceAtLeast(1f)
+            val cw = _project.value.canvasWidth.toFloat()
+            val ch = _project.value.canvasHeight.toFloat()
+            val fitScale = minOf((cw * 0.42f) / imgW, (ch * 0.42f) / imgH)
+            val w = (imgW * fitScale).coerceAtLeast(80f)
+            val h = (imgH * fitScale).coerceAtLeast(80f)
+
+            val imgLayer = ImageLayer(
+                name = title,
+                x = cw / 2f,
+                y = ch / 2f,
+                width = w,
+                height = h,
+                imagePath = assetPath
+            )
+            val inDrawer = _ui.value.activeTool == ToolKey.STICKER_PICKER
+            commitProjectChange(recordHistory = !inDrawer) { state ->
+                state.copy(layers = state.layers + imgLayer, selectedLayerId = imgLayer.id)
+            }
+            _ui.update {
+                it.copy(
+                    activeTab = BottomTab.ELEMENTS,
+                    showStickerBrowserDialog = false,
+                    isDrawMode = false
+                )
+            }
+        }
+    }
+
+    fun stageImageImportForCrop(
+        uri: Uri,
+        target: ImportTarget,
+        replaceLayerId: String? = null
+    ) {
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val fullResCap = GpuTextureLimits.maxTextureSize.coerceIn(2048, 4096)
+            val decoded = BitmapUtils.decodeUriSafe(ctx, uri, fullResCap)
+            if (decoded == null) {
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Could not decode selected image") }
+                return@launch
+            }
+            val prevPending = _ui.value.pendingImportCropBitmap
+            if (prevPending != null && prevPending !== decoded && !prevPending.isRecycled) {
+                prevPending.recycle()
+            }
+            _ui.update {
+                it.copy(
+                    isBusy = false,
+                    pendingImportCropBitmap = decoded,
+                    pendingImportTarget = target,
+                    pendingImportReplaceLayerId = replaceLayerId
+                )
+            }
+        }
+    }
+
+    fun cancelPendingImportCrop() {
+        val pending = _ui.value.pendingImportCropBitmap
+        _ui.update {
+            it.copy(
+                pendingImportCropBitmap = null,
+                pendingImportReplaceLayerId = null
+            )
+        }
+        if (pending != null && !pending.isRecycled) {
+            pending.recycle()
+        }
+    }
+
+    private fun resizeProjectCanvasToImageAspect(
+        state: ProjectState,
+        imgW: Int,
+        imgH: Int,
+        assetPath: String
+    ): ProjectState {
+        val w = imgW.coerceAtLeast(1)
+        val h = imgH.coerceAtLeast(1)
+        val aspect = (w.toFloat() / h.toFloat()).coerceIn(0.15f, 6.5f)
+        val targetMax = maxOf(state.canvasWidth, state.canvasHeight).coerceIn(1080, 1920)
+        val (newW, newH) = if (aspect >= 1f) {
+            targetMax to (targetMax / aspect).roundToInt().coerceIn(256, 2048)
+        } else {
+            (targetMax * aspect).roundToInt().coerceIn(256, 2048) to targetMax
+        }
+        val oldCx = state.canvasWidth / 2f
+        val oldCy = state.canvasHeight / 2f
+        val newCx = newW / 2f
+        val newCy = newH / 2f
+        val shiftedLayers = if (newW != state.canvasWidth || newH != state.canvasHeight) {
+            state.layers.map { l -> l.withTransform(x = l.x - oldCx + newCx, y = l.y - oldCy + newCy) }
+        } else state.layers
+        return state.copy(
+            canvasWidth = newW,
+            canvasHeight = newH,
+            layers = shiftedLayers,
+            background = CanvasBackground.Image(assetPath)
+        )
+    }
+
+    fun confirmPendingImportCrop(croppedBitmap: Bitmap) {
+        val ctx = getApplication<Application>()
+        val target = _ui.value.pendingImportTarget
+        val replaceLayerId = _ui.value.pendingImportReplaceLayerId
+        val origPending = _ui.value.pendingImportCropBitmap
+        _ui.update { it.copy(isBusy = true, pendingImportCropBitmap = null, pendingImportReplaceLayerId = null) }
+        viewModelScope.launch {
+            val safeCrop = BitmapUtils.ensureSoftwareArgb8888(croppedBitmap)
+            val assetPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, safeCrop)
+            if (safeCrop !== croppedBitmap && !safeCrop.isRecycled) {
+                safeCrop.recycle()
+            }
+            if (origPending != null && origPending !== croppedBitmap && !origPending.isRecycled) {
+                origPending.recycle()
+            }
+            if (assetPath == null) {
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Failed to save cropped image") }
+                return@launch
+            }
+            when (target) {
+                ImportTarget.LAYER -> {
+                    val imgW = croppedBitmap.width.coerceAtLeast(1).toFloat()
+                    val imgH = croppedBitmap.height.coerceAtLeast(1).toFloat()
+                    val cw = _project.value.canvasWidth.toFloat()
+                    val ch = _project.value.canvasHeight.toFloat()
+                    val fitScale = minOf((cw * 0.65f) / imgW, (ch * 0.65f) / imgH)
+                    val minScale = minOf(80f / imgW, 80f / imgH)
+                    val finalScale = fitScale.coerceAtLeast(minScale)
+                    val w = imgW * finalScale
+                    val h = imgH * finalScale
+
+                    commitProjectChange { state ->
+                        if (replaceLayerId != null && state.layers.any { it.id == replaceLayerId && it is ImageLayer }) {
+                            state.copy(
+                                layers = state.layers.map { l ->
+                                    if (l.id == replaceLayerId && l is ImageLayer) {
+                                        l.copy(imagePath = assetPath, width = w, height = h, cropRect = NormalizedRect())
+                                    } else l
+                                }
+                            )
+                        } else {
+                            val imgLayer = ImageLayer(
+                                name = "Image ${countLayersOfType<ImageLayer>() + 1}",
+                                x = cw / 2f,
+                                y = ch / 2f,
+                                width = w,
+                                height = h,
+                                imagePath = assetPath
+                            )
+                            state.copy(layers = state.layers + imgLayer, selectedLayerId = imgLayer.id)
+                        }
+                    }
+                    _ui.update {
+                        it.copy(isBusy = false, activeTab = BottomTab.ELEMENTS, activeTool = ToolKey.NONE, isDrawMode = false)
+                    }
+                }
+                ImportTarget.BACKGROUND -> {
+                    val imgW = croppedBitmap.width.coerceAtLeast(1)
+                    val imgH = croppedBitmap.height.coerceAtLeast(1)
+                    commitProjectChange { state ->
+                        resizeProjectCanvasToImageAspect(state, imgW, imgH, assetPath)
+                    }
+                    _ui.update { it.copy(isBusy = false, snackbarMessage = "Background updated") }
+                }
+                ImportTarget.TEXTURE -> {
+                    updateSelectedLayer(true) { l ->
+                        when (l) {
+                            is TextLayer -> l.copy(texturePath = assetPath)
+                            is ShapeLayer -> l.copy(texturePath = assetPath)
+                            is ImageLayer -> l.copy(texturePath = assetPath)
+                            else -> l
+                        }
+                    }
+                    _ui.update { it.copy(isBusy = false, snackbarMessage = "Texture applied") }
+                }
+            }
+        }
+    }
+
+    fun importImageLayer(uri: Uri, replaceLayerId: String? = null) {
+        stageImageImportForCrop(uri, ImportTarget.LAYER, replaceLayerId)
+    }
+
+    fun commitEditedImageBitmap(layerId: String, editedBitmap: Bitmap) {
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val newPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, editedBitmap)
+            if (newPath != null) {
+                commitProjectChange { state ->
+                    state.copy(
+                        layers = state.layers.map { l ->
+                            if (l.id == layerId && l is ImageLayer) l.copy(imagePath = newPath) else l
+                        }
+                    )
+                }
+                BitmapUtils.notifyAsyncUpdate()
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        showEraseEditor = false,
+                        showModernEraseEditor = false,
+                        snackbarMessage = "Image updated"
+                    )
+                }
+            } else {
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Failed to save edited image") }
+            }
+        }
+    }
+
+    fun applyColorRemoveToSelected(targetColor: Int, tolerance: Float, smoothEdges: Float) {
+        val layer = _project.value.selectedLayer as? ImageLayer ?: return
+        val bmp = BitmapUtils.getCachedBitmap(layer.imagePath) ?: return
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val out = OpenCvEraseEngine.applyColorRemove(bmp, targetColor, tolerance, smoothEdges)
+            val newPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, out)
+            if (!out.isRecycled) out.recycle()
+            if (newPath != null) {
+                commitProjectChange { state ->
+                    state.copy(
+                        layers = state.layers.map { l ->
+                            if (l.id == layer.id && l is ImageLayer) l.copy(imagePath = newPath) else l
+                        }
+                    )
+                }
+                BitmapUtils.notifyAsyncUpdate()
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Color removed") }
+            } else {
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Color remove failed") }
+            }
+        }
+    }
+
+    fun applyPlabTextStyle(style: PlabTextStyle) {
+        updateSelectedText(true) { t ->
+            val l3d = if (style.layer3d.enabled || style.depth3d > 0.5f) {
+                style.layer3d.copy(
+                    enabled = style.layer3d.enabled || style.depth3d > 0.5f,
+                    depth = if (style.layer3d.enabled) style.layer3d.depth else style.depth3d
+                )
+            } else {
+                Layer3DConfig()
+            }
+            t.copy(
+                color = style.color,
+                gradient = style.gradient,
+                stroke = style.stroke,
+                shadow = style.shadow,
+                innerShadow = style.innerShadow,
+                emboss = style.emboss,
+                fontKey = style.fontKey ?: t.fontKey,
+                opacity = style.opacity,
+                isBold = style.isBold,
+                isItalic = style.isItalic,
+                isUnderline = style.isUnderline,
+                letterSpacing = style.letterSpacing,
+                lineSpacing = style.lineSpacing,
+                shadow3dEnabled = style.shadow3dEnabled,
+                shadow3dColor = style.shadow3dColor,
+                shadow3dOpacity = style.shadow3dOpacity,
+                shadow3dBlur = style.shadow3dBlur,
+                shadow3dExpand = style.shadow3dExpand,
+                reflectionEnabled = style.reflectionEnabled,
+                reflectionOpacity = style.reflectionOpacity,
+                reflectionOffsetY = style.reflectionOffsetY,
+                textBgColor = style.textBgColor,
+                textBgGradient = style.textBgGradient,
+                textBgRadius = style.textBgRadius
+            ).withLayer3DConfig(l3d)
+        }
+        _ui.update { it.copy(showTextStylesDialog = false, snackbarMessage = "Applied style: ${style.name}") }
+    }
+
+    fun saveCurrentTextStyle() {
+        val textLayer = _project.value.selectedLayer as? TextLayer ?: return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val saved = ProjectSerializer.saveUserTextStyle(ctx, textLayer)
+            val userStyles = withContext(Dispatchers.IO) { ProjectSerializer.listUserTextStyles(ctx) }
+            _ui.update {
+                it.copy(
+                    userTextStyles = userStyles,
+                    snackbarMessage = if (saved != null) "Text style saved to My Styles!" else "Unable to save text style"
+                )
+            }
+        }
+    }
+
+    fun deleteUserTextStyle(style: PlabTextStyle) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { ProjectSerializer.deleteUserTextStyle(style) }
+            val userStyles = withContext(Dispatchers.IO) { ProjectSerializer.listUserTextStyles(ctx) }
+            _ui.update {
+                it.copy(
+                    userTextStyles = userStyles,
+                    snackbarMessage = if (ok) "Deleted saved style" else "Could not delete style"
+                )
+            }
+        }
+    }
+
+    fun setShowStoragePermissionDialog(show: Boolean) {
+        _ui.update { it.copy(showStoragePermissionDialog = show) }
+    }
+
+    fun applyPlabPreset(preset: PlabPreset) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val state = withContext(Dispatchers.Default) {
+                BundledAssetManager.plabPresetToProjectState(ctx, preset)
+            }
+            commitProjectChange { state }
+            _ui.update { it.copy(activeTool = ToolKey.NONE, isDrawMode = false, isMaskEditMode = false) }
+            showMessage("Loaded preset: ${preset.name}")
+        }
+    }
+
+    fun setBackgroundFromUri(uri: Uri) {
+        stageImageImportForCrop(uri, ImportTarget.BACKGROUND)
+    }
+
+    fun setBackground(bg: CanvasBackground) {
+        commitProjectChange { it.copy(background = bg) }
+    }
+
+    fun setCanvasSize(newWidth: Int, newHeight: Int, dontRecrop: Boolean = false) {
+        val w = newWidth.coerceIn(64, 4096)
+        val h = newHeight.coerceIn(64, 4096)
+        commitProjectChange { state ->
+            val oldW = state.canvasWidth.coerceAtLeast(1).toFloat()
+            val oldH = state.canvasHeight.coerceAtLeast(1).toFloat()
+            if (dontRecrop) {
+                val dx = (w - oldW) / 2f
+                val dy = (h - oldH) / 2f
+                state.copy(
+                    canvasWidth = w,
+                    canvasHeight = h,
+                    layers = state.layers.map { l -> l.withTransform(x = l.x + dx, y = l.y + dy) }
+                )
+            } else {
+                val sx = w.toFloat() / oldW
+                val sy = h.toFloat() / oldH
+                val uScale = minOf(sx, sy).coerceIn(0.05f, 20f)
+                fun scaleShadow(sh: ShadowConfig) = sh.copy(
+                    blurRadius = sh.blurRadius * uScale,
+                    offsetX = sh.offsetX * uScale,
+                    offsetY = sh.offsetY * uScale
+                )
+                fun scaleStroke(st: StrokeConfig) = st.copy(width = st.width * uScale)
+
+                state.copy(
+                    canvasWidth = w,
+                    canvasHeight = h,
+                    layers = state.layers.map { l ->
+                        val nx = l.x * sx
+                        val ny = l.y * sy
+                        when (l) {
+                            is TextLayer -> {
+                                val nextFs = (l.fontSize * uScale).coerceAtLeast(6f)
+                                val rawW = (l.width * uScale).coerceAtLeast(48f)
+                                val scaled = l.copy(
+                                    x = nx,
+                                    y = ny,
+                                    fontSize = nextFs,
+                                    width = rawW,
+                                    paddingH = l.paddingH * uScale,
+                                    paddingV = l.paddingV * uScale,
+                                    paddingLeft = l.paddingLeft * uScale,
+                                    paddingRight = l.paddingRight * uScale,
+                                    paddingTop = l.paddingTop * uScale,
+                                    paddingBottom = l.paddingBottom * uScale,
+                                    textBgRadius = l.textBgRadius * uScale,
+                                    stroke = scaleStroke(l.stroke),
+                                    shadow = scaleShadow(l.shadow),
+                                    innerShadow = scaleShadow(l.innerShadow)
+                                )
+                                val safeW = maxOf(rawW, CanvasRenderer.measureMinWordWidth(scaled))
+                                val withW = scaled.copy(width = safeW)
+                                withW.copy(height = CanvasRenderer.measureTextLayerHeight(withW))
+                            }
+                            is ImageLayer -> l.copy(
+                                x = nx,
+                                y = ny,
+                                width = (l.width * uScale).coerceAtLeast(8f),
+                                height = (l.height * uScale).coerceAtLeast(8f),
+                                cornerRadius = l.cornerRadius * uScale,
+                                stroke = scaleStroke(l.stroke),
+                                shadow = scaleShadow(l.shadow),
+                                innerShadow = scaleShadow(l.innerShadow)
+                            )
+                            is ShapeLayer -> l.copy(
+                                x = nx,
+                                y = ny,
+                                width = (l.width * uScale).coerceAtLeast(8f),
+                                height = (l.height * uScale).coerceAtLeast(8f),
+                                cornerRadius = l.cornerRadius * uScale,
+                                stroke = scaleStroke(l.stroke),
+                                shadow = scaleShadow(l.shadow),
+                                innerShadow = scaleShadow(l.innerShadow)
+                            )
+                            is DrawingLayer -> l.copy(
+                                x = nx,
+                                y = ny,
+                                width = (l.width * sx).coerceAtLeast(8f),
+                                height = (l.height * sy).coerceAtLeast(8f),
+                                strokes = l.strokes.map { ds ->
+                                    ds.copy(
+                                        width = ds.width * uScale,
+                                        neonRadius = ds.neonRadius * uScale,
+                                        points = ds.points.map { pt -> StrokePoint(pt.x * sx, pt.y * sy) }
+                                    )
+                                },
+                                stroke = scaleStroke(l.stroke),
+                                shadow = scaleShadow(l.shadow)
+                            )
+                            is ArrowLayer -> l.copy(
+                                x = nx,
+                                y = ny,
+                                width = (l.width * uScale).coerceAtLeast(8f),
+                                height = (l.height * uScale).coerceAtLeast(8f),
+                                headSize = l.headSize * uScale,
+                                shaftThickness = l.shaftThickness * uScale,
+                                stroke = scaleStroke(l.stroke),
+                                shadow = scaleShadow(l.shadow)
+                            )
+                            is BezierLayer -> l.copy(
+                                x = nx,
+                                y = ny,
+                                width = (l.width * uScale).coerceAtLeast(8f),
+                                height = (l.height * uScale).coerceAtLeast(8f),
+                                pathTextSize = l.pathTextSize * uScale,
+                                stroke = scaleStroke(l.stroke),
+                                shadow = scaleShadow(l.shadow)
+                            )
+                            is VectorLayer -> l.copy(
+                                x = nx,
+                                y = ny,
+                                width = (l.width * uScale).coerceAtLeast(8f),
+                                height = (l.height * uScale).coerceAtLeast(8f),
+                                stroke = scaleStroke(l.stroke),
+                                shadow = scaleShadow(l.shadow)
+                            )
+                            else -> l.withTransform(x = nx, y = ny)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    fun importTextureForSelected(uri: Uri) {
+        stageImageImportForCrop(uri, ImportTarget.TEXTURE)
+    }
+
+    fun updateSelectedLayerTransform(
+        x: Float? = null, y: Float? = null, scaleX: Float? = null,
+        scaleY: Float? = null, rotation: Float? = null, recordHistory: Boolean = false
+    ) {
+        val id = _project.value.selectedLayerId ?: return
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            val target = state.layers.firstOrNull { it.id == id } ?: return@commitProjectChange state
+            if (target.isLocked) return@commitProjectChange state
+            if (target is GroupLayer) {
+                val nextX = x ?: target.x
+                val nextY = y ?: target.y
+                val nextSx = (scaleX ?: target.scaleX).coerceAtLeast(0.02f)
+                val nextSy = (scaleY ?: target.scaleY).coerceAtLeast(0.02f)
+                val nextRot = rotation ?: target.rotation
+                val dx = nextX - target.x
+                val dy = nextY - target.y
+                val rsx = if (kotlin.math.abs(target.scaleX) > 0.001f) nextSx / target.scaleX else 1f
+                val rsy = if (kotlin.math.abs(target.scaleY) > 0.001f) nextSy / target.scaleY else 1f
+                val dRot = nextRot - target.rotation
+                val rad = Math.toRadians(dRot.toDouble())
+                val cs = kotlin.math.cos(rad).toFloat()
+                val sn = kotlin.math.sin(rad).toFloat()
+                val descendants = LayerGroupUtils.collectDescendantIds(target.id, state.layers)
+                val byId = state.layers.associateBy { it.id }
+
+                return@commitProjectChange state.copy(
+                    layers = state.layers.map { l ->
+                        when {
+                            l.id == target.id -> l.withTransform(nextX, nextY, nextSx, nextSy, nextRot)
+                            l.id in descendants && !LayerGroupUtils.isEffectivelyLocked(l, byId) -> {
+                                val relX = (l.x - target.x) * rsx
+                                val relY = (l.y - target.y) * rsy
+                                val rotX = relX * cs - relY * sn
+                                val rotY = relX * sn + relY * cs
+                                l.withTransform(
+                                    x = nextX + rotX,
+                                    y = nextY + rotY,
+                                    scaleX = (l.scaleX * rsx).coerceAtLeast(0.02f),
+                                    scaleY = (l.scaleY * rsy).coerceAtLeast(0.02f),
+                                    rotation = l.rotation + dRot
+                                )
+                            }
+                            else -> l
+                        }
+                    }
+                )
+            }
+
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == id && !l.isLocked) {
+                        l.withTransform(
+                            x = x ?: l.x,
+                            y = y ?: l.y,
+                            scaleX = (scaleX ?: l.scaleX).coerceAtLeast(0.02f),
+                            scaleY = (scaleY ?: l.scaleY).coerceAtLeast(0.02f),
+                            rotation = rotation ?: l.rotation
+                        )
+                    } else l
+                }
+            )
+        }
+    }
+
+    fun updateSelectedLayer(recordHistory: Boolean = true, updater: (CanvasLayer) -> CanvasLayer) {
+        val id = _project.value.selectedLayerId ?: return
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            state.copy(layers = state.layers.map { l -> if (l.id == id) updater(l) else l })
+        }
+    }
+
+    fun updateSelectedText(recordHistory: Boolean = true, updater: (TextLayer) -> TextLayer) {
+        updateSelectedLayer(recordHistory) { l -> if (l is TextLayer) updater(l) else l }
+    }
+
+    fun updateSelectedShape(recordHistory: Boolean = true, updater: (ShapeLayer) -> ShapeLayer) {
+        updateSelectedLayer(recordHistory) { l -> if (l is ShapeLayer) updater(l) else l }
+    }
+
+    fun updateSelectedImage(recordHistory: Boolean = true, updater: (ImageLayer) -> ImageLayer) {
+        updateSelectedLayer(recordHistory) { l -> if (l is ImageLayer) updater(l) else l }
+    }
+
+    fun updateSelectedBezier(recordHistory: Boolean = true, updater: (BezierLayer) -> BezierLayer) {
+        updateSelectedLayer(recordHistory) { l -> if (l is BezierLayer) updater(l) else l }
+    }
+
+    fun updateSelectedArrow(recordHistory: Boolean = true, updater: (ArrowLayer) -> ArrowLayer) {
+        updateSelectedLayer(recordHistory) { l -> if (l is ArrowLayer) updater(l) else l }
+    }
+
+    fun updateSelectedVector(recordHistory: Boolean = true, updater: (VectorLayer) -> VectorLayer) {
+        updateSelectedLayer(recordHistory) { l -> if (l is VectorLayer) updater(l) else l }
+    }
+
+    fun updateGlobalEffects(recordHistory: Boolean = true, updater: (GlobalEffects) -> GlobalEffects) {
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            state.copy(globalEffects = updater(state.globalEffects))
+        }
+    }
+
+    fun applyFontSelection(fontKey: String, selStart: Int = 0, selEnd: Int = Int.MAX_VALUE) {
+        val ctx = getApplication<Application>()
+        FontManager.recordRecentFont(ctx, fontKey)
+        updateSelectedText(true) { t ->
+            val len = t.text.length
+            val safeS = selStart.coerceIn(0, len)
+            val safeE = selEnd.coerceIn(0, len)
+            if (len == 0 || (safeS == 0 && safeE >= len)) {
+                t.copy(fontKey = fontKey, fontSpans = emptyList())
+            } else {
+                val filtered = t.fontSpans.filterNot { it.start == safeS && it.end == safeE }
+                t.copy(fontSpans = filtered + TextFontSpan(safeS, safeE, fontKey))
+            }
+        }
+        _ui.update {
+            it.copy(
+                recentFontKeys = FontManager.getRecentFontKeys(ctx),
+                showFontDialog = false
+            )
+        }
+    }
+
+    fun duplicateLayer(layerId: String) {
+        val target = _project.value.layers.firstOrNull { it.id == layerId } ?: return
+        val ctx = getApplication<Application>()
+        var copy = target.duplicateLayer().withCommon(isClippedToBelow = false)
+        val suffix = java.util.UUID.randomUUID().toString().take(8)
+        copy = when (copy) {
+            is ImageLayer -> {
+                val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
+                val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
+                copy.copy(
+                    rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
+                    psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
+                )
+            }
+            is TextLayer -> {
+                val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
+                val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
+                copy.copy(
+                    rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
+                    psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
+                )
+            }
+            is ShapeLayer -> {
+                val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
+                val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
+                copy.copy(
+                    rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
+                    psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
+                )
+            }
+            is VectorLayer -> {
+                val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
+                copy.copy(rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath))
+            }
+            else -> copy
+        }
+        commitProjectChange { state ->
+            val idx = state.layers.indexOfFirst { it.id == layerId }
+            val next = state.layers.toMutableList()
+            next.add((idx + 1).coerceAtMost(next.size), copy)
+            state.copy(layers = next, selectedLayerId = copy.id)
+        }
+    }
+
+    fun openToolForLayer(layerId: String, tool: ToolKey) {
+        selectLayer(layerId)
+        toolSnapshot = _project.value
+        _ui.update { it.copy(activeTool = tool, isDrawMode = false, isMaskEditMode = false) }
+    }
+
+    fun openProAdjust(forLayer: Boolean) {
+        beginGestureBatch()
+        val state = _project.value
+        val bmp = CanvasRenderer.prepareAdjustmentPreviewBitmap(state, forLayer)
+        _ui.update {
+            it.copy(
+                showProAdjustSheet = true,
+                proAdjustForLayer = forLayer,
+                adjustmentPreviewBitmap = bmp
+            )
+        }
+    }
+
+    fun closeProAdjust() {
+        _ui.update {
+            it.copy(
+                showProAdjustSheet = false,
+                adjustmentPreviewBitmap = null
+            )
+        }
+    }
+
+    fun toggleLayerClippingMask(layerId: String) {
+        commitProjectChange { state ->
+            val idx = state.layers.indexOfFirst { it.id == layerId }
+            if (idx <= 0) return@commitProjectChange state
+            state.copy(
+                layers = state.layers.mapIndexed { i, l ->
+                    if (i == idx) l.withCommon(isClippedToBelow = !l.isClippedToBelow) else l
+                }
+            )
+        }
+    }
+
+    fun deleteLayer(layerId: String) {
+        commitProjectChange { state ->
+            val toDelete = if (state.layers.firstOrNull { it.id == layerId } is GroupLayer) {
+                LayerGroupUtils.collectDescendantIds(layerId, state.layers) + layerId
+            } else {
+                setOf(layerId)
+            }
+            val filtered = state.layers.filterNot { it.id in toDelete }
+                .mapIndexed { idx, l -> if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l }
+            val nextSelected = if (state.selectedLayerId in toDelete) filtered.lastOrNull()?.id else state.selectedLayerId
+            state.copy(layers = filtered, selectedLayerId = nextSelected)
+        }
+    }
+
+    fun createGroup(layerIds: Set<String> = emptySet()) {
+        commitProjectChange { state ->
+            val groupNum = state.layers.count { it is GroupLayer } + 1
+            val selectedTargets = state.layers.filter { it.id in layerIds }
+            val selectedGroup = state.selectedLayer as? GroupLayer
+            val commonParent = if (selectedTargets.isNotEmpty()) {
+                selectedTargets.map { it.parentGroupId }.distinct().singleOrNull()
+            } else {
+                selectedGroup?.id
+            }
+            val cw = state.canvasWidth.toFloat()
+            val ch = state.canvasHeight.toFloat()
+            val cx = if (selectedTargets.isNotEmpty()) selectedTargets.map { it.x }.average().toFloat() else cw / 2f
+            val cy = if (selectedTargets.isNotEmpty()) selectedTargets.map { it.y }.average().toFloat() else ch / 2f
+            val group = GroupLayer(
+                name = "Group $groupNum",
+                x = cx,
+                y = cy,
+                parentGroupId = commonParent,
+                isExpanded = true
+            )
+            if (selectedTargets.isEmpty()) {
+                val next = state.layers + group
+                state.copy(layers = next, selectedLayerId = group.id)
+            } else {
+                val maxIdx = state.layers.indexOfLast { it.id in layerIds }.coerceAtLeast(0)
+                val updated = state.layers.map { l ->
+                    if (l.id in layerIds) l.withParentGroup(group.id) else l
+                }.toMutableList()
+                updated.add((maxIdx + 1).coerceAtMost(updated.size), group)
+                state.copy(layers = updated, selectedLayerId = group.id)
+            }
+        }
+    }
+
+    fun toggleGroupExpanded(groupId: String) {
+        commitProjectChange(recordHistory = false) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l is GroupLayer && l.id == groupId) l.copy(isExpanded = !l.isExpanded) else l
+                }
+            )
+        }
+    }
+
+    fun ungroupLayer(groupId: String) {
+        commitProjectChange { state ->
+            val grp = state.layers.firstOrNull { it.id == groupId } as? GroupLayer ?: return@commitProjectChange state
+            val next = state.layers.filterNot { it.id == groupId }.map { l ->
+                if (l.parentGroupId == groupId) l.withParentGroup(grp.parentGroupId) else l
+            }
+            val nextSel = if (state.selectedLayerId == groupId) next.lastOrNull()?.id else state.selectedLayerId
+            state.copy(layers = next, selectedLayerId = nextSel)
+        }
+    }
+
+    fun renameLayer(layerId: String, newName: String) {
+        val clean = newName.trim().ifBlank { return }
+        commitProjectChange { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == layerId) l.withCommon(name = clean) else l
+                }
+            )
+        }
+    }
+
+    fun updateLayerBlendMode(layerId: String, blendMode: LayerBlendMode) {
+        commitProjectChange { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == layerId) l.withCommon(blendMode = blendMode) else l
+                }
+            )
+        }
+    }
+
+    fun updateLayerOpacity(layerId: String, opacity: Float, recordHistory: Boolean = false) {
+        val clamped = opacity.coerceIn(0f, 1f)
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == layerId) l.withCommon(opacity = clamped) else l
+                }
+            )
+        }
+    }
+
+    fun moveLayerToGroup(layerId: String, targetGroupId: String?) {
+        if (layerId == targetGroupId) return
+        commitProjectChange { state ->
+            if (targetGroupId != null) {
+                val descendants = LayerGroupUtils.collectDescendantIds(layerId, state.layers)
+                if (targetGroupId in descendants) return@commitProjectChange state
+            }
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == layerId) l.withParentGroup(targetGroupId) else l
+                }
+            )
+        }
+    }
+
+    fun batchDeleteLayers(layerIds: Set<String>) {
+        if (layerIds.isEmpty()) return
+        commitProjectChange { state ->
+            val filtered = state.layers.filterNot { it.id in layerIds }
+                .mapIndexed { idx, l -> if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l }
+            val nextSel = if (state.selectedLayerId in layerIds) filtered.lastOrNull()?.id else state.selectedLayerId
+            state.copy(layers = filtered, selectedLayerId = nextSel)
+        }
+    }
+
+    fun batchMoveLayers(layerIds: Set<String>, dx: Float, dy: Float) {
+        if (layerIds.isEmpty()) return
+        commitProjectChange(recordHistory = true) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id in layerIds && !l.isLocked) l.withTransform(x = l.x + dx, y = l.y + dy) else l
+                }
+            )
+        }
+    }
+
+    fun batchToggleVisibility(layerIds: Set<String>) {
+        if (layerIds.isEmpty()) return
+        commitProjectChange(recordHistory = true) { state ->
+            val anyVisible = state.layers.any { it.id in layerIds && it.isVisible }
+            val targetVisible = !anyVisible
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id in layerIds) l.withCommon(isVisible = targetVisible) else l
+                }
+            )
+        }
+    }
+
+    fun batchToggleLock(layerIds: Set<String>) {
+        if (layerIds.isEmpty()) return
+        commitProjectChange(recordHistory = true) { state ->
+            val anyUnlocked = state.layers.any { it.id in layerIds && !it.isLocked }
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id in layerIds) l.withCommon(isLocked = anyUnlocked) else l
+                }
+            )
+        }
+    }
+
+    fun batchScaleLayers(layerIds: Set<String>, scaleFactor: Float) {
+        if (layerIds.isEmpty()) return
+        commitProjectChange(recordHistory = true) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id in layerIds && !l.isLocked) {
+                        l.withTransform(
+                            scaleX = (l.scaleX * scaleFactor).coerceIn(0.15f, 8f),
+                            scaleY = (l.scaleY * scaleFactor).coerceIn(0.15f, 8f)
+                        )
+                    } else l
+                }
+            )
+        }
+    }
+
+    fun batchRotateLayers(layerIds: Set<String>, deltaDeg: Float) {
+        if (layerIds.isEmpty()) return
+        commitProjectChange(recordHistory = true) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id in layerIds && !l.isLocked) {
+                        l.withTransform(rotation = (l.rotation + deltaDeg) % 360f)
+                    } else l
+                }
+            )
+        }
+    }
+
+    fun batchAlignRelative(layerIds: Set<String>, horizontalFraction: Float?, verticalFraction: Float?) {
+        if (layerIds.isEmpty()) return
+        val cw = _project.value.canvasWidth.toFloat()
+        val ch = _project.value.canvasHeight.toFloat()
+        commitProjectChange(recordHistory = true) { state ->
+            state.copy(
+                layers = state.layers.map { layer ->
+                    if (layer.id in layerIds && !layer.isLocked) {
+                        val halfW = (layer.width * abs(layer.scaleX)) / 2f
+                        val halfH = (layer.height * abs(layer.scaleY)) / 2f
+                        val targetX = horizontalFraction?.let { h ->
+                            when {
+                                h < 0.25f -> halfW
+                                h > 0.75f -> cw - halfW
+                                else -> cw / 2f
+                            }
+                        } ?: layer.x
+                        val targetY = verticalFraction?.let { v ->
+                            when {
+                                v < 0.25f -> halfH
+                                v > 0.75f -> ch - halfH
+                                else -> ch / 2f
+                            }
+                        } ?: layer.y
+                        layer.withTransform(x = targetX, y = targetY)
+                    } else layer
+                }
+            )
+        }
+    }
+
+    fun toggleLayerVisibility(layerId: String) {
+        commitProjectChange { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == layerId) l.withCommon(isVisible = !l.isVisible) else l
+                }
+            )
+        }
+    }
+
+    fun toggleLayerLock(layerId: String) {
+        commitProjectChange { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == layerId) l.withCommon(isLocked = !l.isLocked) else l
+                }
+            )
+        }
+    }
+
+    fun bringToFront(layerId: String) {
+        commitProjectChange { state ->
+            val target = state.layers.firstOrNull { it.id == layerId } ?: return@commitProjectChange state
+            val next = (state.layers.filterNot { it.id == layerId } + target).mapIndexed { idx, l ->
+                if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l
+            }
+            state.copy(layers = next)
+        }
+    }
+
+    fun sendToBack(layerId: String) {
+        commitProjectChange { state ->
+            val target = state.layers.firstOrNull { it.id == layerId } ?: return@commitProjectChange state
+            val next = (listOf(target.withCommon(isClippedToBelow = false)) + state.layers.filterNot { it.id == layerId })
+                .mapIndexed { idx, l ->
+                    if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l
+                }
+            state.copy(layers = next)
+        }
+    }
+
+    fun moveLayerOrder(fromIndex: Int, toIndex: Int) {
+        val current = _project.value.layers
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return
+        commitProjectChange { state ->
+            val mutable = state.layers.toMutableList()
+            val item = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, item)
+            val normalized = mutable.mapIndexed { idx, l ->
+                if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l
+            }
+            state.copy(layers = normalized)
+        }
+    }
+
+    fun reorderLayerWithParent(layerId: String, targetActualIndex: Int, newParentGroupId: String?) {
+        val current = _project.value.layers
+        val fromIndex = current.indexOfFirst { it.id == layerId }
+        if (fromIndex !in current.indices) return
+        val clampedTo = targetActualIndex.coerceIn(0, current.lastIndex)
+        commitProjectChange { state ->
+            val descendants = LayerGroupUtils.collectDescendantIds(layerId, state.layers)
+            if (newParentGroupId != null) {
+                if (newParentGroupId == layerId || newParentGroupId in descendants) return@commitProjectChange state
+            }
+            val anchorLayer = state.layers.getOrNull(clampedTo) ?: return@commitProjectChange state
+            val movingSet = descendants + layerId
+            val movingBlock = state.layers.mapNotNull { l ->
+                when {
+                    l.id == layerId -> l.withParentGroup(newParentGroupId)
+                    l.id in descendants -> l
+                    else -> null
+                }
+            }
+            val remaining = state.layers.filterNot { it.id in movingSet }.toMutableList()
+            if (anchorLayer.id in movingSet) {
+                // Only updating parentGroupId without changing z-order relative to self/descendant
+                val updated = state.layers.map { if (it.id == layerId) it.withParentGroup(newParentGroupId) else it }
+                return@commitProjectChange state.copy(layers = updated)
+            }
+            val anchorIdx = remaining.indexOfFirst { it.id == anchorLayer.id }
+            val insertAt = if (anchorIdx >= 0) {
+                if (fromIndex < clampedTo) (anchorIdx + 1).coerceAtMost(remaining.size) else anchorIdx
+            } else {
+                clampedTo.coerceIn(0, remaining.size)
+            }
+            remaining.addAll(insertAt, movingBlock)
+            val normalized = remaining.mapIndexed { idx, l ->
+                if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l
+            }
+            state.copy(layers = normalized)
+        }
+    }
+
+    fun mergeLayers(layerIds: Set<String>) {
+        if (layerIds.size < 2) {
+            showMessage("Select at least 2 layers to merge")
+            return
+        }
+        val state = _project.value
+        val toMerge = state.layers.filter { it.id in layerIds && it.isVisible }
+        if (toMerge.size < 2) {
+            showMessage("Select at least 2 visible layers to merge")
+            return
+        }
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                CanvasRenderer.mergeLayersToBitmap(toMerge, state.canvasWidth, state.canvasHeight)
+            }
+            val path = BitmapUtils.saveBitmapAsProjectAsset(ctx, result.first)
+            if (!result.first.isRecycled) result.first.recycle()
+
+            if (path == null) {
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Failed to merge layers") }
+                return@launch
+            }
+
+            val bounds = result.second
+            val mergedLayer = ImageLayer(
+                name = "Merged (${toMerge.size})",
+                x = bounds.centerX(),
+                y = bounds.centerY(),
+                width = bounds.width(),
+                height = bounds.height(),
+                imagePath = path
+            )
+
+            commitProjectChange { cur ->
+                val insertAt = cur.layers.indexOfFirst { it.id in layerIds }.coerceAtLeast(0)
+                val remaining = cur.layers.filterNot { it.id in layerIds }.toMutableList()
+                remaining.add(insertAt.coerceAtMost(remaining.size), mergedLayer)
+                cur.copy(layers = remaining, selectedLayerId = mergedLayer.id)
+            }
+            _ui.update { it.copy(isBusy = false, snackbarMessage = "Merged ${toMerge.size} layers") }
+        }
+    }
+
+    fun applyPreset(preset: PosterPreset) {
+        val next = preset.createProject()
+        BitmapUtils.clearPinnedProxies()
+        commitProjectChange { next }
+        viewModelScope.launch {
+            BitmapUtils.predecodeProjectLayers(next.layers, next.background)
+        }
+        _ui.update {
+            it.copy(
+                activeTool = ToolKey.NONE,
+                isDrawMode = false,
+                isMaskEditMode = false,
+                currentProjectSource = null,
+                currentProjectDisplayName = null
+            )
+        }
+        showMessage("Loaded preset: ${preset.title}")
+    }
+
+    fun saveCurrentProjectInPlace() {
+        val src = _ui.value.currentProjectSource
+        if (src.isNullOrBlank()) {
+            _ui.update { it.copy(showSaveProjectDialog = true) }
+            return
+        }
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val ok = ProjectSerializer.saveProjectInPlace(ctx, _project.value, src)
+            refreshLibraries(force = true)
+            _ui.update {
+                it.copy(
+                    isBusy = false,
+                    snackbarMessage = if (ok) "Updated project '${_project.value.projectName}'" else "Failed to update project"
+                )
+            }
+        }
+    }
+
+    fun saveProject(projectName: String) {
+        val ctx = getApplication<Application>()
+        val cleanName = projectName.trim().ifBlank { _project.value.projectName }
+        _project.update { it.copy(projectName = cleanName) }
+        viewModelScope.launch {
+            val savedFile = ProjectSerializer.saveProject(ctx, _project.value, cleanName)
+            refreshLibraries(force = true)
+            _ui.update {
+                it.copy(
+                    showSaveProjectDialog = false,
+                    currentProjectSource = savedFile ?: it.currentProjectSource,
+                    currentProjectDisplayName = if (savedFile != null) cleanName else it.currentProjectDisplayName,
+                    snackbarMessage = if (savedFile != null) "Saved $savedFile" else "Failed to save project"
+                )
+            }
+        }
+    }
+
+    fun loadProject(fileName: String, overrideSourceKey: String? = null) {
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            try {
+                val loaded = ProjectSerializer.loadProject(ctx, fileName)
+                if (loaded != null) {
+                    BitmapUtils.clearPinnedProxies()
+                    // Non-blocking background predecode so My Projects opens instantly without freezing
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runCatching { BitmapUtils.predecodeProjectLayers(loaded.layers, loaded.background, maxParallel = 6) }
+                    }
+                    commitProjectChange { loaded }
+                    _ui.update {
+                        it.copy(
+                            isBusy = false,
+                            activeTool = ToolKey.NONE,
+                            isDrawMode = false,
+                            showProjectBrowserDialog = false,
+                            currentProjectSource = overrideSourceKey ?: fileName,
+                            currentProjectDisplayName = loaded.projectName,
+                            snackbarMessage = "Loaded ${loaded.projectName}"
+                        )
+                    }
+                } else {
+                    val diag = PsdAiImporter.lastImportDiagnostic ?: "Could not load project: $fileName"
+                    _ui.update {
+                        it.copy(
+                            isBusy = false,
+                            fileErrorReport = FileErrorReport(
+                                title = "Project Load Failed",
+                                message = diag.lineSequence().firstOrNull() ?: "Could not load project.",
+                                diagnosticLog = diag
+                            )
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        fileErrorReport = FileErrorReport(
+                            title = "Project Load Error",
+                            message = t.message ?: "Error reading project file.",
+                            diagnosticLog = t.stackTraceToString()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun recoverAutosave() {
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(showRecoverSessionDialog = false) }
+        viewModelScope.launch {
+            val loaded = ProjectSerializer.loadAutosave(ctx)
+            if (loaded != null) {
+                hasUserEditedSession = true
+                BitmapUtils.clearPinnedProxies()
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { BitmapUtils.predecodeProjectLayers(loaded.layers, loaded.background, maxParallel = 6) }
+                }
+                _project.value = loaded
+                syncUndoFlags()
+                _ui.update { it.copy(currentProjectSource = null, currentProjectDisplayName = loaded.projectName) }
+                showMessage("Recovered last session")
+            } else {
+                showMessage("No autosave found")
+            }
+        }
+    }
+
+    fun togglePageRail() {
+        _ui.update { it.copy(isPageRailExpanded = !it.isPageRailExpanded) }
+    }
+
+    fun addPage() {
+        val cur = _project.value
+        val pages = cur.resolvedPages()
+        val newPage = PageState(
+            name = "Page ${pages.size + 1}",
+            canvasWidth = cur.canvasWidth,
+            canvasHeight = cur.canvasHeight,
+            background = CanvasBackground.SolidColor(0xFF1A1D24.toInt()),
+            layers = emptyList()
+        )
+        val nextPages = pages + newPage
+        val nextIdx = nextPages.lastIndex
+        _project.value = cur.copy(pages = nextPages, currentPageIndex = nextIdx).pageProjectState(nextIdx)
+        syncUndoFlags()
+    }
+
+    fun duplicateCurrentPage() {
+        val cur = _project.value
+        val pages = cur.resolvedPages()
+        val idx = cur.currentPageIndex.coerceIn(0, pages.lastIndex)
+        val src = pages[idx]
+        val dup = src.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "${src.name} Copy",
+            layers = src.layers.map { it.duplicateLayer() }
+        )
+        val nextPages = pages.toMutableList().apply { add(idx + 1, dup) }
+        val nextIdx = idx + 1
+        _project.value = cur.copy(pages = nextPages, currentPageIndex = nextIdx).pageProjectState(nextIdx)
+        syncUndoFlags()
+    }
+
+    fun switchToPage(index: Int) {
+        val cur = _project.value
+        val pages = cur.resolvedPages()
+        val nextIdx = index.coerceIn(0, pages.lastIndex)
+        if (nextIdx == cur.currentPageIndex && cur.pages.isNotEmpty()) return
+        _project.value = cur.copy(pages = pages).pageProjectState(nextIdx)
+        _ui.update { it.copy(activeTool = ToolKey.NONE, isDrawMode = false, isMaskEditMode = false) }
+        syncUndoFlags()
+    }
+
+    fun deletePage(index: Int) {
+        val cur = _project.value
+        val pages = cur.resolvedPages()
+        if (pages.size <= 1 || index !in pages.indices) return
+        val removed = pages[index]
+        pageUndoStacks.remove(removed.id)
+        pageRedoStacks.remove(removed.id)
+        val nextPages = pages.filterIndexed { i, _ -> i != index }
+        val nextIdx = cur.currentPageIndex.coerceIn(0, nextPages.lastIndex)
+        _project.value = cur.copy(pages = nextPages).pageProjectState(nextIdx)
+        syncUndoFlags()
+    }
+
+    fun movePage(fromIndex: Int, toIndex: Int) {
+        val cur = _project.value
+        val pages = cur.resolvedPages()
+        if (fromIndex !in pages.indices || toIndex !in pages.indices || fromIndex == toIndex) return
+        val mutable = pages.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        val nextIdx = when (cur.currentPageIndex) {
+            fromIndex -> toIndex
+            in (minOf(fromIndex, toIndex)..maxOf(fromIndex, toIndex)) -> {
+                if (fromIndex < toIndex) cur.currentPageIndex - 1 else cur.currentPageIndex + 1
+            }
+            else -> cur.currentPageIndex
+        }.coerceIn(0, mutable.lastIndex)
+        _project.value = cur.copy(pages = mutable).pageProjectState(nextIdx)
+    }
+
+    fun rotateCanvas90Step() {
+        commitProjectChange { state ->
+            val nextRot = (((state.globalEffects.canvasRotation.roundToInt() / 90) * 90 + 90) % 360).toFloat()
+            val newW = state.canvasHeight
+            val newH = state.canvasWidth
+            val oldCx = state.canvasWidth / 2f
+            val oldCy = state.canvasHeight / 2f
+            val newCx = newW / 2f
+            val newCy = newH / 2f
+            state.copy(
+                canvasWidth = newW,
+                canvasHeight = newH,
+                layers = state.layers.map { l ->
+                    l.withTransform(x = l.x - oldCx + newCx, y = l.y - oldCy + newCy)
+                },
+                globalEffects = state.globalEffects.copy(canvasRotation = nextRot)
+            )
+        }
+    }
+
+    fun addLiquifyOp(op: LiquifyWarpOp) {
+        updateSelectedLayer(recordHistory = false) { l ->
+            when (l) {
+                is ImageLayer -> l.copy(psFilter = l.psFilter.copy(liquifyOps = l.psFilter.liquifyOps + op))
+                is TextLayer -> l.copy(psFilter = l.psFilter.copy(liquifyOps = l.psFilter.liquifyOps + op))
+                is ShapeLayer -> l.copy(psFilter = l.psFilter.copy(liquifyOps = l.psFilter.liquifyOps + op))
+                else -> l
+            }
+        }
+    }
+
+    fun commitCropResult(isForBackground: Boolean, cropRect: NormalizedRect, transformedBitmap: Bitmap?) {
+        val ctx = getApplication<Application>()
+        if (transformedBitmap == null && !isForBackground) {
+            updateSelectedImage(true) { it.copy(cropRect = cropRect) }
+            _ui.update { it.copy(showCropDialog = false) }
+            return
+        }
+        val bmp = transformedBitmap ?: run {
+            val bgPath = (_project.value.background as? CanvasBackground.Image)?.imagePath
+            val raw = bgPath?.let { BitmapUtils.getCachedBitmap(it) }
+            if (raw != null) {
+                val sx = (cropRect.left * raw.width).toInt().coerceIn(0, raw.width - 1)
+                val sy = (cropRect.top * raw.height).toInt().coerceIn(0, raw.height - 1)
+                val sw = ((cropRect.right - cropRect.left) * raw.width).toInt().coerceIn(1, raw.width - sx)
+                val sh = ((cropRect.bottom - cropRect.top) * raw.height).toInt().coerceIn(1, raw.height - sy)
+                Bitmap.createBitmap(raw, sx, sy, sw, sh)
+            } else null
+        } ?: run {
+            _ui.update { it.copy(showCropDialog = false) }
+            return
+        }
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val imgW = bmp.width.coerceAtLeast(1)
+            val imgH = bmp.height.coerceAtLeast(1)
+            val newPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, bmp)
+            if (transformedBitmap == null && !bmp.isRecycled) bmp.recycle()
+            if (newPath != null) {
+                if (isForBackground) {
+                    commitProjectChange { state ->
+                        resizeProjectCanvasToImageAspect(state, imgW, imgH, newPath)
+                    }
+                } else {
+                    updateSelectedImage(true) { it.copy(imagePath = newPath, cropRect = NormalizedRect()) }
+                }
+            }
+            _ui.update { it.copy(isBusy = false, showCropDialog = false) }
+        }
+    }
+
+    fun deleteSavedProject(fileName: String) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            ProjectSerializer.deleteProject(ctx, fileName)
+            refreshLibraries(force = true)
+        }
+    }
+
+    fun deleteSavedProjects(fileNames: Collection<String>) {
+        if (fileNames.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val deleted = MyProjectsRepository.deletePresets(fileNames)
+            val presets = MyProjectsRepository.scanAllPresets(getApplication())
+            _ui.update {
+                it.copy(
+                    savedProjects = presets,
+                    snackbarMessage = if (deleted > 0) "Deleted $deleted project(s)" else "Read-only PixelLab presets cannot be deleted"
+                )
+            }
+        }
+    }
+
+    fun renameSavedProject(oldFileName: String, newName: String) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            ProjectSerializer.renameProject(ctx, oldFileName, newName)
+            refreshLibraries(force = true)
+        }
+    }
+
+    fun stageImportProjectFile(file: File) {
+        _ui.update {
+            it.copy(
+                showStorageImportDialog = false,
+                pendingImportProject = PendingImportProject.LocalFile(file, file.name),
+                pendingImportStep = 1,
+                pendingImportAddToProjects = false
+            )
+        }
+    }
+
+    fun stageImportProjectUri(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val displayName = withContext(Dispatchers.IO) {
+                    runCatching {
+                        ctx.contentResolver.query(
+                            uri,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null, null, null
+                        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    }.getOrNull()
+                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Imported_Project"
+
+                // Copy raw URI into cache BEFORE staging so Android temporary URI expiration never breaks Step 2 confirmation.
+                val stagedLocal: File? = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val safeName = displayName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "import.tmp" }
+                        val tmp = File(ctx.cacheDir, "staged_${System.currentTimeMillis()}_$safeName")
+                        ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                            tmp.outputStream().use { outs -> ins.copyTo(outs) }
+                        }
+                        if (tmp.exists() && tmp.length() > 0L) tmp else null
+                    }.getOrNull()
+                }
+
+                if (stagedLocal != null) {
+                    _ui.update {
+                        it.copy(
+                            showStorageImportDialog = false,
+                            pendingImportProject = PendingImportProject.LocalFile(stagedLocal, displayName),
+                            pendingImportStep = 1,
+                            pendingImportAddToProjects = false
+                        )
+                    }
+                } else {
+                    _ui.update {
+                        it.copy(
+                            showStorageImportDialog = false,
+                            pendingImportProject = PendingImportProject.ContentUri(uri, displayName),
+                            pendingImportStep = 1,
+                            pendingImportAddToProjects = false
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                _ui.update {
+                    it.copy(
+                        showStorageImportDialog = false,
+                        fileErrorReport = FileErrorReport(
+                            title = "Could Not Read Selected File",
+                            message = t.message ?: "Unable to access selected document.",
+                            diagnosticLog = t.stackTraceToString()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectPendingImportMode(addToProjects: Boolean) {
+        _ui.update {
+            it.copy(
+                pendingImportAddToProjects = addToProjects,
+                pendingImportStep = 2
+            )
+        }
+    }
+
+    fun cancelPendingImportProject() {
+        _ui.update {
+            it.copy(
+                pendingImportProject = null,
+                pendingImportStep = 0,
+                pendingImportAddToProjects = false
+            )
+        }
+    }
+
+    fun confirmPendingImportProject() {
+        val pending = _ui.value.pendingImportProject ?: return
+        val addToProjects = _ui.value.pendingImportAddToProjects
+        val ctx = getApplication<Application>()
+        _ui.update {
+            it.copy(
+                isBusy = true,
+                showStorageImportDialog = false,
+                pendingImportProject = null,
+                pendingImportStep = 0,
+                pendingImportAddToProjects = false
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val parsed = when (pending) {
+                    is PendingImportProject.LocalFile -> ProjectSerializer.parseProjectFromFile(ctx, pending.file)
+                    is PendingImportProject.ContentUri -> ProjectSerializer.parseProjectFromUri(ctx, pending.uri, pending.displayName)
+                }
+                if (parsed == null) {
+                    val diag = PsdAiImporter.lastImportDiagnostic ?: "Could not parse ${pending.displayName}."
+                    _ui.update {
+                        it.copy(
+                            isBusy = false,
+                            operationProgress = null,
+                            fileErrorReport = FileErrorReport(
+                                title = "Import Failed (${pending.displayName})",
+                                message = diag.lineSequence().firstOrNull() ?: "Invalid or corrupted file.",
+                                diagnosticLog = diag
+                            )
+                        )
+                    }
+                    return@launch
+                }
+                val cleanName = parsed.projectName.ifBlank {
+                    pending.displayName.substringBeforeLast('.').ifBlank { "Imported Project" }
+                }
+                val namedState = parsed.copy(projectName = cleanName)
+
+                val savedKey = if (addToProjects) {
+                    ProjectSerializer.saveProject(ctx, namedState, cleanName).also {
+                        refreshLibraries(force = true)
+                    }
+                } else null
+
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        BitmapUtils.clearPinnedProxies()
+                        BitmapUtils.predecodeProjectLayers(namedState.layers, namedState.background)
+                    }
+                }
+                commitProjectChange { namedState }
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        activeTool = ToolKey.NONE,
+                        isDrawMode = false,
+                        isMaskEditMode = false,
+                        showProjectBrowserDialog = false,
+                        currentProjectSource = savedKey,
+                        currentProjectDisplayName = cleanName,
+                        snackbarMessage = if (savedKey != null) "Opened & added '$cleanName' to My Projects" else "Opened '$cleanName'"
+                    )
+                }
+            } catch (t: Throwable) {
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        operationProgress = null,
+                        fileErrorReport = FileErrorReport(
+                            title = "Import Error (${pending.displayName})",
+                            message = t.message ?: "Unexpected error while importing file.",
+                            diagnosticLog = t.stackTraceToString()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun importProjectFromFile(file: File) {
+        stageImportProjectFile(file)
+    }
+
+    fun importProjectFile(uri: Uri) {
+        stageImportProjectUri(uri)
+    }
+
+    fun importCustomFont(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val font = FontManager.importFontFromUri(ctx, uri)
+            if (font != null) {
+                lastFontScanCompletedMs = 0L
+                _ui.update { st ->
+                    val updated = if (st.userCustomFonts.any { it.key == font.key }) {
+                        st.userCustomFonts.map { if (it.key == font.key) font else it }
+                    } else {
+                        listOf(font) + st.userCustomFonts
+                    }
+                    st.copy(
+                        userCustomFonts = updated,
+                        snackbarMessage = "Added font: ${font.displayName}"
+                    )
+                }
+                applyFontSelection(font.key)
+            } else {
+                _ui.update { it.copy(snackbarMessage = "Unsupported or corrupt font file") }
+            }
+            rescanDeviceFonts(silent = true)
+        }
+    }
+
+    fun importFontsFromFolder(treeUri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val added = FontManager.importFontsFromFolderUri(ctx, treeUri)
+            if (added > 0) lastFontScanCompletedMs = 0L
+            rescanDeviceFonts(silent = true)
+            _ui.update {
+                it.copy(
+                    snackbarMessage = if (added > 0) "Imported $added fonts" else "No supported fonts found in folder"
+                )
+            }
+        }
+    }
+
+    fun saveCurrentProjectAsPsd() {
+        val ctx = getApplication<Application>()
+        val st = _project.value
+        val baseName = st.projectName.trim().ifBlank { "LumaLab_Project" }
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val res = ExportManager.exportProject(
+                context = ctx,
+                state = st,
+                format = ExportFormat.PSD,
+                targetWidth = st.canvasWidth,
+                targetHeight = st.canvasHeight,
+                rawFileName = baseName
+            )
+            _ui.update {
+                it.copy(
+                    isBusy = false,
+                    snackbarMessage = if (res.success) "Saved PSD: ${res.displayLocation}" else (res.errorMessage ?: "PSD export failed")
+                )
+            }
+        }
+    }
+
+    private var activeIoJob: kotlinx.coroutines.Job? = null
+
+    fun cancelActiveIoOperation() {
+        activeIoJob?.cancel()
+        activeIoJob = null
+        _ui.update {
+            it.copy(
+                isBusy = false,
+                operationProgress = null,
+                snackbarMessage = "Operation cancelled"
+            )
+        }
+    }
+
+    fun dismissFileErrorReport() {
+        _ui.update { it.copy(fileErrorReport = null) }
+    }
+
+    fun exportProject(
+        format: ExportFormat,
+        width: Int,
+        height: Int,
+        fileName: String,
+        pageScope: ExportPageScope = ExportPageScope.CURRENT_PAGE,
+        customRange: String = "1",
+        outlineText: Boolean = true,
+        dpi: Int = 300
+    ) {
+        val ctx = getApplication<Application>()
+        activeIoJob?.cancel()
+        _ui.update {
+            it.copy(
+                isBusy = true,
+                operationProgress = OperationProgress("Exporting .${format.label}", "Starting...", 0.02f)
+            )
+        }
+        activeIoJob = viewModelScope.launch {
+            try {
+                val res = ExportManager.exportProject(
+                    context = ctx,
+                    state = _project.value,
+                    format = format,
+                    targetWidth = width,
+                    targetHeight = height,
+                    rawFileName = fileName,
+                    pageScope = pageScope,
+                    customRange = customRange,
+                    options = ExportOptions(dpi = dpi, outlineText = outlineText),
+                    onProgress = { step, frac ->
+                        _ui.update { cur ->
+                            cur.copy(operationProgress = OperationProgress("Exporting .${format.label}", step, frac.coerceIn(0f, 1f)))
+                        }
+                    }
+                )
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        operationProgress = null,
+                        showExportSheet = !res.success,
+                        fileErrorReport = if (!res.success && !res.errorMessage.isNullOrBlank()) {
+                            FileErrorReport(
+                                title = "Export Failed (.${format.label})",
+                                message = res.errorMessage,
+                                diagnosticLog = "Format: ${format.name}\nTarget: ${width}x${height} @ ${dpi}DPI\nOutline Text: $outlineText\nError: ${res.errorMessage}"
+                            )
+                        } else null,
+                        snackbarMessage = if (res.success) "Exported to ${res.displayLocation}" else (res.errorMessage ?: "Export failed")
+                    )
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _ui.update { it.copy(isBusy = false, operationProgress = null, snackbarMessage = "Export cancelled") }
+            } catch (t: Throwable) {
+                _ui.update {
+                    it.copy(
+                        isBusy = false,
+                        operationProgress = null,
+                        fileErrorReport = FileErrorReport(
+                            title = "Export Error (.${format.label})",
+                            message = t.message ?: "Unexpected error",
+                            diagnosticLog = t.stackTraceToString().take(2500)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun setDialogFlags(
+        showExportSheet: Boolean? = null,
+        showCropDialog: Boolean? = null,
+        cropIsForBackground: Boolean? = null,
+        showCustomBgSizeDialog: Boolean? = null,
+        showSaveProjectDialog: Boolean? = null,
+        showGridSettingsDialog: Boolean? = null,
+        showFontDialog: Boolean? = null,
+        showBezierFontDialog: Boolean? = null,
+        showStickerBrowserDialog: Boolean? = null,
+        showBgGalleryDialog: Boolean? = null,
+        showTextStylesDialog: Boolean? = null,
+        showProjectBrowserDialog: Boolean? = null,
+        showStorageImportDialog: Boolean? = null,
+        showQuoteDialog: Boolean? = null,
+        showAboutDialog: Boolean? = null,
+        showAiStudioDialog: Boolean? = null,
+        showProAdjustSheet: Boolean? = null,
+        proAdjustForLayer: Boolean? = null,
+        showEraseEditor: Boolean? = null,
+        showModernEraseEditor: Boolean? = null,
+        isMaskEditMode: Boolean? = null,
+        maskEditTabIsBezier: Boolean? = null,
+        maskEditMode: Int? = null
+    ) {
+        _ui.update {
+            it.copy(
+                showExportSheet = showExportSheet ?: it.showExportSheet,
+                showCropDialog = showCropDialog ?: it.showCropDialog,
+                cropIsForBackground = cropIsForBackground ?: it.cropIsForBackground,
+                showCustomBgSizeDialog = showCustomBgSizeDialog ?: it.showCustomBgSizeDialog,
+                showSaveProjectDialog = showSaveProjectDialog ?: it.showSaveProjectDialog,
+                showGridSettingsDialog = showGridSettingsDialog ?: it.showGridSettingsDialog,
+                showFontDialog = showFontDialog ?: it.showFontDialog,
+                showBezierFontDialog = showBezierFontDialog ?: it.showBezierFontDialog,
+                showStickerBrowserDialog = showStickerBrowserDialog ?: it.showStickerBrowserDialog,
+                showBgGalleryDialog = showBgGalleryDialog ?: it.showBgGalleryDialog,
+                showTextStylesDialog = showTextStylesDialog ?: it.showTextStylesDialog,
+                showProjectBrowserDialog = showProjectBrowserDialog ?: it.showProjectBrowserDialog,
+                showStorageImportDialog = showStorageImportDialog ?: it.showStorageImportDialog,
+                showQuoteDialog = showQuoteDialog ?: it.showQuoteDialog,
+                showAboutDialog = showAboutDialog ?: it.showAboutDialog,
+                showAiStudioDialog = showAiStudioDialog ?: it.showAiStudioDialog,
+                showProAdjustSheet = showProAdjustSheet ?: it.showProAdjustSheet,
+                proAdjustForLayer = proAdjustForLayer ?: it.proAdjustForLayer,
+                showEraseEditor = showEraseEditor ?: it.showEraseEditor,
+                showModernEraseEditor = showModernEraseEditor ?: it.showModernEraseEditor,
+                isMaskEditMode = isMaskEditMode ?: it.isMaskEditMode,
+                maskEditTabIsBezier = maskEditTabIsBezier ?: (maskEditMode?.let { m -> m == 1 } ?: it.maskEditTabIsBezier),
+                maskEditMode = maskEditMode ?: if (maskEditTabIsBezier != null) (if (maskEditTabIsBezier) 1 else 0) else it.maskEditMode
+            )
+        }
+    }
+
+    fun updateMaskBrushSettings(size: Float? = null, hardness: Float? = null, reveal: Boolean? = null) {
+        _ui.update {
+            it.copy(
+                maskBrushSize = (size ?: it.maskBrushSize).coerceIn(6f, 160f),
+                maskBrushHardness = (hardness ?: it.maskBrushHardness).coerceIn(0f, 1f),
+                maskBrushReveal = reveal ?: it.maskBrushReveal
+            )
+        }
+    }
+
+    fun paintRasterMaskStroke(nx0: Float, ny0: Float, nx1: Float, ny1: Float, persist: Boolean) {
+        val ctx = getApplication<Application>()
+        val sel = _project.value.selectedLayer ?: return
+        val curMask = when (sel) {
+            is ImageLayer -> sel.rasterMask
+            is TextLayer -> sel.rasterMask
+            is ShapeLayer -> sel.rasterMask
+            is VectorLayer -> sel.rasterMask
+            else -> return
+        }
+        val effH = if (sel is TextLayer) maxOf(sel.height, CanvasRenderer.measureTextLayerHeight(sel)) else sel.height
+        val (path, bmp) = if (activeMaskStrokePath == null) {
+            val freshName = "rmask_${sel.id}_${java.util.UUID.randomUUID().toString().take(8)}.png"
+            MaskRenderer.cloneOrCreateMaskBitmap(
+                ctx, curMask.maskPath, freshName, sel.width, effH, android.graphics.Color.WHITE
+            ).also { activeMaskStrokePath = it.first }
+        } else {
+            val fileName = activeMaskStrokePath!!.substringAfterLast('/')
+            MaskRenderer.getOrCreateMaskBitmap(
+                ctx, fileName, sel.width, effH, android.graphics.Color.WHITE
+            )
+        }
+        val u = _ui.value
+        MaskRenderer.paintMaskStroke(
+            maskBitmap = bmp,
+            nx0 = nx0, ny0 = ny0, nx1 = nx1, ny1 = ny1,
+            brushSizePxInLayer = u.maskBrushSize,
+            layerWidth = sel.width,
+            hardness = u.maskBrushHardness,
+            eraseMode = !u.maskBrushReveal
+        )
+        val nextMask = curMask.copy(enabled = true, maskPath = path, version = curMask.version + 1)
+        updateSelectedLayer(recordHistory = false) { l ->
+            when (l) {
+                is ImageLayer -> l.copy(rasterMask = nextMask)
+                is TextLayer -> l.copy(rasterMask = nextMask)
+                is ShapeLayer -> l.copy(rasterMask = nextMask)
+                is VectorLayer -> l.copy(rasterMask = nextMask)
+                else -> l
+            }
+        }
+        if (persist) {
+            viewModelScope.launch { MaskRenderer.persistMaskBitmapAsync(path, bmp) }
+        }
+    }
+
+    fun clearRasterMask() {
+        val sel = _project.value.selectedLayer ?: return
+        val curMask = when (sel) {
+            is ImageLayer -> sel.rasterMask
+            is TextLayer -> sel.rasterMask
+            is ShapeLayer -> sel.rasterMask
+            is VectorLayer -> sel.rasterMask
+            else -> return
+        }
+        activeMaskStrokePath = null
+        updateSelectedLayer(recordHistory = true) { l ->
+            val next = curMask.copy(enabled = false, maskPath = null, version = curMask.version + 1)
+            when (l) {
+                is ImageLayer -> l.copy(rasterMask = next)
+                is TextLayer -> l.copy(rasterMask = next)
+                is ShapeLayer -> l.copy(rasterMask = next)
+                is VectorLayer -> l.copy(rasterMask = next)
+                else -> l
+            }
+        }
+    }
+
+    fun toggleFilterBrush(active: Boolean? = null, isGlobal: Boolean = false) {
+        val ctx = getApplication<Application>()
+        if (isGlobal) {
+            val fx = _project.value.globalEffects
+            val next = active ?: !(_ui.value.filterBrushActive && fx.filterBrushEnabled)
+            val path = fx.filterBrushMaskPath ?: MaskRenderer.getOrCreateMaskBitmap(
+                ctx, "gfilter_${_project.value.projectId}.png",
+                _project.value.canvasWidth.toFloat(), _project.value.canvasHeight.toFloat(),
+                android.graphics.Color.TRANSPARENT
+            ).first
+            updateGlobalEffects(recordHistory = true) {
+                it.copy(filterBrushEnabled = next, filterBrushMaskPath = path, filterBrushMaskVersion = it.filterBrushMaskVersion + 1)
+            }
+            _ui.update { it.copy(filterBrushActive = next) }
+        } else {
+            val sel = _project.value.selectedLayer
+            if (sel is ImageLayer || sel is TextLayer || sel is ShapeLayer) {
+                val cur = when (sel) {
+                    is ImageLayer -> sel.psFilter
+                    is TextLayer -> sel.psFilter
+                    is ShapeLayer -> sel.psFilter
+                    else -> PhotoshopFilterConfig()
+                }
+                val next = active ?: !(_ui.value.filterBrushActive && cur.brushMaskEnabled)
+                val effH = if (sel is TextLayer) maxOf(sel.height, CanvasRenderer.measureTextLayerHeight(sel)) else sel.height
+                val path = cur.brushMaskPath ?: MaskRenderer.getOrCreateMaskBitmap(
+                    ctx, "lfilter_${sel.id}.png", sel.width, effH, android.graphics.Color.TRANSPARENT
+                ).first
+                updateSelectedLayer(recordHistory = true) { l ->
+                    when (l) {
+                        is ImageLayer -> l.copy(psFilter = l.psFilter.copy(brushMaskEnabled = next, brushMaskPath = path, brushMaskVersion = l.psFilter.brushMaskVersion + 1))
+                        is TextLayer -> l.copy(psFilter = l.psFilter.copy(brushMaskEnabled = next, brushMaskPath = path, brushMaskVersion = l.psFilter.brushMaskVersion + 1))
+                        is ShapeLayer -> l.copy(psFilter = l.psFilter.copy(brushMaskEnabled = next, brushMaskPath = path, brushMaskVersion = l.psFilter.brushMaskVersion + 1))
+                        else -> l
+                    }
+                }
+                _ui.update { it.copy(filterBrushActive = next) }
+            } else {
+                _ui.update { it.copy(filterBrushActive = false) }
+            }
+        }
+    }
+
+    fun updateFilterBrushSettings(size: Float? = null, eraser: Boolean? = null) {
+        _ui.update {
+            it.copy(
+                filterBrushSize = (size ?: it.filterBrushSize).coerceIn(6f, 180f),
+                filterBrushEraser = eraser ?: it.filterBrushEraser
+            )
+        }
+    }
+
+    fun paintLayerFilterBrushStroke(nx0: Float, ny0: Float, nx1: Float, ny1: Float, persist: Boolean) {
+        val ctx = getApplication<Application>()
+        val sel = _project.value.selectedLayer ?: return
+        val cur = when (sel) {
+            is ImageLayer -> sel.psFilter
+            is TextLayer -> sel.psFilter
+            is ShapeLayer -> sel.psFilter
+            else -> return
+        }
+        val effH = if (sel is TextLayer) maxOf(sel.height, CanvasRenderer.measureTextLayerHeight(sel)) else sel.height
+        val (path, bmp) = if (activeMaskStrokePath == null) {
+            val freshName = "lfilter_${sel.id}_${java.util.UUID.randomUUID().toString().take(8)}.png"
+            MaskRenderer.cloneOrCreateMaskBitmap(
+                ctx, cur.brushMaskPath, freshName, sel.width, effH, android.graphics.Color.TRANSPARENT
+            ).also { activeMaskStrokePath = it.first }
+        } else {
+            val fileName = activeMaskStrokePath!!.substringAfterLast('/')
+            MaskRenderer.getOrCreateMaskBitmap(
+                ctx, fileName, sel.width, effH, android.graphics.Color.TRANSPARENT
+            )
+        }
+        val u = _ui.value
+        MaskRenderer.paintMaskStroke(
+            maskBitmap = bmp,
+            nx0 = nx0, ny0 = ny0, nx1 = nx1, ny1 = ny1,
+            brushSizePxInLayer = u.filterBrushSize,
+            layerWidth = sel.width,
+            hardness = 0.65f,
+            eraseMode = u.filterBrushEraser
+        )
+        val nextCfg = cur.copy(brushMaskEnabled = true, brushMaskPath = path, brushMaskVersion = cur.brushMaskVersion + 1)
+        updateSelectedLayer(recordHistory = false) { l ->
+            when (l) {
+                is ImageLayer -> l.copy(psFilter = nextCfg)
+                is TextLayer -> l.copy(psFilter = nextCfg)
+                is ShapeLayer -> l.copy(psFilter = nextCfg)
+                else -> l
+            }
+        }
+        if (persist) {
+            viewModelScope.launch { MaskRenderer.persistMaskBitmapAsync(path, bmp) }
+        }
+    }
+
+    fun clearLayerFilterBrushMask() {
+        val sel = _project.value.selectedLayer ?: return
+        val cur = when (sel) {
+            is ImageLayer -> sel.psFilter
+            is TextLayer -> sel.psFilter
+            is ShapeLayer -> sel.psFilter
+            else -> return
+        }
+        activeMaskStrokePath = null
+        updateSelectedLayer(recordHistory = true) { l ->
+            val next = cur.copy(brushMaskPath = null, brushMaskVersion = cur.brushMaskVersion + 1)
+            when (l) {
+                is ImageLayer -> l.copy(psFilter = next)
+                is TextLayer -> l.copy(psFilter = next)
+                is ShapeLayer -> l.copy(psFilter = next)
+                else -> l
+            }
+        }
+    }
+
+    fun paintGlobalFilterBrushStroke(nx0: Float, ny0: Float, nx1: Float, ny1: Float, persist: Boolean) {
+        val ctx = getApplication<Application>()
+        val st = _project.value
+        val fx = st.globalEffects
+        val (path, bmp) = if (activeMaskStrokePath == null) {
+            val freshName = "gfilter_${st.projectId}_${java.util.UUID.randomUUID().toString().take(8)}.png"
+            MaskRenderer.cloneOrCreateMaskBitmap(
+                ctx, fx.filterBrushMaskPath, freshName, st.canvasWidth.toFloat(), st.canvasHeight.toFloat(), android.graphics.Color.TRANSPARENT
+            ).also { activeMaskStrokePath = it.first }
+        } else {
+            val fileName = activeMaskStrokePath!!.substringAfterLast('/')
+            MaskRenderer.getOrCreateMaskBitmap(
+                ctx, fileName, st.canvasWidth.toFloat(), st.canvasHeight.toFloat(), android.graphics.Color.TRANSPARENT
+            )
+        }
+        val u = _ui.value
+        MaskRenderer.paintMaskStroke(
+            maskBitmap = bmp,
+            nx0 = nx0, ny0 = ny0, nx1 = nx1, ny1 = ny1,
+            brushSizePxInLayer = u.filterBrushSize,
+            layerWidth = st.canvasWidth.toFloat(),
+            hardness = 0.65f,
+            eraseMode = u.filterBrushEraser
+        )
+        updateGlobalEffects(recordHistory = false) {
+            it.copy(filterBrushEnabled = true, filterBrushMaskPath = path, filterBrushMaskVersion = it.filterBrushMaskVersion + 1)
+        }
+        if (persist) {
+            viewModelScope.launch { MaskRenderer.persistMaskBitmapAsync(path, bmp) }
+        }
+    }
+
+    fun clearGlobalFilterBrushMask() {
+        activeMaskStrokePath = null
+        updateGlobalEffects(recordHistory = true) {
+            it.copy(filterBrushMaskPath = null, filterBrushMaskVersion = it.filterBrushMaskVersion + 1)
+        }
+    }
+
+    fun showMessage(msg: String) {
+        _ui.update { it.copy(snackbarMessage = msg) }
+    }
+
+    fun consumeSnackbar() {
+        _ui.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun dismissSvgShareBanner() {
+        _ui.update { it.copy(pendingSvgShareIntent = null, svgSavedLabel = null) }
+    }
+
+    private var vectorizePreviewJob: kotlinx.coroutines.Job? = null
+
+    fun updateVectorizeParams(
+        mode: VectorizeMode? = null,
+        colors: Int? = null,
+        smoothness: Float? = null,
+        removeBg: Boolean? = null,
+        threshold: Float? = null,
+        invert: Boolean? = null,
+        despeckle: Float? = null,
+        grayscale: Boolean? = null,
+        splitGroups: Boolean? = null
+    ) {
+        _ui.update {
+            it.copy(
+                vectorizeMode = mode ?: it.vectorizeMode,
+                vectorizeColors = (colors ?: it.vectorizeColors).coerceIn(2, 32),
+                vectorizeSmoothness = (smoothness ?: it.vectorizeSmoothness).coerceIn(1f, 100f),
+                vectorizeRemoveBg = removeBg ?: it.vectorizeRemoveBg,
+                vectorizeThreshold = (threshold ?: it.vectorizeThreshold).coerceIn(0f, 255f),
+                vectorizeInvert = invert ?: it.vectorizeInvert,
+                vectorizeDespeckle = (despeckle ?: it.vectorizeDespeckle).coerceIn(0f, 100f),
+                vectorizeGrayscale = grayscale ?: it.vectorizeGrayscale,
+                vectorizeSplitGroups = splitGroups ?: it.vectorizeSplitGroups
+            )
+        }
+        scheduleVectorizePreview()
+    }
+
+    private fun scheduleVectorizePreview() {
+        val imgLayer = _project.value.selectedLayer as? ImageLayer ?: return
+        vectorizePreviewJob?.cancel()
+        vectorizePreviewJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(220L)
+            val res = withContext(Dispatchers.Default) { traceSelectedImageLayer(imgLayer) }
+            if (res != null) {
+                _ui.update { it.copy(vectorizePathCount = res.paths.size, vectorizePreview = res) }
+            }
+        }
+    }
+
+    private suspend fun traceSelectedImageLayer(layer: ImageLayer): VectorizeResult? {
+        val hasVisualEdits = layer.eraseColorEnabled ||
+            !layer.adjustments.isIdentity() ||
+            layer.psFilter.isActive() ||
+            layer.colorOverlay != null ||
+            layer.colorOverlayGradient != null
+        val sourceBmp: Bitmap?
+        val shouldRecycleSource: Boolean
+        if (hasVisualEdits) {
+            val aspect = (layer.width / layer.height.coerceAtLeast(1f)).coerceIn(0.15f, 6.5f)
+            val cw = if (aspect >= 1f) 640 else (640f * aspect).roundToInt().coerceIn(32, 640)
+            val ch = if (aspect >= 1f) (640f / aspect).roundToInt().coerceIn(32, 640) else 640
+            val off = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(off)
+            val flatLayer = layer.copy(
+                x = cw / 2f,
+                y = ch / 2f,
+                width = cw.toFloat(),
+                height = ch.toFloat(),
+                scaleX = 1f,
+                scaleY = 1f,
+                rotation = 0f,
+                opacity = 1f,
+                rotateX = 0f,
+                rotateY = 0f,
+                perspectiveX = 0f,
+                perspectiveY = 0f,
+                perspective = PerspectiveConfig(),
+                shadow = ShadowConfig(),
+                stroke = StrokeConfig(),
+                emboss = EmbossConfig(),
+                isClippedToBelow = false,
+                blendMode = LayerBlendMode.NORMAL,
+                parentGroupId = null
+            )
+            val tempProject = ProjectState(
+                canvasWidth = cw,
+                canvasHeight = ch,
+                background = CanvasBackground.Transparent,
+                layers = listOf(flatLayer)
+            )
+            CanvasRenderer.renderProject(c, tempProject, 640, synchronous = true)
+            sourceBmp = off
+            shouldRecycleSource = true
+        } else {
+            val raw = withContext(Dispatchers.IO) {
+                BitmapUtils.getCachedBitmap(layer.imagePath, 1024, allowSyncDecode = true)
+            } ?: return null
+            val crop = layer.cropRect.clamped()
+            val sx = (crop.left * raw.width).roundToInt().coerceIn(0, raw.width - 1)
+            val sy = (crop.top * raw.height).roundToInt().coerceIn(0, raw.height - 1)
+            val sw = ((crop.right - crop.left) * raw.width).roundToInt().coerceIn(1, raw.width - sx)
+            val sh = ((crop.bottom - crop.top) * raw.height).roundToInt().coerceIn(1, raw.height - sy)
+            if (sx == 0 && sy == 0 && sw == raw.width && sh == raw.height) {
+                sourceBmp = raw
+                shouldRecycleSource = false
+            } else {
+                sourceBmp = Bitmap.createBitmap(raw, sx, sy, sw, sh)
+                shouldRecycleSource = true
+            }
+        }
+        val cropped = sourceBmp ?: return null
+        return try {
+            val u = _ui.value
+            VectorizeEngine.traceBitmap(
+                source = cropped,
+                mode = u.vectorizeMode,
+                colorCount = u.vectorizeColors,
+                smoothness = u.vectorizeSmoothness,
+                removeBackground = u.vectorizeRemoveBg,
+                threshold = u.vectorizeThreshold,
+                invert = u.vectorizeInvert,
+                despeckle = u.vectorizeDespeckle,
+                grayscale = u.vectorizeGrayscale
+            )
+        } finally {
+            if (shouldRecycleSource && !cropped.isRecycled) cropped.recycle()
+        }
+    }
+
+    fun applyVectorizeToCanvas() {
+        val imgLayer = _project.value.selectedLayer as? ImageLayer ?: return
+        val u = _ui.value
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val res = traceSelectedImageLayer(imgLayer)
+            if (res == null || res.paths.isEmpty()) {
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Could not trace vector paths") }
+                return@launch
+            }
+            if (u.vectorizeSplitGroups && res.paths.size >= 2) {
+                val grp = GroupLayer(
+                    name = "${imgLayer.name} Trace Group",
+                    x = imgLayer.x,
+                    y = imgLayer.y,
+                    width = imgLayer.width,
+                    height = imgLayer.height,
+                    scaleX = imgLayer.scaleX,
+                    scaleY = imgLayer.scaleY,
+                    rotation = imgLayer.rotation,
+                    opacity = imgLayer.opacity,
+                    parentGroupId = imgLayer.parentGroupId,
+                    isExpanded = true
+                )
+                val childVectors = res.paths.mapIndexed { idx, vp ->
+                    VectorLayer(
+                        name = "Color ${idx + 1}",
+                        x = imgLayer.x,
+                        y = imgLayer.y,
+                        width = imgLayer.width,
+                        height = imgLayer.height,
+                        scaleX = imgLayer.scaleX,
+                        scaleY = imgLayer.scaleY,
+                        rotation = imgLayer.rotation,
+                        opacity = imgLayer.opacity,
+                        isVisible = imgLayer.isVisible,
+                        perspective = imgLayer.perspective,
+                        blendMode = imgLayer.blendMode,
+                        parentGroupId = grp.id,
+                        paths = listOf(vp),
+                        sourceWidth = res.width,
+                        sourceHeight = res.height
+                    )
+                }
+                commitProjectChange { state ->
+                    val nextList = ArrayList<CanvasLayer>()
+                    for (l in state.layers) {
+                        if (l.id == imgLayer.id) {
+                            nextList.add(grp)
+                            nextList.addAll(childVectors)
+                        } else nextList.add(l)
+                    }
+                    state.copy(layers = nextList, selectedLayerId = grp.id)
+                }
+            } else {
+                val vecLayer = VectorLayer(
+                    name = "${imgLayer.name} (Vector)",
+                    x = imgLayer.x,
+                    y = imgLayer.y,
+                    width = imgLayer.width,
+                    height = imgLayer.height,
+                    scaleX = imgLayer.scaleX,
+                    scaleY = imgLayer.scaleY,
+                    rotation = imgLayer.rotation,
+                    opacity = imgLayer.opacity,
+                    isVisible = imgLayer.isVisible,
+                    isLocked = imgLayer.isLocked,
+                    rotateX = imgLayer.rotateX,
+                    rotateY = imgLayer.rotateY,
+                    perspectiveX = imgLayer.perspectiveX,
+                    perspectiveY = imgLayer.perspectiveY,
+                    perspective = imgLayer.perspective,
+                    shadow = imgLayer.shadow,
+                    stroke = imgLayer.stroke,
+                    emboss = imgLayer.emboss,
+                    isClippedToBelow = imgLayer.isClippedToBelow,
+                    blendMode = imgLayer.blendMode,
+                    parentGroupId = imgLayer.parentGroupId,
+                    paths = res.paths,
+                    sourceWidth = res.width,
+                    sourceHeight = res.height
+                )
+                commitProjectChange { state ->
+                    state.copy(
+                        layers = state.layers.map { if (it.id == imgLayer.id) vecLayer else it },
+                        selectedLayerId = vecLayer.id
+                    )
+                }
+            }
+            toolSnapshot = null
+            _ui.update {
+                it.copy(
+                    isBusy = false,
+                    activeTool = ToolKey.NONE,
+                    vectorizePathCount = res.paths.size,
+                    vectorizePreview = null,
+                    snackbarMessage = "Converted to ${res.paths.size} vector paths"
+                )
+            }
+        }
+    }
+
+    fun saveVectorizeAsSvg(format: ExportFormat = ExportFormat.SVG) {
+        val sel = _project.value.selectedLayer ?: return
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val res: VectorizeResult? = when (sel) {
+                is VectorLayer -> VectorizeResult(sel.paths, sel.sourceWidth, sel.sourceHeight)
+                is ImageLayer -> withContext(Dispatchers.Default) { traceSelectedImageLayer(sel) }
+                else -> null
+            }
+            if (res == null || res.paths.isEmpty()) {
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "No vector paths to save") }
+                return@launch
+            }
+            val (expRes, shareIntent) = VectorizeEngine.saveStandaloneVector(ctx, res.paths, res.width, res.height, format)
+            _ui.update {
+                it.copy(
+                    isBusy = false,
+                    vectorizePathCount = res.paths.size,
+                    pendingSvgShareIntent = if (expRes.success) shareIntent else null,
+                    svgSavedLabel = if (expRes.success) expRes.displayLocation else null,
+                    snackbarMessage = if (expRes.success) "Saved ${expRes.displayLocation}" else (expRes.errorMessage ?: "${format.label} save failed")
+                )
+            }
+        }
+    }
+
+    private fun effectiveLayerHeight(layer: CanvasLayer): Float {
+        return if (layer is TextLayer) maxOf(layer.height, CanvasRenderer.measureTextLayerHeight(layer))
+        else layer.height
+    }
+
+    fun alignSelectedRelative(horizontalFraction: Float?, verticalFraction: Float?, alignToMode: Int = 0) {
+        val cw = _project.value.canvasWidth.toFloat()
+        val ch = _project.value.canvasHeight.toFloat()
+        val layer = _project.value.selectedLayer ?: return
+        val selAabb = CanvasRenderer.computeWorldTightAabb(layer)
+        val selOffX = selAabb.centerX() - layer.x
+        val selOffY = selAabb.centerY() - layer.y
+        val halfW = selAabb.width() / 2f
+        val halfH = selAabb.height() / 2f
+
+        val allTargets = _project.value.layers.filter { it.isVisible && !it.isLocked && it !is GroupLayer }
+        val (minX, maxX, minY, maxY) = when (alignToMode) {
+            1 -> { // Selection bounds
+                if (allTargets.size < 2) listOf(0f, cw, 0f, ch)
+                else {
+                    val aabbs = allTargets.map { CanvasRenderer.computeWorldTightAabb(it) }
+                    listOf(
+                        aabbs.minOf { it.left },
+                        aabbs.maxOf { it.right },
+                        aabbs.minOf { it.top },
+                        aabbs.maxOf { it.bottom }
+                    )
+                }
+            }
+            2 -> { // Key Object (first non-group visible unlocked layer or active if sole)
+                val key = allTargets.firstOrNull { it.id != layer.id } ?: allTargets.firstOrNull() ?: layer
+                val kb = CanvasRenderer.computeWorldTightAabb(key)
+                listOf(kb.left, kb.right, kb.top, kb.bottom)
+            }
+            else -> listOf(0f, cw, 0f, ch) // Canvas
+        }
+
+        val targetX = horizontalFraction?.let { h ->
+            val desiredCenterX = when {
+                h < 0.25f -> minX + halfW
+                h > 0.75f -> maxX - halfW
+                else -> (minX + maxX) / 2f
+            }
+            desiredCenterX - selOffX
+        }
+        val targetY = verticalFraction?.let { v ->
+            val desiredCenterY = when {
+                v < 0.25f -> minY + halfH
+                v > 0.75f -> maxY - halfH
+                else -> (minY + maxY) / 2f
+            }
+            desiredCenterY - selOffY
+        }
+        updateSelectedLayerTransform(x = targetX, y = targetY, recordHistory = true)
+    }
+
+    /**
+     * mode: 0=Distribute H Centers, 1=Distribute V Centers, 2=Distribute H Lefts, 3=Distribute H Rights,
+     *       4=Distribute V Tops, 5=Distribute V Bottoms, 6=Distribute H Spacing, 7=Distribute V Spacing
+     * alignToMode: 0=Canvas, 1=Selection
+     * spacingGapPx: optional exact numeric spacing gap in document pixels for modes 6 & 7
+     */
+    fun distributeLayers(mode: Int, alignToMode: Int = 0, spacingGapPx: Float? = null) {
+        val proj = _project.value
+        val targets = proj.layers.filter { it.isVisible && !it.isLocked && it !is GroupLayer }
+        if (targets.size < 2) return
+        val cw = proj.canvasWidth.toFloat()
+        val ch = proj.canvasHeight.toFloat()
+
+        val boundsMap = targets.associate { it.id to CanvasRenderer.computeWorldTightAabb(it) }
+        fun aabbOf(l: CanvasLayer) = boundsMap[l.id]!!
+        fun offX(l: CanvasLayer) = aabbOf(l).centerX() - l.x
+        fun offY(l: CanvasLayer) = aabbOf(l).centerY() - l.y
+
+        val sorted = when (mode) {
+            2 -> targets.sortedBy { aabbOf(it).left }
+            3 -> targets.sortedBy { aabbOf(it).right }
+            0, 6 -> targets.sortedBy { aabbOf(it).centerX() }
+            4 -> targets.sortedBy { aabbOf(it).top }
+            5 -> targets.sortedBy { aabbOf(it).bottom }
+            else -> targets.sortedBy { aabbOf(it).centerY() }
+        }
+        val n = sorted.size
+        val updates = HashMap<String, Pair<Float?, Float?>>()
+
+        when (mode) {
+            0 -> { // H Centers
+                val startC = if (alignToMode == 0) aabbOf(sorted.first()).width() / 2f else aabbOf(sorted.first()).centerX()
+                val endC = if (alignToMode == 0) (cw - aabbOf(sorted.last()).width() / 2f).coerceAtLeast(startC) else aabbOf(sorted.last()).centerX()
+                val step = if (n > 1) (endC - startC) / (n - 1) else 0f
+                sorted.forEachIndexed { idx, l -> updates[l.id] = (startC + step * idx - offX(l)) to null }
+            }
+            2 -> { // H Left Edges
+                val startL = if (alignToMode == 0) 0f else aabbOf(sorted.first()).left
+                val endL = if (alignToMode == 0) (cw - aabbOf(sorted.last()).width()).coerceAtLeast(startL) else aabbOf(sorted.last()).left
+                val step = if (n > 1) (endL - startL) / (n - 1) else 0f
+                sorted.forEachIndexed { idx, l ->
+                    val b = aabbOf(l)
+                    updates[l.id] = (startL + step * idx + b.width() / 2f - offX(l)) to null
+                }
+            }
+            3 -> { // H Right Edges
+                val startR = if (alignToMode == 0) aabbOf(sorted.first()).width() else aabbOf(sorted.first()).right
+                val endR = if (alignToMode == 0) cw.coerceAtLeast(startR) else aabbOf(sorted.last()).right
+                val step = if (n > 1) (endR - startR) / (n - 1) else 0f
+                sorted.forEachIndexed { idx, l ->
+                    val b = aabbOf(l)
+                    updates[l.id] = (startR + step * idx - b.width() / 2f - offX(l)) to null
+                }
+            }
+            1 -> { // V Centers
+                val startC = if (alignToMode == 0) aabbOf(sorted.first()).height() / 2f else aabbOf(sorted.first()).centerY()
+                val endC = if (alignToMode == 0) (ch - aabbOf(sorted.last()).height() / 2f).coerceAtLeast(startC) else aabbOf(sorted.last()).centerY()
+                val step = if (n > 1) (endC - startC) / (n - 1) else 0f
+                sorted.forEachIndexed { idx, l -> updates[l.id] = null to (startC + step * idx - offY(l)) }
+            }
+            4 -> { // V Top Edges
+                val startT = if (alignToMode == 0) 0f else aabbOf(sorted.first()).top
+                val endT = if (alignToMode == 0) (ch - aabbOf(sorted.last()).height()).coerceAtLeast(startT) else aabbOf(sorted.last()).top
+                val step = if (n > 1) (endT - startT) / (n - 1) else 0f
+                sorted.forEachIndexed { idx, l ->
+                    val b = aabbOf(l)
+                    updates[l.id] = null to (startT + step * idx + b.height() / 2f - offY(l))
+                }
+            }
+            5 -> { // V Bottom Edges
+                val startB = if (alignToMode == 0) aabbOf(sorted.first()).height() else aabbOf(sorted.first()).bottom
+                val endB = if (alignToMode == 0) ch.coerceAtLeast(startB) else aabbOf(sorted.last()).bottom
+                val step = if (n > 1) (endB - startB) / (n - 1) else 0f
+                sorted.forEachIndexed { idx, l ->
+                    val b = aabbOf(l)
+                    updates[l.id] = null to (startB + step * idx - b.height() / 2f - offY(l))
+                }
+            }
+            6 -> { // Distribute H Spacing (exact numeric gap or auto)
+                val totalW = sorted.sumOf { aabbOf(it).width().toDouble() }.toFloat()
+                if (spacingGapPx != null) {
+                    val gap = spacingGapPx.coerceAtLeast(-500f)
+                    val totalSpan = totalW + gap * (n - 1)
+                    var cursor = if (alignToMode == 0) (cw - totalSpan) / 2f else aabbOf(sorted.first()).left
+                    sorted.forEach { l ->
+                        val w = aabbOf(l).width()
+                        updates[l.id] = (cursor + w / 2f - offX(l)) to null
+                        cursor += w + gap
+                    }
+                } else if (alignToMode == 0) {
+                    val gap = (cw - totalW) / (n + 1)
+                    var cursor = gap
+                    sorted.forEach { l ->
+                        val w = aabbOf(l).width()
+                        updates[l.id] = (cursor + w / 2f - offX(l)) to null
+                        cursor += w + gap
+                    }
+                } else {
+                    val minL = aabbOf(sorted.first()).left
+                    val maxR = aabbOf(sorted.last()).right
+                    val gap = ((maxR - minL) - totalW) / (n - 1).coerceAtLeast(1)
+                    var cursor = minL
+                    sorted.forEach { l ->
+                        val w = aabbOf(l).width()
+                        updates[l.id] = (cursor + w / 2f - offX(l)) to null
+                        cursor += w + gap
+                    }
+                }
+            }
+            7 -> { // Distribute V Spacing (exact numeric gap or auto)
+                val totalH = sorted.sumOf { aabbOf(it).height().toDouble() }.toFloat()
+                if (spacingGapPx != null) {
+                    val gap = spacingGapPx.coerceAtLeast(-500f)
+                    val totalSpan = totalH + gap * (n - 1)
+                    var cursor = if (alignToMode == 0) (ch - totalSpan) / 2f else aabbOf(sorted.first()).top
+                    sorted.forEach { l ->
+                        val h = aabbOf(l).height()
+                        updates[l.id] = null to (cursor + h / 2f - offY(l))
+                        cursor += h + gap
+                    }
+                } else if (alignToMode == 0) {
+                    val gap = (ch - totalH) / (n + 1)
+                    var cursor = gap
+                    sorted.forEach { l ->
+                        val h = aabbOf(l).height()
+                        updates[l.id] = null to (cursor + h / 2f - offY(l))
+                        cursor += h + gap
+                    }
+                } else {
+                    val minT = aabbOf(sorted.first()).top
+                    val maxB = aabbOf(sorted.last()).bottom
+                    val gap = ((maxB - minT) - totalH) / (n - 1).coerceAtLeast(1)
+                    var cursor = minT
+                    sorted.forEach { l ->
+                        val h = aabbOf(l).height()
+                        updates[l.id] = null to (cursor + h / 2f - offY(l))
+                        cursor += h + gap
+                    }
+                }
+            }
+        }
+        commitProjectChange { cur ->
+            cur.copy(
+                layers = cur.layers.map { l ->
+                    val u = updates[l.id] ?: return@map l
+                    l.withTransform(x = u.first ?: l.x, y = u.second ?: l.y)
+                }
+            )
+        }
+    }
+
+
+    private fun parseHexSafe(hex: String, fallback: Int): Int {
+        return runCatching {
+            val clean = hex.trim().let { if (it.startsWith("#")) it else "#$it" }
+            android.graphics.Color.parseColor(clean)
+        }.getOrDefault(fallback)
+    }
+
+    private fun appendAiChat(msg: AiChatMessage) {
+        _ui.update { cur ->
+            val updated = (cur.aiChatMessages + msg).takeLast(40)
+            val title = updated.firstOrNull { it.isUser }?.text?.take(38)?.ifBlank { "Design Chat" } ?: "Design Chat"
+            AiStudioEngine.saveChatSession(
+                getApplication(),
+                AiChatSession(id = cur.currentAiSessionId, title = title, messages = updated)
+            )
+            cur.copy(aiChatMessages = updated)
+        }
+    }
+
+    fun startNewAiChat() {
+        _ui.update { it.copy(aiChatMessages = emptyList(), currentAiSessionId = java.util.UUID.randomUUID().toString().take(8), aiStatusMessage = null) }
+    }
+
+    fun loadAiChatSession(session: AiChatSession) {
+        _ui.update { it.copy(aiChatMessages = session.messages, currentAiSessionId = session.id, aiStatusMessage = null) }
+    }
+
+    private var activeAiJob: kotlinx.coroutines.Job? = null
+
+    fun cancelAiCommand() {
+        activeAiJob?.cancel()
+        activeAiJob = null
+        if (_ui.value.aiBusy) {
+            appendAiChat(AiChatMessage(isUser = false, text = "Stopped.", isError = false))
+            _ui.update { it.copy(aiBusy = false, aiStatusMessage = "Stopped") }
+        }
+    }
+
+    fun runAiDesignCommand(prompt: String, config: AiConfig, attachedImage: Bitmap? = null) {
+        val ctx = getApplication<Application>()
+        val st = _project.value
+        val sel = st.selectedLayer
+        val cwSafe = st.canvasWidth.coerceAtLeast(1).toFloat()
+        val chSafe = st.canvasHeight.coerceAtLeast(1).toFloat()
+        val layerListStr = st.layers.takeLast(30).joinToString("; ") { l ->
+            val nx = String.format(java.util.Locale.US, "%.2f", l.x / cwSafe)
+            val ny = String.format(java.util.Locale.US, "%.2f", l.y / chSafe)
+            val nw = String.format(java.util.Locale.US, "%.2f", l.width / cwSafe)
+            val nh = String.format(java.util.Locale.US, "%.2f", l.height / chSafe)
+            val extra = when (l) {
+                is TextLayer -> " text='${l.text.take(36)}' sz=${l.fontSize.toInt()} col=#${String.format("%06X", l.color and 0xFFFFFF)}"
+                is ShapeLayer -> " shape=${l.shapeType.name} col=#${String.format("%06X", l.fillColor and 0xFFFFFF)}"
+                else -> ""
+            }
+            "${l.name}(${l.javaClass.simpleName} @[$nx,$ny ${nw}x$nh]$extra)"
+        }
+        val summary = "layers=${st.layers.size} [$layerListStr], selected=${sel?.name ?: "none"}(${sel?.javaClass?.simpleName ?: "none"})"
+        val prevHistory = _ui.value.aiChatMessages.takeLast(6)
+        appendAiChat(AiChatMessage(isUser = true, text = prompt, previewBitmap = attachedImage))
+        _ui.update { it.copy(aiBusy = true, aiStatusMessage = null) }
+        val t0 = System.currentTimeMillis()
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            val isEditableReq = AiStudioEngine.isFullEditableIntent(prompt)
+            val effectiveAttachedImage: Bitmap? = attachedImage ?: if (isEditableReq) {
+                val imgLayer = (st.selectedLayer as? ImageLayer) ?: (st.layers.lastOrNull { it is ImageLayer } as? ImageLayer)
+                if (imgLayer != null) {
+                    withContext(Dispatchers.IO) { BitmapUtils.getCachedBitmap(imgLayer.imagePath, 1440, allowSyncDecode = true) }
+                } else null
+            } else null
+
+            var targetCanvasW = st.canvasWidth
+            var targetCanvasH = st.canvasHeight
+            if (isEditableReq && effectiveAttachedImage != null && effectiveAttachedImage.width > 0 && effectiveAttachedImage.height > 0) {
+                val maxSide = 1280f
+                val sc = maxSide / maxOf(effectiveAttachedImage.width, effectiveAttachedImage.height).toFloat()
+                targetCanvasW = (effectiveAttachedImage.width * sc).toInt().coerceIn(360, 1440)
+                targetCanvasH = (effectiveAttachedImage.height * sc).toInt().coerceIn(360, 1440)
+            }
+
+            val res = AiStudioEngine.runDesignCommand(ctx, config, prompt, targetCanvasW, targetCanvasH, summary, effectiveAttachedImage, prevHistory)
+            val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+            if (!res.success) {
+                appendAiChat(AiChatMessage(isUser = false, text = res.message, isError = true))
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = res.message, snackbarMessage = res.message) }
+                return@launch
+            }
+
+            val cw = targetCanvasW.toFloat()
+            val ch = targetCanvasH.toFloat()
+            var needBgRemove = false
+            var blurRadiusReq: Int? = null
+            var needDuplicate = false
+            var reorderFront: Boolean? = null
+            val pendingImgJobs = ArrayList<AiDesignAction.GenerateImage>()
+            var pendingEditInstruction: String? = null
+
+            // Pre-extract Editable Background & Subject/Photo cutout layers before atomic canvas commit
+            var preparedBgPath: String? = null
+            val preparedRegionPaths = HashMap<AiDesignAction.ExtractPosterRegion, String>()
+            val hasPosterExtract = res.actions.any { it is AiDesignAction.ExtractPosterBackground || it is AiDesignAction.ExtractPosterRegion }
+            if (hasPosterExtract && effectiveAttachedImage != null && !effectiveAttachedImage.isRecycled) {
+                val eraseBoxes = ArrayList<android.graphics.RectF>()
+                for (a in res.actions) {
+                    when (a) {
+                        is AiDesignAction.AddText -> {
+                            val halfW = a.widthNorm.coerceIn(0.08f, 0.96f) * 0.5f
+                            val estH = ((a.fontSize * (a.text.count { it == '\n' } + 1) * 1.45f) / ch.coerceAtLeast(1f)).coerceIn(0.04f, 0.45f)
+                            eraseBoxes.add(android.graphics.RectF(a.xNorm - halfW, a.yNorm - estH * 0.5f, a.xNorm + halfW, a.yNorm + estH * 0.5f))
+                        }
+                        is AiDesignAction.AddShape -> {
+                            eraseBoxes.add(android.graphics.RectF(a.xNorm - a.widthNorm * 0.5f, a.yNorm - a.heightNorm * 0.5f, a.xNorm + a.widthNorm * 0.5f, a.yNorm + a.heightNorm * 0.5f))
+                        }
+                        is AiDesignAction.ExtractPosterRegion -> {
+                            eraseBoxes.add(android.graphics.RectF(a.xNorm - a.widthNorm * 0.5f, a.yNorm - a.heightNorm * 0.5f, a.xNorm + a.widthNorm * 0.5f, a.yNorm + a.heightNorm * 0.5f))
+                        }
+                        else -> {}
+                    }
+                }
+                val bgAct = res.actions.filterIsInstance<AiDesignAction.ExtractPosterBackground>().firstOrNull()
+                if (bgAct != null) {
+                    val cleanBg = AiStudioEngine.cleanPosterBackground(ctx, config, effectiveAttachedImage, eraseBoxes, bgAct.useGeminiClean)
+                    preparedBgPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, cleanBg)
+                    if (cleanBg !== effectiveAttachedImage && !cleanBg.isRecycled) cleanBg.recycle()
+                }
+                for (reg in res.actions.filterIsInstance<AiDesignAction.ExtractPosterRegion>()) {
+                    val srcW = effectiveAttachedImage.width
+                    val srcH = effectiveAttachedImage.height
+                    val left = ((reg.xNorm - reg.widthNorm * 0.5f) * srcW).toInt().coerceIn(0, (srcW - 4).coerceAtLeast(0))
+                    val top = ((reg.yNorm - reg.heightNorm * 0.5f) * srcH).toInt().coerceIn(0, (srcH - 4).coerceAtLeast(0))
+                    val rw = (reg.widthNorm * srcW).toInt().coerceIn(4, srcW - left)
+                    val rh = (reg.heightNorm * srcH).toInt().coerceIn(4, srcH - top)
+                    val cropped = Bitmap.createBitmap(effectiveAttachedImage, left, top, rw, rh)
+                    val finalRegionBmp = if (reg.removeBg) {
+                        val apiCut = if (config.bgApiKey.isNotBlank()) AiStudioEngine.removeBackgroundViaApi(config, cropped).getOrNull() else null
+                        apiCut ?: withContext(Dispatchers.Default) {
+                            val segScale = minOf(1f, 640f / maxOf(rw, rh).coerceAtLeast(1).toFloat())
+                            val sw = (rw * segScale).toInt().coerceAtLeast(1)
+                            val sh = (rh * segScale).toInt().coerceAtLeast(1)
+                            val workBmp = if (segScale < 0.99f) Bitmap.createScaledBitmap(cropped, sw, sh, true) else cropped
+                            val alphaSmall = OpenCvEraseEngine.runOfflineAiAutoSegmentation(workBmp, 35f)
+                            if (workBmp !== cropped && !workBmp.isRecycled) workBmp.recycle()
+                            val maskSmallPx = IntArray(sw * sh) { i -> (alphaSmall[i].toInt() and 0xFF) shl 24 }
+                            val maskSmallBmp = Bitmap.createBitmap(maskSmallPx, sw, sh, Bitmap.Config.ARGB_8888)
+                            val maskFullBmp = if (sw != rw || sh != rh) {
+                                Bitmap.createScaledBitmap(maskSmallBmp, rw, rh, true).also { if (!maskSmallBmp.isRecycled) maskSmallBmp.recycle() }
+                            } else maskSmallBmp
+                            val out = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
+                            val cv = android.graphics.Canvas(out)
+                            cv.drawBitmap(cropped, 0f, 0f, null)
+                            val pm = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+                            }
+                            cv.drawBitmap(maskFullBmp, 0f, 0f, pm)
+                            if (!maskFullBmp.isRecycled) maskFullBmp.recycle()
+                            out
+                        }
+                    } else cropped
+                    val savedReg = BitmapUtils.saveBitmapAsProjectAsset(ctx, finalRegionBmp)
+                    if (finalRegionBmp !== cropped && !finalRegionBmp.isRecycled) finalRegionBmp.recycle()
+                    if (!cropped.isRecycled) cropped.recycle()
+                    if (savedReg != null) preparedRegionPaths[reg] = savedReg
+                }
+            }
+
+            if (res.actions.isNotEmpty()) {
+                commitProjectChange { cur ->
+                    var nextBg = cur.background
+                    val list = cur.layers.toMutableList()
+                    var selId = cur.selectedLayerId
+
+                    fun findTargetIndex(targetName: String?, wantText: Boolean): Int {
+                        if (!targetName.isNullOrBlank()) {
+                            val byName = list.indexOfLast { it.name.contains(targetName, true) && (!wantText || it is TextLayer) }
+                            if (byName >= 0) return byName
+                        }
+                        val curIdx = list.indexOfFirst { it.id == selId }
+                        if (curIdx >= 0 && (!wantText || list[curIdx] is TextLayer)) return curIdx
+                        return if (wantText) list.indexOfLast { it is TextLayer } else list.lastIndex
+                    }
+
+                    for (act in res.actions) {
+                        when (act) {
+                            is AiDesignAction.ClearCanvas -> if (act.clearLayers) { list.clear(); selId = null }
+                            is AiDesignAction.SetBackgroundColor -> nextBg = CanvasBackground.SolidColor(parseHexSafe(act.hexColor, 0xFF111827.toInt()))
+                            is AiDesignAction.AddShape -> {
+                                val sType = runCatching { ShapeType.valueOf(act.shapeType.uppercase()) }.getOrDefault(ShapeType.RECTANGLE)
+                                val sl = ShapeLayer(
+                                    name = sType.displayName,
+                                    x = act.xNorm.coerceIn(0f, 1f) * cw,
+                                    y = act.yNorm.coerceIn(0f, 1f) * ch,
+                                    width = (act.widthNorm.coerceIn(0.04f, 1.4f) * cw),
+                                    height = (act.heightNorm.coerceIn(0.02f, 1.4f) * ch),
+                                    rotation = act.rotation,
+                                    opacity = act.opacity.coerceIn(0.05f, 1f),
+                                    shapeType = sType,
+                                    fillColor = parseHexSafe(act.hexColor, 0xFF2680EB.toInt()),
+                                    cornerRadius = act.cornerRadius.coerceIn(0f, 200f)
+                                )
+                                list.add(sl); selId = sl.id
+                            }
+                            is AiDesignAction.AddText -> {
+                                val align = when (act.alignment.uppercase()) {
+                                    "LEFT" -> TextAlignMode.LEFT
+                                    "RIGHT" -> TextAlignMode.RIGHT
+                                    "JUSTIFY" -> TextAlignMode.JUSTIFY
+                                    "JUSTIFY_CENTER" -> TextAlignMode.JUSTIFY_CENTER
+                                    "JUSTIFY_RIGHT" -> TextAlignMode.JUSTIFY_RIGHT
+                                    "JUSTIFY_ALL" -> TextAlignMode.JUSTIFY_ALL
+                                    else -> TextAlignMode.CENTER
+                                }
+                                val draft = TextLayer(
+                                    name = act.text.lineSequence().firstOrNull()?.take(20) ?: "AI Text",
+                                    x = act.xNorm.coerceIn(0.05f, 0.95f) * cw,
+                                    y = act.yNorm.coerceIn(0.05f, 0.95f) * ch,
+                                    width = (act.widthNorm.coerceIn(0.2f, 0.96f) * cw),
+                                    height = 160f,
+                                    text = act.text,
+                                    fontSize = act.fontSize.coerceIn(18f, 260f),
+                                    color = parseHexSafe(act.hexColor, 0xFFFFFFFF.toInt()),
+                                    isBold = act.isBold,
+                                    alignment = align,
+                                    lineSpacing = act.lineSpacing.coerceIn(0.7f, 2.5f),
+                                    shadow = if (act.shadowEnabled) ShadowConfig(enabled = true, blurRadius = 10f, offsetX = 0f, offsetY = 4f, color = 0xAA000000.toInt()) else ShadowConfig()
+                                )
+                                val measured = draft.copy(height = CanvasRenderer.measureTextLayerHeight(draft))
+                                list.add(measured); selId = measured.id
+                            }
+                            is AiDesignAction.UpdateSelectedText -> {
+                                val idx = findTargetIndex(act.targetName, wantText = true)
+                                val curL = list.getOrNull(idx) as? TextLayer
+                                if (curL != null) {
+                                    val u = curL.copy(
+                                        text = act.text ?: curL.text,
+                                        color = act.hexColor?.let { parseHexSafe(it, curL.color) } ?: curL.color,
+                                        fontSize = act.fontSize?.coerceIn(12f, 320f) ?: curL.fontSize,
+                                        lineSpacing = act.lineSpacing?.coerceIn(0.65f, 2.8f) ?: curL.lineSpacing,
+                                        letterSpacing = act.letterSpacing?.coerceIn(-0.2f, 1.0f) ?: curL.letterSpacing,
+                                        isBold = act.isBold ?: curL.isBold
+                                    )
+                                    list[idx] = u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                                }
+                            }
+                            is AiDesignAction.UpdateSelectedTransform -> {
+                                val idx = findTargetIndex(act.targetName, wantText = false)
+                                val curL = list.getOrNull(idx)
+                                if (curL != null) {
+                                    val t = curL.withTransform(
+                                        x = act.xNorm?.let { it * cw } ?: curL.x,
+                                        y = act.yNorm?.let { it * ch } ?: curL.y,
+                                        scaleX = act.scale ?: curL.scaleX,
+                                        scaleY = act.scale ?: curL.scaleY,
+                                        rotation = act.rotation ?: curL.rotation
+                                    )
+                                    list[idx] = if (act.opacity != null) t.withCommon(opacity = act.opacity.coerceIn(0.05f, 1f)) else t
+                                }
+                            }
+                            is AiDesignAction.MoveSelectedRelative -> {
+                                val idx = findTargetIndex(act.targetName, wantText = false)
+                                val curL = list.getOrNull(idx)
+                                if (curL != null) {
+                                    list[idx] = curL.withTransform(x = curL.x + act.dxPx, y = curL.y + act.dyPx)
+                                }
+                            }
+                            is AiDesignAction.ScaleSelectedRelative -> {
+                                val idx = findTargetIndex(act.targetName, wantText = false)
+                                val curL = list.getOrNull(idx)
+                                if (curL != null) {
+                                    val f = act.factor.coerceIn(0.2f, 4f)
+                                    list[idx] = curL.withTransform(scaleX = (curL.scaleX * f).coerceIn(0.1f, 10f), scaleY = (curL.scaleY * f).coerceIn(0.1f, 10f))
+                                }
+                            }
+                            is AiDesignAction.RotateSelectedRelative -> {
+                                val idx = findTargetIndex(act.targetName, wantText = false)
+                                val curL = list.getOrNull(idx)
+                                if (curL != null) {
+                                    list[idx] = curL.withTransform(rotation = (curL.rotation + act.deltaDeg) % 360f)
+                                }
+                            }
+                            is AiDesignAction.DuplicateSelected -> needDuplicate = true
+                            is AiDesignAction.ReorderSelected -> reorderFront = act.toFront
+                            is AiDesignAction.DeleteSelected -> if (selId != null) {
+                                list.removeAll { it.id == selId }
+                                selId = list.lastOrNull()?.id
+                            }
+                            is AiDesignAction.GenerateImage -> if (act.prompt.isNotBlank()) pendingImgJobs.add(act)
+                            is AiDesignAction.ApplyBlur -> blurRadiusReq = act.radius
+                            is AiDesignAction.AdjustSelectedImage -> {
+                                val idx = findTargetIndex(null, wantText = false)
+                                val curImg = list.getOrNull(idx) as? ImageLayer
+                                if (curImg != null) {
+                                    val a = curImg.adjustments
+                                    list[idx] = curImg.copy(
+                                        adjustments = a.copy(
+                                            exposure = act.exposure?.coerceIn(-100f, 100f) ?: a.exposure,
+                                            contrast = act.contrast?.coerceIn(-100f, 100f) ?: a.contrast,
+                                            saturation = act.saturation?.coerceIn(-100f, 100f) ?: a.saturation,
+                                            hue = act.hue?.coerceIn(-180f, 180f) ?: a.hue
+                                        )
+                                    )
+                                }
+                            }
+                            is AiDesignAction.SetSelectedStroke -> {
+                                val idx = findTargetIndex(null, wantText = false)
+                                val curL = list.getOrNull(idx)
+                                if (curL != null) {
+                                    list[idx] = curL.withCommon(
+                                        stroke = StrokeConfig(
+                                            enabled = act.enabled,
+                                            color = parseHexSafe(act.hexColor, 0xFFFFFFFF.toInt()),
+                                            width = act.width.coerceIn(1f, 60f)
+                                        )
+                                    )
+                                }
+                            }
+                            is AiDesignAction.SetSelectedShadow -> {
+                                val idx = findTargetIndex(null, wantText = false)
+                                val curL = list.getOrNull(idx)
+                                if (curL != null) {
+                                    list[idx] = curL.withCommon(
+                                        shadow = ShadowConfig(
+                                            enabled = act.enabled,
+                                            color = parseHexSafe(act.hexColor, 0xBB000000.toInt()),
+                                            blurRadius = act.blurRadius.coerceIn(1f, 60f),
+                                            offsetX = 0f,
+                                            offsetY = 6f
+                                        )
+                                    )
+                                }
+                            }
+                            is AiDesignAction.FlipSelected -> {
+                                val idx = findTargetIndex(null, wantText = false)
+                                val curL = list.getOrNull(idx)
+                                if (curL != null) {
+                                    list[idx] = curL.withTransform(
+                                        scaleX = if (act.horizontal) -curL.scaleX else curL.scaleX,
+                                        scaleY = if (!act.horizontal) -curL.scaleY else curL.scaleY
+                                    )
+                                }
+                            }
+                            is AiDesignAction.SetSelectedCircleMask -> {
+                                val idx = findTargetIndex(null, wantText = false)
+                                val curImg = list.getOrNull(idx) as? ImageLayer
+                                if (curImg != null) {
+                                    list[idx] = curImg.copy(
+                                        shapeMask = if (act.enabled) {
+                                            ShapeMaskConfig(
+                                                type = ShapeMaskType.CIRCLE,
+                                                centerX = 0.5f, centerY = 0.5f,
+                                                width = 1f, height = 1f, feather = 0f
+                                            )
+                                        } else ShapeMaskConfig()
+                                    )
+                                }
+                            }
+                            is AiDesignAction.RemoveSelectedBgApi -> needBgRemove = true
+                            is AiDesignAction.EditSelectedImage -> {
+                                if (act.instruction.isNotBlank()) pendingEditInstruction = act.instruction
+                            }
+                            is AiDesignAction.UpdateSelectedColor -> {
+                                val idx = findTargetIndex(null, false)
+                                if (idx >= 0) {
+                                    val cInt = parseHexSafe(act.hexColor, 0xFFFFFFFF.toInt())
+                                    list[idx] = when (val target = list[idx]) {
+                                        is ShapeLayer -> target.copy(fillColor = cInt)
+                                        is TextLayer -> target.copy(color = cInt, gradient = null)
+                                        else -> target
+                                    }
+                                }
+                            }
+                            is AiDesignAction.ExtractPosterBackground -> {
+                                nextBg = CanvasBackground.SolidColor(parseHexSafe(act.fallbackHexColor, 0xFF111827.toInt()))
+                                val bgPath = preparedBgPath
+                                if (bgPath != null) {
+                                    val bgLayer = ImageLayer(
+                                        name = "Editable Background",
+                                        x = cw / 2f, y = ch / 2f, width = cw, height = ch, imagePath = bgPath
+                                    )
+                                    list.add(0, bgLayer)
+                                    selId = bgLayer.id
+                                }
+                            }
+                            is AiDesignAction.ExtractPosterRegion -> {
+                                val regPath = preparedRegionPaths[act]
+                                if (regPath != null) {
+                                    val rl = ImageLayer(
+                                        name = act.name.ifBlank { "Subject" },
+                                        x = act.xNorm.coerceIn(0.02f, 0.98f) * cw,
+                                        y = act.yNorm.coerceIn(0.02f, 0.98f) * ch,
+                                        width = (act.widthNorm.coerceIn(0.05f, 1.2f) * cw),
+                                        height = (act.heightNorm.coerceIn(0.05f, 1.2f) * ch),
+                                        imagePath = regPath
+                                    )
+                                    list.add(rl)
+                                    selId = rl.id
+                                }
+                            }
+                        }
+                    }
+                    cur.copy(background = nextBg, layers = list, selectedLayerId = selId)
+                }
+            }
+
+            if (needDuplicate) _project.value.selectedLayerId?.let { duplicateLayer(it) }
+            if (reorderFront != null) {
+                _project.value.selectedLayerId?.let { if (reorderFront == true) bringToFront(it) else sendToBack(it) }
+            }
+
+            for (imgJob in pendingImgJobs) {
+                val imgCfg = if (config.provider == AiProvider.AUTO) {
+                    val gem = AiStudioEngine.loadConfigForProvider(ctx, AiProvider.GEMINI)
+                    if (gem.apiKey.isNotBlank()) gem else config
+                } else config
+                val reqW = (imgJob.widthNorm.coerceIn(0.2f, 1f) * cw).toInt().coerceIn(512, 1280)
+                val reqH = (imgJob.heightNorm.coerceIn(0.2f, 1f) * ch).toInt().coerceIn(512, 1280)
+                val imgRes = AiStudioEngine.generateAiImage(imgCfg, imgJob.prompt, reqW, reqH)
+                val bmp = imgRes.getOrNull()
+                if (bmp != null) {
+                    val saved = BitmapUtils.saveBitmapAsProjectAsset(ctx, bmp)
+                    if (!bmp.isRecycled) bmp.recycle()
+                    if (saved != null) {
+                        val il = ImageLayer(
+                            name = "AI Image",
+                            x = imgJob.xNorm.coerceIn(0.1f, 0.9f) * cw,
+                            y = imgJob.yNorm.coerceIn(0.1f, 0.9f) * ch,
+                            width = (imgJob.widthNorm.coerceIn(0.15f, 1f) * cw),
+                            height = (imgJob.heightNorm.coerceIn(0.15f, 1f) * ch),
+                            imagePath = saved
+                        )
+                        commitProjectChange { c -> c.copy(layers = c.layers + il, selectedLayerId = il.id) }
+                        BitmapUtils.notifyAsyncUpdate()
+                    }
+                } else {
+                    val errTxt = imgRes.exceptionOrNull()?.message ?: "Image generation failed"
+                    appendAiChat(AiChatMessage(isUser = false, text = "Image Gen Error: $errTxt", isError = true))
+                }
+            }
+
+            if (pendingEditInstruction != null) {
+                val editLayer = (_project.value.selectedLayer as? ImageLayer)
+                    ?: (_project.value.layers.lastOrNull { it is ImageLayer } as? ImageLayer)
+                val editSrc = effectiveAttachedImage ?: editLayer?.let {
+                    withContext(Dispatchers.IO) { BitmapUtils.getCachedBitmap(it.imagePath, 1280, allowSyncDecode = true) }
+                }
+                if (editSrc != null) {
+                    val gemCfg = if (config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank()) config
+                    else AiStudioEngine.loadConfigForProvider(ctx, AiProvider.GEMINI)
+                    val editRes = AiStudioEngine.editImageWithGemini(gemCfg, editSrc, pendingEditInstruction!!)
+                    val editedBmp = editRes.getOrNull()
+                    if (editedBmp != null) {
+                        val savedEd = BitmapUtils.saveBitmapAsProjectAsset(ctx, editedBmp)
+                        if (!editedBmp.isRecycled) editedBmp.recycle()
+                        if (savedEd != null) {
+                            if (editLayer != null) {
+                                commitProjectChange { c ->
+                                    c.copy(layers = c.layers.map { if (it.id == editLayer.id && it is ImageLayer) it.copy(imagePath = savedEd) else it })
+                                }
+                            } else {
+                                val il = ImageLayer(name = "AI Edited", x = cw / 2f, y = ch / 2f, width = cw * 0.9f, height = ch * 0.9f, imagePath = savedEd)
+                                commitProjectChange { c -> c.copy(layers = c.layers + il, selectedLayerId = il.id) }
+                            }
+                            BitmapUtils.notifyAsyncUpdate()
+                        }
+                    } else {
+                        val errTxt = editRes.exceptionOrNull()?.message ?: "Image edit requires a Google Gemini API key"
+                        appendAiChat(AiChatMessage(isUser = false, text = "Image Edit Error: $errTxt", isError = true))
+                    }
+                }
+            }
+
+            appendAiChat(AiChatMessage(isUser = false, text = res.message, steps = listOf(AiChatStep(res.stepSummary, elapsed))))
+            _ui.update { it.copy(aiBusy = false, aiStatusMessage = res.message) }
+            if (needBgRemove) removeSelectedBgWithApi(config)
+            if (blurRadiusReq != null) blurSelectedImageForAi(blurRadiusReq!!)
+        }
+    }
+
+    fun generateAiImageLayer(prompt: String, config: AiConfig) {
+        runAiDesignCommand("generate image: $prompt", config, null)
+    }
+
+    fun blurSelectedImageForAi(radius: Int = 16) {
+        val layer = (_project.value.selectedLayer as? ImageLayer)
+            ?: (_project.value.layers.lastOrNull { it is ImageLayer } as? ImageLayer)
+            ?: run {
+                appendAiChat(AiChatMessage(isUser = false, text = "Select an image layer first to blur.", isError = true))
+                return
+            }
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(aiBusy = true) }
+        val t0 = System.currentTimeMillis()
+        viewModelScope.launch {
+            val outPath = withContext(Dispatchers.Default) {
+                val src = BitmapUtils.getCachedBitmap(layer.imagePath, 1440, allowSyncDecode = true) ?: return@withContext null
+                val blurred = AiStudioEngine.fastBoxBlur(src, radius)
+                val saved = BitmapUtils.saveBitmapAsProjectAsset(ctx, blurred)
+                if (!blurred.isRecycled) blurred.recycle()
+                saved
+            }
+            val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+            if (outPath != null) {
+                commitProjectChange { c ->
+                    c.copy(layers = c.layers.map { if (it.id == layer.id && it is ImageLayer) it.copy(imagePath = outPath) else it })
+                }
+                BitmapUtils.notifyAsyncUpdate()
+                appendAiChat(AiChatMessage(isUser = false, text = "Blurred '${layer.name}'.", steps = listOf(AiChatStep("Applied blur", elapsed))))
+            }
+            _ui.update { it.copy(aiBusy = false) }
+        }
+    }
+
+    fun removeSelectedBgWithApi(config: AiConfig) {
+        val layer = (_project.value.selectedLayer as? ImageLayer)
+            ?: (_project.value.layers.lastOrNull { it is ImageLayer } as? ImageLayer)
+            ?: run {
+                appendAiChat(AiChatMessage(isUser = false, text = "Select an Image Layer first to remove its background.", isError = true))
+                return
+            }
+        val ctx = getApplication<Application>()
+        _ui.update { it.copy(aiBusy = true) }
+        val t0 = System.currentTimeMillis()
+        viewModelScope.launch {
+            try {
+                val src = withContext(Dispatchers.IO) { BitmapUtils.getCachedBitmap(layer.imagePath, 1280, allowSyncDecode = true) }
+                if (src == null) { _ui.update { it.copy(aiBusy = false) }; return@launch }
+                val apiRes = AiStudioEngine.removeBackgroundViaApi(config, src)
+                var usedOffline = false
+                val outBmp: Bitmap? = if (apiRes.isSuccess) {
+                    apiRes.getOrNull()
+                } else {
+                    usedOffline = true
+                    withContext(Dispatchers.Default) {
+                        // Cap working resolution to 640px so GuidedFilter NEVER triggers OutOfMemoryError!
+                        val origW = src.width.coerceAtLeast(1)
+                        val origH = src.height.coerceAtLeast(1)
+                        val segScale = minOf(1f, 640f / maxOf(origW, origH).toFloat())
+                        val sw = (origW * segScale).toInt().coerceAtLeast(1)
+                        val sh = (origH * segScale).toInt().coerceAtLeast(1)
+                        val workBmp = if (segScale < 0.99f) Bitmap.createScaledBitmap(src, sw, sh, true) else src
+                        val alphaSmall = OpenCvEraseEngine.runOfflineAiAutoSegmentation(workBmp, 35f)
+                        if (workBmp !== src && !workBmp.isRecycled) workBmp.recycle()
+
+                        val maskSmallPx = IntArray(sw * sh) { i -> (alphaSmall[i].toInt() and 0xFF) shl 24 }
+                        val maskSmallBmp = Bitmap.createBitmap(maskSmallPx, sw, sh, Bitmap.Config.ARGB_8888)
+                        val maskFullBmp = if (sw != origW || sh != origH) {
+                            Bitmap.createScaledBitmap(maskSmallBmp, origW, origH, true).also {
+                                if (!maskSmallBmp.isRecycled) maskSmallBmp.recycle()
+                            }
+                        } else maskSmallBmp
+
+                        val out = Bitmap.createBitmap(origW, origH, Bitmap.Config.ARGB_8888)
+                        val c = android.graphics.Canvas(out)
+                        c.drawBitmap(src, 0f, 0f, null)
+                        val pMask = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+                        }
+                        c.drawBitmap(maskFullBmp, 0f, 0f, pMask)
+                        if (!maskFullBmp.isRecycled) maskFullBmp.recycle()
+                        out
+                    }
+                }
+                val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+                if (outBmp != null) {
+                    val saved = BitmapUtils.saveBitmapAsProjectAsset(ctx, outBmp)
+                    if (!outBmp.isRecycled) outBmp.recycle()
+                    if (saved != null) {
+                        commitProjectChange { c ->
+                            c.copy(layers = c.layers.map { if (it.id == layer.id && it is ImageLayer) it.copy(imagePath = saved) else it })
+                        }
+                        BitmapUtils.notifyAsyncUpdate()
+                        val note = if (usedOffline) "Background removed cleanly!" else "Background removed via ${config.bgProvider.displayName}!"
+                        appendAiChat(AiChatMessage(isUser = false, text = note, steps = listOf(AiChatStep("Removed background", elapsed))))
+                        _ui.update { it.copy(aiBusy = false, snackbarMessage = "Background removed!") }
+                        return@launch
+                    }
+                }
+            } catch (t: Throwable) {
+                val msg = if (t is OutOfMemoryError) "Image too large for RAM — try again or use Cloud BG API." else (t.message ?: "BG removal error")
+                appendAiChat(AiChatMessage(isUser = false, text = msg, isError = true))
+                _ui.update { it.copy(snackbarMessage = msg) }
+            } finally {
+                _ui.update { it.copy(aiBusy = false) }
+            }
+        }
+    }
+
+    private inline fun <reified T : CanvasLayer> countLayersOfType(): Int {
+        return _project.value.layers.count { it is T }
+    }
+
+    fun convertLayerToBezierPenTool(layerId: String) {
+        val state = _project.value
+        val target = state.layers.firstOrNull { it.id == layerId } ?: return
+        when (target) {
+            is BezierLayer -> {
+                toolSnapshot = state
+                _project.update { it.copy(selectedLayerId = target.id) }
+                _ui.update {
+                    it.copy(
+                        activeTab = BottomTab.ELEMENTS,
+                        activeTool = ToolKey.BEZIER_EDITOR,
+                        isDrawMode = false,
+                        bezierTextMode = false,
+                        selectedBezierNodeIdx = 0,
+                        bezierEditMode = 0
+                    )
+                }
+            }
+            is ShapeLayer -> {
+                val nodes = buildBezierNodesForShape(target)
+                val bezier = BezierLayer(
+                    name = "${target.name} (Path)",
+                    x = target.x,
+                    y = target.y,
+                    width = target.width,
+                    height = target.height,
+                    scaleX = target.scaleX,
+                    scaleY = target.scaleY,
+                    rotation = target.rotation,
+                    opacity = target.opacity,
+                    isVisible = target.isVisible,
+                    isLocked = target.isLocked,
+                    rotateX = target.rotateX,
+                    rotateY = target.rotateY,
+                    perspectiveX = target.perspectiveX,
+                    perspectiveY = target.perspectiveY,
+                    perspective = target.perspective,
+                    shadow = target.shadow,
+                    stroke = target.stroke,
+                    emboss = target.emboss,
+                    isClippedToBelow = target.isClippedToBelow,
+                    blendMode = target.blendMode,
+                    parentGroupId = target.parentGroupId,
+                    nodes = nodes,
+                    isClosed = true,
+                    fillColor = target.fillColor,
+                    fillGradient = target.fillGradient,
+                    fillEnabled = true,
+                    textOnPathEnabled = false
+                )
+                commitProjectChange { cur ->
+                    cur.copy(
+                        layers = cur.layers.map { if (it.id == target.id) bezier else it },
+                        selectedLayerId = bezier.id
+                    )
+                }
+                toolSnapshot = _project.value
+                _ui.update {
+                    it.copy(
+                        activeTab = BottomTab.ELEMENTS,
+                        activeTool = ToolKey.BEZIER_EDITOR,
+                        isDrawMode = false,
+                        bezierTextMode = false,
+                        selectedBezierNodeIdx = 0,
+                        bezierEditMode = 0,
+                        snackbarMessage = "Converted to Pen Tool path — drag points to edit"
+                    )
+                }
+            }
+            is VectorLayer -> {
+                val firstPath = target.paths.firstOrNull()
+                val nodes = buildBezierNodesFromVector(target)
+                val fillCol = target.fillColorOverride ?: (firstPath?.fillColor ?: 0xFFFFFFFF.toInt())
+                val stCfg = if (target.stroke.enabled) target.stroke else if (firstPath?.strokeColor != null && firstPath.strokeWidth > 0f) {
+                    StrokeConfig(enabled = true, color = firstPath.strokeColor, width = firstPath.strokeWidth)
+                } else StrokeConfig(enabled = false)
+                val bezier = BezierLayer(
+                    name = "${target.name} (Path)",
+                    x = target.x,
+                    y = target.y,
+                    width = target.width,
+                    height = target.height,
+                    scaleX = target.scaleX,
+                    scaleY = target.scaleY,
+                    rotation = target.rotation,
+                    opacity = target.opacity,
+                    isVisible = target.isVisible,
+                    isLocked = target.isLocked,
+                    rotateX = target.rotateX,
+                    rotateY = target.rotateY,
+                    perspectiveX = target.perspectiveX,
+                    perspectiveY = target.perspectiveY,
+                    perspective = target.perspective,
+                    shadow = target.shadow,
+                    stroke = stCfg,
+                    emboss = target.emboss,
+                    isClippedToBelow = target.isClippedToBelow,
+                    blendMode = target.blendMode,
+                    parentGroupId = target.parentGroupId,
+                    nodes = nodes,
+                    isClosed = true,
+                    fillColor = fillCol,
+                    fillGradient = null,
+                    fillEnabled = true,
+                    textOnPathEnabled = false
+                )
+                commitProjectChange { cur ->
+                    cur.copy(
+                        layers = cur.layers.map { if (it.id == target.id) bezier else it },
+                        selectedLayerId = bezier.id
+                    )
+                }
+                toolSnapshot = _project.value
+                _ui.update {
+                    it.copy(
+                        activeTab = BottomTab.ELEMENTS,
+                        activeTool = ToolKey.BEZIER_EDITOR,
+                        isDrawMode = false,
+                        bezierTextMode = false,
+                        selectedBezierNodeIdx = 0,
+                        bezierEditMode = 0,
+                        snackbarMessage = "Vector opened in Pen Tool — edit points freely"
+                    )
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun buildBezierNodesForShape(shape: ShapeLayer): List<BezierNode> {
+        fun corner(x: Float, y: Float) = BezierNode(x, y, x, y, x, y, isSmooth = false)
+        fun regularPolyNodes(sides: Int): List<BezierNode> = List(sides) { i ->
+            val a = -kotlin.math.PI / 2.0 + i * (2.0 * kotlin.math.PI / sides)
+            corner((0.5 + 0.5 * kotlin.math.cos(a)).toFloat(), (0.5 + 0.5 * kotlin.math.sin(a)).toFloat())
+        }
+        fun starNodes(points: Int, innerR: Float): List<BezierNode> = List(points * 2) { i ->
+            val r = if (i % 2 == 0) 0.5f else (0.5f * innerR)
+            val a = -kotlin.math.PI / 2.0 + i * (kotlin.math.PI / points)
+            corner((0.5 + r * kotlin.math.cos(a)).toFloat(), (0.5 + r * kotlin.math.sin(a)).toFloat())
+        }
+
+        return when (shape.shapeType) {
+            ShapeType.CIRCLE -> {
+                val k = 0.27614f
+                listOf(
+                    BezierNode(0.5f, 0.0f, 0.5f - k, 0.0f, 0.5f + k, 0.0f, true),
+                    BezierNode(1.0f, 0.5f, 1.0f, 0.5f - k, 1.0f, 0.5f + k, true),
+                    BezierNode(0.5f, 1.0f, 0.5f + k, 1.0f, 0.5f - k, 1.0f, true),
+                    BezierNode(0.0f, 0.5f, 0.0f, 0.5f + k, 0.0f, 0.5f - k, true)
+                )
+            }
+            ShapeType.TRIANGLE -> listOf(corner(0.5f, 0.0f), corner(1.0f, 1.0f), corner(0.0f, 1.0f))
+            ShapeType.RIGHT_TRIANGLE -> listOf(corner(0.0f, 0.0f), corner(1.0f, 1.0f), corner(0.0f, 1.0f))
+            ShapeType.DIAMOND -> listOf(corner(0.5f, 0.0f), corner(1.0f, 0.5f), corner(0.5f, 1.0f), corner(0.0f, 0.5f))
+            ShapeType.PENTAGON -> regularPolyNodes(5)
+            ShapeType.HEXAGON -> regularPolyNodes(6)
+            ShapeType.OCTAGON -> regularPolyNodes(8)
+            ShapeType.STAR -> starNodes(5, 0.42f)
+            ShapeType.STAR_6 -> starNodes(6, 0.48f)
+            ShapeType.STARBURST -> starNodes(12, 0.62f)
+            ShapeType.HEART -> listOf(
+                BezierNode(0.5f, 0.28f, 0.38f, 0.02f, 0.62f, 0.02f, false),
+                BezierNode(0.95f, 0.34f, 0.96f, 0.08f, 0.92f, 0.60f, true),
+                BezierNode(0.5f, 0.96f, 0.72f, 0.80f, 0.28f, 0.80f, false),
+                BezierNode(0.05f, 0.34f, 0.08f, 0.60f, 0.04f, 0.08f, true)
+            )
+            ShapeType.ARROW -> listOf(
+                corner(0.0f, 0.30f), corner(0.55f, 0.30f), corner(0.55f, 0.08f),
+                corner(1.0f, 0.50f), corner(0.55f, 0.92f), corner(0.55f, 0.70f), corner(0.0f, 0.70f)
+            )
+            ShapeType.CROSS -> listOf(
+                corner(0.35f, 0.0f), corner(0.65f, 0.0f), corner(0.65f, 0.35f), corner(1.0f, 0.35f),
+                corner(1.0f, 0.65f), corner(0.65f, 0.65f), corner(0.65f, 1.0f), corner(0.35f, 1.0f),
+                corner(0.35f, 0.65f), corner(0.0f, 0.65f), corner(0.0f, 0.35f), corner(0.35f, 0.35f)
+            )
+            ShapeType.SEMI_CIRCLE -> listOf(
+                BezierNode(0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.45f, false),
+                BezierNode(0.5f, 0.0f, 0.22f, 0.0f, 0.78f, 0.0f, true),
+                BezierNode(1.0f, 1.0f, 1.0f, 0.45f, 1.0f, 1.0f, false)
+            )
+            else -> {
+                val rx = (shape.cornerRadius / shape.width.coerceAtLeast(1f)).coerceIn(0f, 0.45f)
+                val ry = (shape.cornerRadius / shape.height.coerceAtLeast(1f)).coerceIn(0f, 0.45f)
+                if (rx > 0.02f || ry > 0.02f) {
+                    val kx = rx * 0.552f
+                    val ky = ry * 0.552f
+                    listOf(
+                        BezierNode(rx, 0f, rx - kx, 0f, rx, 0f, false),
+                        BezierNode(1f - rx, 0f, 1f - rx, 0f, 1f - rx + kx, 0f, false),
+                        BezierNode(1f, ry, 1f, ry - ky, 1f, ry, false),
+                        BezierNode(1f, 1f - ry, 1f, 1f - ry, 1f, 1f - ry + ky, false),
+                        BezierNode(1f - rx, 1f, 1f - rx + kx, 1f, 1f - rx, 1f, false),
+                        BezierNode(rx, 1f, rx, 1f, rx - kx, 1f, false),
+                        BezierNode(0f, 1f - ry, 0f, 1f - ry + ky, 0f, 1f - ry, false),
+                        BezierNode(0f, ry, 0f, ry, 0f, ry - ky, false)
+                    )
+                } else {
+                    listOf(corner(0f, 0f), corner(1f, 0f), corner(1f, 1f), corner(0f, 1f))
+                }
+            }
+        }
+    }
+
+    private fun buildBezierNodesFromVector(vec: VectorLayer): List<BezierNode> {
+        val rawPts = ArrayList<Pair<Float, Float>>()
+        val sw = vec.sourceWidth.coerceAtLeast(1f)
+        val sh = vec.sourceHeight.coerceAtLeast(1f)
+        val pathStr = vec.paths.firstOrNull()?.svgPathData.orEmpty()
+        if (pathStr.isNotBlank()) {
+            val tokens = Regex("""[MmLlHhVvCcQqSsTtZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?""")
+                .findAll(pathStr).map { it.value }.toList()
+            var idx = 0
+            var cmd = 'M'
+            var cx = 0f; var cy = 0f
+            fun nextF(): Float? = tokens.getOrNull(idx++)?.toFloatOrNull()
+            while (idx < tokens.size) {
+                val t = tokens[idx]
+                if (t.length == 1 && t[0].isLetter()) {
+                    cmd = t[0]; idx++
+                    if (cmd == 'Z' || cmd == 'z') break
+                    continue
+                }
+                when (cmd) {
+                    'M', 'L' -> {
+                        val x = nextF() ?: break; val y = nextF() ?: break
+                        cx = x; cy = y; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f))
+                        if (cmd == 'M') cmd = 'L'
+                    }
+                    'm', 'l' -> {
+                        val dx = nextF() ?: break; val dy = nextF() ?: break
+                        cx += dx; cy += dy; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f))
+                        if (cmd == 'm') cmd = 'l'
+                    }
+                    'H' -> { cx = nextF() ?: break; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f)) }
+                    'h' -> { cx += nextF() ?: break; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f)) }
+                    'V' -> { cy = nextF() ?: break; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f)) }
+                    'v' -> { cy += nextF() ?: break; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f)) }
+                    'C' -> {
+                        nextF(); nextF(); nextF(); nextF()
+                        val x = nextF() ?: break; val y = nextF() ?: break
+                        cx = x; cy = y; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f))
+                    }
+                    'c' -> {
+                        nextF(); nextF(); nextF(); nextF()
+                        val dx = nextF() ?: break; val dy = nextF() ?: break
+                        cx += dx; cy += dy; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f))
+                    }
+                    'Q', 'S' -> {
+                        nextF(); nextF()
+                        val x = nextF() ?: break; val y = nextF() ?: break
+                        cx = x; cy = y; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f))
+                    }
+                    'q', 's' -> {
+                        nextF(); nextF()
+                        val dx = nextF() ?: break; val dy = nextF() ?: break
+                        cx += dx; cy += dy; rawPts.add((cx / sw).coerceIn(0f, 1f) to (cy / sh).coerceIn(0f, 1f))
+                    }
+                    else -> idx++
+                }
+            }
+        }
+        if (rawPts.size < 3) {
+            return listOf(
+                BezierNode(0f, 0f, 0f, 0f, 0f, 0f, false),
+                BezierNode(1f, 0f, 1f, 0f, 1f, 0f, false),
+                BezierNode(1f, 1f, 1f, 1f, 1f, 1f, false),
+                BezierNode(0f, 1f, 0f, 1f, 0f, 1f, false)
+            )
+        }
+        val maxNodes = 24
+        val sampled = if (rawPts.size > maxNodes) {
+            val step = rawPts.size.toFloat() / maxNodes.toFloat()
+            List(maxNodes) { i -> rawPts[(i * step).toInt().coerceIn(0, rawPts.lastIndex)] }
+        } else rawPts
+
+        val n = sampled.size
+        return List(n) { i ->
+            val (px, py) = sampled[i]
+            val (prevX, prevY) = sampled[(i - 1 + n) % n]
+            val (nextX, nextY) = sampled[(i + 1) % n]
+            val tx = (nextX - prevX) * 0.16f
+            val ty = (nextY - prevY) * 0.16f
+            BezierNode(
+                x = px, y = py,
+                c1x = (px - tx).coerceIn(0f, 1f), c1y = (py - ty).coerceIn(0f, 1f),
+                c2x = (px + tx).coerceIn(0f, 1f), c2y = (py + ty).coerceIn(0f, 1f),
+                isSmooth = true
+            )
+        }
+    }
+
+}

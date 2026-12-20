@@ -1,0 +1,1860 @@
+package org.lumalab.app.model
+
+import java.util.UUID
+
+enum class BottomTab(val label: String) {
+    PRESETS("Presets"),
+    TEXT("Text"),
+    ELEMENTS("Shapes"),
+    BACKGROUND("BG"),
+    EFFECTS("Effects")
+}
+
+enum class TextAlignMode {
+    LEFT, CENTER, RIGHT, JUSTIFY, JUSTIFY_CENTER, JUSTIFY_RIGHT, JUSTIFY_ALL
+}
+
+enum class TextVerticalAlign {
+    TOP, MIDDLE, BOTTOM,
+    JUSTIFY_TOP, JUSTIFY_CENTER, JUSTIFY_BOTTOM, JUSTIFY_ALL
+}
+
+enum class KerningMode {
+    METRICS, OPTICAL
+}
+
+enum class TextAntiAliasMode {
+    CRISP, SHARP, SMOOTH, STRONG
+}
+
+enum class RulerUnit(val label: String, val shortLabel: String) {
+    PIXELS("Pixels", "px"),
+    INCHES("Inches", "in"),
+    CENTIMETERS("Centimeters", "cm"),
+    MILLIMETERS("Millimeters", "mm"),
+    POINTS("Points", "pt"),
+    PICAS("Picas", "pc"),
+    PERCENT("Percent", "%")
+}
+
+enum class BlendCategory(val label: String, val accentColor: Int) {
+    BASIC("Basic", 0xFF94A3B8.toInt()),
+    DARKEN("Darken", 0xFF60A5FA.toInt()),
+    LIGHTEN("Lighten", 0xFFFBBF24.toInt()),
+    CONTRAST("Contrast", 0xFFC084FC.toInt()),
+    COMPARATIVE("Comparative", 0xFFF87171.toInt()),
+    COMPOSITE("Component", 0xFF34D399.toInt())
+}
+
+enum class LayerBlendMode(val label: String, val category: BlendCategory) {
+    NORMAL("Normal", BlendCategory.BASIC),
+    DISSOLVE("Dissolve", BlendCategory.BASIC),
+
+    DARKEN("Darken", BlendCategory.DARKEN),
+    MULTIPLY("Multiply", BlendCategory.DARKEN),
+    COLOR_BURN("Color Burn", BlendCategory.DARKEN),
+    LINEAR_BURN("Linear Burn", BlendCategory.DARKEN),
+    DARKER_COLOR("Darker Color", BlendCategory.DARKEN),
+
+    LIGHTEN("Lighten", BlendCategory.LIGHTEN),
+    SCREEN("Screen", BlendCategory.LIGHTEN),
+    COLOR_DODGE("Color Dodge", BlendCategory.LIGHTEN),
+    LINEAR_DODGE("Linear Dodge (Add)", BlendCategory.LIGHTEN),
+    LIGHTER_COLOR("Lighter Color", BlendCategory.LIGHTEN),
+
+    OVERLAY("Overlay", BlendCategory.CONTRAST),
+    SOFT_LIGHT("Soft Light", BlendCategory.CONTRAST),
+    HARD_LIGHT("Hard Light", BlendCategory.CONTRAST),
+    VIVID_LIGHT("Vivid Light", BlendCategory.CONTRAST),
+    LINEAR_LIGHT("Linear Light", BlendCategory.CONTRAST),
+    PIN_LIGHT("Pin Light", BlendCategory.CONTRAST),
+    HARD_MIX("Hard Mix", BlendCategory.CONTRAST),
+
+    DIFFERENCE("Difference", BlendCategory.COMPARATIVE),
+    EXCLUSION("Exclusion", BlendCategory.COMPARATIVE),
+    SUBTRACT("Subtract", BlendCategory.COMPARATIVE),
+    DIVIDE("Divide", BlendCategory.COMPARATIVE),
+
+    HUE("Hue", BlendCategory.COMPOSITE),
+    SATURATION("Saturation", BlendCategory.COMPOSITE),
+    COLOR("Color", BlendCategory.COMPOSITE),
+    LUMINOSITY("Luminosity", BlendCategory.COMPOSITE)
+}
+
+enum class FilterCategory(val label: String) {
+    GLASS_LIQUID("Glass & Liquid"),
+    ART_2D_3D("Art / 2D-3D"),
+    BLUR("Blur"),
+    BLUR_GALLERY("Blur Gallery"),
+    COLOR_TONE("Color & Tone"),
+    DISTORT("Distort"),
+    NOISE("Noise"),
+    PIXELATE("Pixelate"),
+    RENDER("Render"),
+    SHARPEN("Sharpen"),
+    STYLIZE("Stylize"),
+    LIQUIFY("Liquify"),
+    OTHER("Other")
+}
+
+enum class PhotoshopFilterType(
+    val label: String,
+    val category: FilterCategory,
+    val param1Label: String? = null,
+    val param2Label: String? = null,
+    val defaultP1: Float = 50f,
+    val defaultP2: Float = 50f
+) {
+    // Glass & Liquid Suite (9)
+    LIQUID_GLASS("Liquid Lens", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 58f, 18f),
+    BEVELED_GLASS_CARD("Beveled Card", FilterCategory.GLASS_LIQUID, "Frost Blur", "Bevel Rim", 26f, 68f),
+    FROSTED_GLASS("Frosted Glass", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 22f, 45f),
+    CLEAR_CRYSTAL_GLASS("Crystal Glass", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 65f, 4f),
+    RIBBED_FLUTED_GLASS("Ribbed Glass", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 62f, 12f),
+    WATER_RIPPLE_GLASS("Water Ripple", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 55f, 8f),
+    LIQUID_MELT_GLASS("Liquid Melt", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 64f, 10f),
+    RAINDROP_GLASS("Raindrop Glass", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 58f, 22f),
+    MOSAIC_FACET_GLASS("Mosaic Glass", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 60f, 8f),
+    // Art / 2D-3D (10)
+    CARTOON("Cartoon", FilterCategory.ART_2D_3D, "Detail", "Edge Strength", 55f, 60f),
+    ANIME("Anime", FilterCategory.ART_2D_3D, "Vibrance", "Glow", 65f, 45f),
+    FLAT_2D("2D Flat", FilterCategory.ART_2D_3D, "Levels", "Smoothness", 45f, 55f),
+    STYLE_3D("3D Style", FilterCategory.ART_2D_3D, "Depth", "Gloss", 60f, 55f),
+    COMIC("Comic", FilterCategory.ART_2D_3D, "Dot Size", "Ink", 45f, 60f),
+    PENCIL_SKETCH("Pencil Sketch", FilterCategory.ART_2D_3D, "Detail", "Intensity", 60f, 100f),
+    WATERCOLOR("Watercolor", FilterCategory.ART_2D_3D, "Strength", "Mix", 65f, 100f),
+    NEON_GLOW("Neon Glow", FilterCategory.ART_2D_3D, "Glow", "Hue", 65f, 52f),
+    PIXEL_ART("Pixel Art", FilterCategory.ART_2D_3D, "Block Size", "Palette", 35f, 50f),
+    DUOTONE("Duotone", FilterCategory.ART_2D_3D, "Palette", "Intensity", 35f, 80f),
+    // Blur (11 - every blur exposes quantitative sliders)
+    AVERAGE("Average", FilterCategory.BLUR, "Radius", "Intensity", 28f, 100f),
+    BLUR("Blur", FilterCategory.BLUR, "Radius", "Intensity", 18f, 100f),
+    BLUR_MORE("Blur More", FilterCategory.BLUR, "Radius", "Intensity", 42f, 100f),
+    BOX_BLUR("Box Blur", FilterCategory.BLUR, "Radius", "Intensity", 28f, 100f),
+    GAUSSIAN_BLUR("Gaussian Blur", FilterCategory.BLUR, "Radius", "Intensity", 30f, 100f),
+    LENS_BLUR("Lens Blur", FilterCategory.BLUR, "Radius", "Bokeh", 45f, 40f),
+    MOTION_BLUR("Motion Blur", FilterCategory.BLUR, "Distance", "Angle", 40f, 25f),
+    RADIAL_BLUR("Radial Blur", FilterCategory.BLUR, "Amount", "Center X", 42f, 50f),
+    SHAPE_BLUR("Shape Blur", FilterCategory.BLUR, "Radius", "Intensity", 34f, 100f),
+    SMART_BLUR("Smart Blur", FilterCategory.BLUR, "Radius", "Threshold", 35f, 40f),
+    SURFACE_BLUR("Surface Blur", FilterCategory.BLUR, "Radius", "Threshold", 40f, 40f),
+    PEBBLED_GLASS("Pebbled Glass", FilterCategory.BLUR, "Intensity", "Grain / Ripple", 48f, 45f),
+    // Blur Gallery (3)
+    FIELD_BLUR("Field Blur", FilterCategory.BLUR_GALLERY, "Radius", "Intensity", 38f, 100f),
+    IRIS_BLUR("Iris Blur", FilterCategory.BLUR_GALLERY, "Blur", "Radius", 55f, 45f),
+    TILT_SHIFT("Tilt-Shift", FilterCategory.BLUR_GALLERY, "Blur", "Band", 55f, 35f),
+    // Color, Tone & Optics (12)
+    HUE_FX("Hue", FilterCategory.COLOR_TONE, "Hue", "Mix", 50f, 100f),
+    SATURATION_FX("Saturation", FilterCategory.COLOR_TONE, "Saturation", "Vibrance", 70f, 50f),
+    BRIGHTNESS_FX("Brightness", FilterCategory.COLOR_TONE, "Brightness", "Contrast", 65f, 50f),
+    CONTRAST_FX("Contrast", FilterCategory.COLOR_TONE, "Contrast", "Midpoint", 70f, 50f),
+    EXPOSURE_FX("Exposure", FilterCategory.COLOR_TONE, "Exposure", "Gamma", 65f, 50f),
+    HIGHLIGHTS_FX("Highlights", FilterCategory.COLOR_TONE, "Highlights", "Shadows", 50f, 50f),
+    SHADOWS_FX("Shadows", FilterCategory.COLOR_TONE, "Shadows", "Highlights", 68f, 50f),
+    TEMPERATURE_FX("Temperature", FilterCategory.COLOR_TONE, "Temp", "Tint", 65f, 50f),
+    TINT_FX("Tint", FilterCategory.COLOR_TONE, "Tint", "Intensity", 65f, 100f),
+    CHROMATIC_ABERRATION("Chromatic Shift", FilterCategory.COLOR_TONE, "Shift px", "Angle", 32f, 15f),
+    GLOW_FX("Glow", FilterCategory.COLOR_TONE, "Radius", "Intensity", 36f, 65f),
+    VIGNETTE_FX("Vignette", FilterCategory.COLOR_TONE, "Amount", "Feather", 60f, 55f),
+    // Distort (7)
+    PINCH("Pinch", FilterCategory.DISTORT, "Amount", "Radius", 50f, 80f),
+    SPHERIZE("Spherize", FilterCategory.DISTORT, "Amount", "Radius", 50f, 80f),
+    TWIRL("Twirl", FilterCategory.DISTORT, "Angle", "Radius", 50f, 80f),
+    WAVE("Wave", FilterCategory.DISTORT, "Amplitude", "Wavelength", 40f, 45f),
+    RIPPLE("Ripple", FilterCategory.DISTORT, "Amount", "Size", 45f, 40f),
+    SHEAR("Shear", FilterCategory.DISTORT, "Amount", "Mix", 50f, 100f),
+    POLAR_COORDS("Polar Coords", FilterCategory.DISTORT, "Mix", "Angle", 85f, 0f),
+    // Noise (5)
+    ADD_NOISE("Add Noise", FilterCategory.NOISE, "Amount", "Size", 45f, 25f),
+    DESPECKLE("Despeckle", FilterCategory.NOISE, "Strength", null, 55f, 50f),
+    DUST_SCRATCHES("Dust & Scratches", FilterCategory.NOISE, "Radius", "Threshold", 30f, 35f),
+    MEDIAN("Median", FilterCategory.NOISE, "Radius", null, 35f, 50f),
+    REDUCE_NOISE("Reduce Noise", FilterCategory.NOISE, "Strength", "Detail", 55f, 50f),
+    // Pixelate (5)
+    MOSAIC("Mosaic", FilterCategory.PIXELATE, "Cell Size", "Mix", 40f, 100f),
+    CRYSTALLIZE("Crystallize", FilterCategory.PIXELATE, "Cell Size", "Mix", 45f, 100f),
+    COLOR_HALFTONE("Color Halftone", FilterCategory.PIXELATE, "Dot Radius", "Contrast", 45f, 60f),
+    FACET("Facet", FilterCategory.PIXELATE, "Strength", null, 65f, 50f),
+    POINTILLIZE("Pointillize", FilterCategory.PIXELATE, "Cell Size", "Mix", 45f, 100f),
+    // Render (5)
+    CLOUDS("Clouds", FilterCategory.RENDER, "Mix", "Scale", 50f, 50f),
+    DIFF_CLOUDS("Diff Clouds", FilterCategory.RENDER, "Mix", "Scale", 55f, 50f),
+    FIBERS("Fibers", FilterCategory.RENDER, "Variance", "Strength", 45f, 50f),
+    LENS_FLARE("Lens Flare", FilterCategory.RENDER, "Brightness", "Position", 65f, 35f),
+    LIGHTING_FX("Lighting FX", FilterCategory.RENDER, "Intensity", "Focus", 60f, 50f),
+    // Sharpen (5)
+    SHARPEN("Sharpen", FilterCategory.SHARPEN, "Amount", "Radius", 55f, 20f),
+    SHARPEN_EDGES("Sharpen Edges", FilterCategory.SHARPEN, "Amount", "Threshold", 60f, 30f),
+    SHARPEN_MORE("Sharpen More", FilterCategory.SHARPEN, "Amount", "Radius", 78f, 25f),
+    UNSHARP_MASK("Unsharp Mask", FilterCategory.SHARPEN, "Amount", "Radius", 60f, 35f),
+    SMART_SHARPEN("Smart Sharpen", FilterCategory.SHARPEN, "Amount", "Radius", 65f, 30f),
+    // Stylize (7)
+    DIFFUSE("Diffuse", FilterCategory.STYLIZE, "Amount", null, 50f, 50f),
+    EMBOSS_FILTER("Emboss", FilterCategory.STYLIZE, "Height", "Angle", 50f, 35f),
+    FIND_EDGES("Find Edges", FilterCategory.STYLIZE, "Strength", null, 75f, 50f),
+    OIL_PAINT("Oil Paint", FilterCategory.STYLIZE, "Stylization", "Detail", 55f, 45f),
+    SOLARIZE("Solarize", FilterCategory.STYLIZE, "Threshold", null, 50f, 50f),
+    WIND("Wind", FilterCategory.STYLIZE, "Strength", null, 50f, 50f),
+    TILES("Tiles", FilterCategory.STYLIZE, "Count", null, 45f, 50f),
+    // Liquify (4)
+    LIQUIFY_PUSH("Push", FilterCategory.LIQUIFY, "Brush Size", "Pressure", 45f, 65f),
+    LIQUIFY_BLOAT("Bloat", FilterCategory.LIQUIFY, "Brush Size", "Pressure", 45f, 65f),
+    LIQUIFY_PUCKER("Pucker", FilterCategory.LIQUIFY, "Brush Size", "Pressure", 45f, 65f),
+    LIQUIFY_TWIRL("Twirl Warp", FilterCategory.LIQUIFY, "Brush Size", "Pressure", 45f, 65f),
+    // Other (4)
+    HIGH_PASS("High Pass", FilterCategory.OTHER, "Radius", null, 35f, 50f),
+    MINIMUM("Minimum", FilterCategory.OTHER, "Radius", null, 35f, 50f),
+    MAXIMUM("Maximum", FilterCategory.OTHER, "Radius", null, 35f, 50f),
+    OFFSET_FILTER("Offset", FilterCategory.OTHER, "Horizontal", "Vertical", 25f, 25f)
+}
+
+data class LiquifyWarpOp(
+    val mode: Int = 0, // 0=Push, 1=Bloat, 2=Pucker, 3=Twirl
+    val nx: Float,
+    val ny: Float,
+    val dx: Float = 0f,
+    val dy: Float = 0f,
+    val radiusNorm: Float = 0.16f,
+    val strength: Float = 0.65f
+)
+
+data class FilterStackEntry(
+    val filterType: PhotoshopFilterType,
+    val param1: Float = filterType.defaultP1,
+    val param2: Float = filterType.defaultP2,
+    val param3: Float = if (filterType == PhotoshopFilterType.RADIAL_BLUR) 50f else 55f,
+    val param4: Float = 25f,
+    val angleDeg: Float = if (filterType == PhotoshopFilterType.MOTION_BLUR || filterType == PhotoshopFilterType.CHROMATIC_ABERRATION) {
+        filterType.defaultP2 * 3.6f
+    } else 0f,
+    val scaleVal: Float = 36f,
+    val tintColor: Int = 0xFFFFFFFF.toInt(),
+    val tintOpacity: Float = 16f,
+    val radialZoom: Boolean = false,
+    val focusWindowMode: Int = 0, // 0=None, 1=Rectangle Strip, 2=Circle, 3=Invert
+    val focusWindowX: Float = 0.5f,
+    val focusWindowY: Float = 0.42f,
+    val focusWindowW: Float = 0.72f,
+    val focusWindowH: Float = 0.24f,
+    val focusWindowFeather: Float = 18f
+)
+
+data class PhotoshopFilterConfig(
+    val filterType: PhotoshopFilterType? = null,
+    val param1: Float = 50f,
+    val param2: Float = 50f,
+    val param3: Float = 55f,
+    val param4: Float = 25f,
+    val angleDeg: Float = 0f,
+    val scaleVal: Float = 36f,
+    val tintColor: Int = 0xFFFFFFFF.toInt(),
+    val tintOpacity: Float = 16f,
+    val radialZoom: Boolean = false,
+    val liquifyOps: List<LiquifyWarpOp> = emptyList(),
+    val brushMaskEnabled: Boolean = false,
+    val brushMaskPath: String? = null,
+    val brushMaskVersion: Int = 0,
+    val focusWindowMode: Int = 0, // 0=None, 1=Rectangle Strip, 2=Circle, 3=Invert
+    val focusWindowX: Float = 0.5f,
+    val focusWindowY: Float = 0.42f,
+    val focusWindowW: Float = 0.72f,
+    val focusWindowH: Float = 0.24f,
+    val focusWindowFeather: Float = 18f,
+    val stack: List<FilterStackEntry> = emptyList()
+) {
+    fun resolvedStack(): List<FilterStackEntry> {
+        if (stack.isNotEmpty()) return stack
+        val ft = filterType ?: return emptyList()
+        return listOf(
+            FilterStackEntry(
+                filterType = ft,
+                param1 = param1,
+                param2 = param2,
+                param3 = param3,
+                param4 = param4,
+                angleDeg = angleDeg,
+                scaleVal = scaleVal,
+                tintColor = tintColor,
+                tintOpacity = tintOpacity,
+                radialZoom = radialZoom,
+                focusWindowMode = focusWindowMode,
+                focusWindowX = focusWindowX,
+                focusWindowY = focusWindowY,
+                focusWindowW = focusWindowW,
+                focusWindowH = focusWindowH,
+                focusWindowFeather = focusWindowFeather
+            )
+        )
+    }
+
+    fun isActive(): Boolean = stack.isNotEmpty() || filterType != null || liquifyOps.isNotEmpty()
+    fun isEffectActive(type: PhotoshopFilterType): Boolean = resolvedStack().any { it.filterType == type }
+    fun isGlassLiquid(): Boolean = resolvedStack().any { it.filterType.category == FilterCategory.GLASS_LIQUID }
+
+    fun activeEditEntry(): FilterStackEntry? {
+        val list = resolvedStack()
+        if (list.isEmpty()) return null
+        return list.firstOrNull { it.filterType == filterType } ?: list.lastOrNull()
+    }
+
+    private fun syncTopFrom(nextStack: List<FilterStackEntry>, focusEntry: FilterStackEntry?): PhotoshopFilterConfig {
+        val hasLiq = nextStack.any { it.filterType.category == FilterCategory.LIQUIFY }
+        return if (focusEntry != null) {
+            copy(
+                filterType = focusEntry.filterType,
+                param1 = focusEntry.param1,
+                param2 = focusEntry.param2,
+                param3 = focusEntry.param3,
+                param4 = focusEntry.param4,
+                angleDeg = focusEntry.angleDeg,
+                scaleVal = focusEntry.scaleVal,
+                tintColor = focusEntry.tintColor,
+                tintOpacity = focusEntry.tintOpacity,
+                radialZoom = focusEntry.radialZoom,
+                focusWindowMode = focusEntry.focusWindowMode,
+                focusWindowX = focusEntry.focusWindowX,
+                focusWindowY = focusEntry.focusWindowY,
+                focusWindowW = focusEntry.focusWindowW,
+                focusWindowH = focusEntry.focusWindowH,
+                focusWindowFeather = focusEntry.focusWindowFeather,
+                liquifyOps = if (hasLiq) liquifyOps else emptyList(),
+                stack = nextStack
+            )
+        } else {
+            copy(
+                filterType = null,
+                liquifyOps = emptyList(),
+                stack = emptyList()
+            )
+        }
+    }
+
+    fun toggleEffect(type: PhotoshopFilterType): PhotoshopFilterConfig {
+        val cur = resolvedStack()
+        return if (cur.any { it.filterType == type }) {
+            val next = cur.filterNot { it.filterType == type }
+            val nextFocus = if (filterType == type) next.lastOrNull() else next.firstOrNull { it.filterType == filterType } ?: next.lastOrNull()
+            syncTopFrom(next, nextFocus)
+        } else {
+            val newEntry = FilterStackEntry(type)
+            val next = cur + newEntry
+            syncTopFrom(next, newEntry)
+        }
+    }
+
+    fun selectForEditing(type: PhotoshopFilterType): PhotoshopFilterConfig {
+        val cur = resolvedStack()
+        val found = cur.firstOrNull { it.filterType == type } ?: return this
+        return syncTopFrom(cur, found)
+    }
+
+    fun updateActiveEntry(transform: (FilterStackEntry) -> FilterStackEntry): PhotoshopFilterConfig {
+        val cur = resolvedStack()
+        val active = activeEditEntry() ?: return this
+        val updated = transform(active)
+        val next = cur.map { if (it.filterType == active.filterType) updated else it }
+        return syncTopFrom(next, updated)
+    }
+}
+
+enum class GradientType {
+    LINEAR, RADIAL, REFLECTED
+}
+
+data class GradientStop(
+    val position: Float,
+    val color: Int
+)
+
+data class GradientConfig(
+    val startColor: Int,
+    val endColor: Int,
+    val type: GradientType = GradientType.LINEAR,
+    val angleDegrees: Float = 135f,
+    val stops: List<GradientStop> = listOf(
+        GradientStop(0f, startColor),
+        GradientStop(1f, endColor)
+    ),
+    val startX: Float? = null,
+    val startY: Float? = null,
+    val endX: Float? = null,
+    val endY: Float? = null
+) {
+    fun resolvedStops(): List<GradientStop> =
+        if (stops.size >= 2) stops.sortedBy { it.position }
+        else listOf(GradientStop(0f, startColor), GradientStop(1f, endColor))
+}
+
+data class TextColorSpan(
+    val start: Int,
+    val end: Int,
+    val color: Int? = null,
+    val gradient: GradientConfig? = null
+)
+
+data class TextFontSpan(
+    val start: Int,
+    val end: Int,
+    val fontKey: String
+)
+
+data class EraseColorRule(
+    val color: Int = 0xFFFFFFFF.toInt(),
+    val tolerance: Float = 10f,
+    val smoothEdges: Float = 0f
+)
+
+data class ShadowConfig(
+    val enabled: Boolean = false,
+    val color: Int = 0xAA000000.toInt(),
+    val blurRadius: Float = 12f,
+    val offsetX: Float = 4f,
+    val offsetY: Float = 6f
+)
+
+data class StrokeConfig(
+    val enabled: Boolean = false,
+    val color: Int = 0xFF000000.toInt(),
+    val width: Float = 4f
+)
+
+data class EmbossConfig(
+    val enabled: Boolean = false,
+    val lightAngle: Float = 45f,
+    val intensity: Float = 0.65f,
+    val ambient: Float = 0.45f,
+    val specular: Float = 0.5f,
+    val bevel: Float = 0.5f
+)
+
+data class NormalizedRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f
+) {
+    fun clamped(): NormalizedRect {
+        val l = left.coerceIn(0f, 0.95f)
+        val t = top.coerceIn(0f, 0.95f)
+        val r = right.coerceIn(l + 0.05f, 1f)
+        val b = bottom.coerceIn(t + 0.05f, 1f)
+        return NormalizedRect(l, t, r, b)
+    }
+}
+
+// === LUMAOPEN FULL ADJUSTMENTS ===
+data class CurvePoint(val x: Float, val y: Float)
+
+enum class CurveChannel(val label: String, val colorInt: Int) {
+    LUMA("RGB", 0xFFFFFFFF.toInt()),
+    RED("R", 0xFFEF4444.toInt()),
+    GREEN("G", 0xFF22C55E.toInt()),
+    BLUE("B", 0xFF3B82F6.toInt())
+}
+
+data class ToneCurveConfig(
+    val luma: List<CurvePoint> = defaultCurve(),
+    val red: List<CurvePoint> = defaultCurve(),
+    val green: List<CurvePoint> = defaultCurve(),
+    val blue: List<CurvePoint> = defaultCurve()
+) {
+    fun pointsFor(ch: CurveChannel): List<CurvePoint> = when (ch) {
+        CurveChannel.LUMA -> luma
+        CurveChannel.RED -> red
+        CurveChannel.GREEN -> green
+        CurveChannel.BLUE -> blue
+    }
+
+    fun withChannel(ch: CurveChannel, pts: List<CurvePoint>): ToneCurveConfig = when (ch) {
+        CurveChannel.LUMA -> copy(luma = pts)
+        CurveChannel.RED -> copy(red = pts)
+        CurveChannel.GREEN -> copy(green = pts)
+        CurveChannel.BLUE -> copy(blue = pts)
+    }
+
+    fun isIdentity(): Boolean {
+        val def = defaultCurve()
+        return luma == def && red == def && green == def && blue == def
+    }
+
+    companion object {
+        fun defaultCurve() = listOf(
+            CurvePoint(0f, 0f),
+            CurvePoint(0.333f, 0.333f),
+            CurvePoint(0.667f, 0.667f),
+            CurvePoint(1f, 1f)
+        )
+    }
+}
+
+enum class HslBand(val label: String, val ringColor: Int, val centerHue: Float) {
+    RED("Red", 0xFFEF4444.toInt(), 0f),
+    ORANGE("Orange", 0xFFF97316.toInt(), 30f),
+    YELLOW("Yellow", 0xFFFACC15.toInt(), 60f),
+    GREEN("Green", 0xFF22C55E.toInt(), 120f),
+    AQUA("Aqua", 0xFF06B6D4.toInt(), 180f),
+    BLUE("Blue", 0xFF3B82F6.toInt(), 240f),
+    PURPLE("Purple", 0xFFA855F7.toInt(), 275f),
+    MAGENTA("Magenta", 0xFFEC4899.toInt(), 320f)
+}
+
+data class HslShift(
+    val hue: Float = 0f,        // -100..100
+    val saturation: Float = 0f, // -100..100
+    val luminance: Float = 0f   // -100..100
+) {
+    fun isIdentity() = hue == 0f && saturation == 0f && luminance == 0f
+}
+
+data class GradingWheel(
+    val hue: Float = 0f,        // 0..360
+    val saturation: Float = 0f, // 0..100
+    val luminance: Float = 0f   // -100..100
+) {
+    fun isIdentity() = saturation == 0f && luminance == 0f
+}
+
+data class ColorGradingConfig(
+    val shadows: GradingWheel = GradingWheel(),
+    val midtones: GradingWheel = GradingWheel(),
+    val highlights: GradingWheel = GradingWheel(),
+    val global: GradingWheel = GradingWheel(),
+    val blending: Float = 50f,
+    val balance: Float = 0f
+) {
+    fun isIdentity() = shadows.isIdentity() && midtones.isIdentity() && highlights.isIdentity() && global.isIdentity()
+}
+
+enum class LrMaskType(val label: String) {
+    SELECT_SUBJECT("Select Subject"),
+    SELECT_SKY("Select Sky"),
+    BRUSH("Brush"),
+    LINEAR_GRADIENT("Linear Gradient"),
+    RADIAL_GRADIENT("Radial Gradient"),
+    COLOR_RANGE("Color Range"),
+    LUMINANCE_RANGE("Luminance Range"),
+    DEPTH_RANGE("Depth Range")
+}
+
+data class LocalMaskAdjustment(
+    val id: String = UUID.randomUUID().toString(),
+    val type: LrMaskType,
+    val name: String = type.label,
+    val enabled: Boolean = true,
+    val invert: Boolean = false,
+    val opacity: Float = 1f,
+    val startX: Float = 0.5f,
+    val startY: Float = 0.15f,
+    val endX: Float = 0.5f,
+    val endY: Float = 0.78f,
+    val radiusX: Float = 0.35f,
+    val radiusY: Float = 0.35f,
+    val feather: Float = 0.35f,
+    val targetColor: Int = 0xFF3B82F6.toInt(),
+    val colorTolerance: Float = 35f,
+    val lumMin: Float = 0f,
+    val lumMax: Float = 100f,
+    val depthNear: Float = 0f,
+    val depthFar: Float = 55f,
+    val brushPoints: List<StrokePoint> = emptyList(),
+    val brushRadiusNorm: Float = 0.08f,
+    val exposure: Float = 0f,
+    val contrast: Float = 0f,
+    val highlights: Float = 0f,
+    val shadows: Float = 0f,
+    val temperature: Float = 0f,
+    val tint: Float = 0f,
+    val saturation: Float = 0f,
+    val clarity: Float = 0f,
+    val dehaze: Float = 0f,
+    val sharpening: Float = 0f
+) {
+    fun hasAdjustments(): Boolean =
+        exposure != 0f || contrast != 0f || highlights != 0f || shadows != 0f ||
+            temperature != 0f || tint != 0f || saturation != 0f ||
+            clarity != 0f || dehaze != 0f || sharpening != 0f
+}
+
+data class ProAdjustments(
+    // Light
+    val exposure: Float = 0f,        // -100..100 (maps to -2..+2 EV)
+    val contrast: Float = 0f,        // -100..100
+    val highlights: Float = 0f,      // -100..100
+    val shadows: Float = 0f,         // -100..100
+    val whites: Float = 0f,          // -100..100
+    val blacks: Float = 0f,          // -100..100
+    val hdrMode: Boolean = false,
+    val toneCurve: ToneCurveConfig = ToneCurveConfig(),
+    // Color
+    val isBnW: Boolean = false,
+    val temperature: Float = 0f,     // -100..100
+    val tint: Float = 0f,            // -100..100
+    val vibrance: Float = 0f,        // -100..100
+    val saturation: Float = 0f,      // -100..100
+    val hue: Float = 0f,             // -180..180
+    val hslMix: Map<HslBand, HslShift> = emptyMap(),
+    val colorGrading: ColorGradingConfig = ColorGradingConfig(),
+    // Blur
+    val blurAmount: Float = 0f,      // 0..100
+    val blurFocusX: Float = 0.5f,
+    val blurFocusY: Float = 0.5f,
+    val blurFocusRange: Float = 35f, // 5..100
+    // Effects
+    val texture: Float = 0f,         // -100..100
+    val clarity: Float = 0f,         // -100..100
+    val dehaze: Float = 0f,          // -100..100
+    val vignette: Float = 0f,        // -100..100
+    val vignetteMidpoint: Float = 50f, // 0..100
+    val vignetteFeather: Float = 50f,  // 0..100
+    val vignetteRoundness: Float = 50f, // 0..100
+    val vignetteHighlights: Float = 0f, // 0..100
+    val grain: Float = 0f,           // 0..100
+    val grainSize: Float = 25f,      // 0..100
+    val grainRoughness: Float = 50f, // 0..100
+    // Detail
+    val sharpening: Float = 0f,      // 0..100
+    val sharpenRadius: Float = 1.0f, // 0.5..3.0
+    val sharpenDetail: Float = 25f,  // 0..100
+    val sharpenMasking: Float = 0f,  // 0..100
+    val noiseReduction: Float = 0f,  // 0..100
+    val colorNoiseReduction: Float = 25f, // 0..100
+    // Optics
+    val removeChromaticAberration: Boolean = false,
+    val enableLensCorrections: Boolean = false,
+    val lensDistortion: Float = 0f,  // -100..100
+    val lensVignette: Float = 0f,    // -100..100
+    // Profiles
+    val profileId: String = "none",
+    val profileAmount: Float = 100f,  // 0..200
+    // Lightroom Local Masks
+    val localMasks: List<LocalMaskAdjustment> = emptyList()
+) {
+    fun isIdentity(): Boolean {
+        return exposure == 0f && contrast == 0f && highlights == 0f && shadows == 0f &&
+            whites == 0f && blacks == 0f && !hdrMode && toneCurve.isIdentity() &&
+            !isBnW && temperature == 0f && tint == 0f && vibrance == 0f &&
+            saturation == 0f && hue == 0f && hslMix.values.all { it.isIdentity() } &&
+            colorGrading.isIdentity() && blurAmount == 0f &&
+            texture == 0f && clarity == 0f && dehaze == 0f &&
+            vignette == 0f && grain == 0f && sharpening == 0f && noiseReduction == 0f &&
+            !removeChromaticAberration && !enableLensCorrections &&
+            (profileId == "none" || profileAmount == 0f) &&
+            localMasks.none { it.enabled && it.hasAdjustments() }
+    }
+
+    fun hasFastMatrixOnly(): Boolean {
+        return highlights == 0f && shadows == 0f && whites == 0f && blacks == 0f &&
+            !hdrMode && toneCurve.isIdentity() && hslMix.values.all { it.isIdentity() } &&
+            colorGrading.isIdentity() && blurAmount == 0f &&
+            texture == 0f && clarity == 0f && dehaze == 0f &&
+            vignette == 0f && grain == 0f && sharpening == 0f && noiseReduction == 0f &&
+            !removeChromaticAberration && !enableLensCorrections &&
+            (profileId == "none" || profileAmount == 0f) && vibrance == 0f &&
+            localMasks.none { it.enabled && it.hasAdjustments() }
+    }
+}
+
+// === CAPCUT / INSHOT SHAPE MASK + PIXELLAB BEZIER MASK ===
+enum class ShapeMaskType(val label: String) {
+    NONE("None"),
+    SPLIT("Split"),
+    MIRROR("Mirror"),
+    CIRCLE("Circle"),
+    RECTANGLE("Rect"),
+    PILL("Pill"),
+    TRIANGLE("Triangle"),
+    DIAMOND("Diamond"),
+    HEXAGON("Hexagon"),
+    OCTAGON("Octagon"),
+    ARCH("Arch"),
+    SHIELD("Shield"),
+    DROP("Drop"),
+    HEART("Heart"),
+    STAR("Star")
+}
+
+data class ShapeMaskConfig(
+    val type: ShapeMaskType = ShapeMaskType.NONE,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    val width: Float = 0.76f,
+    val height: Float = 0.76f,
+    val rotation: Float = 0f,
+    val feather: Float = 0.14f,
+    val cornerRadius: Float = 0.15f,
+    val invert: Boolean = false
+)
+
+data class BezierMaskConfig(
+    val enabled: Boolean = false,
+    val points: List<StrokePoint> = listOf(
+        StrokePoint(0.2f, 0.2f),
+        StrokePoint(0.8f, 0.2f),
+        StrokePoint(0.8f, 0.8f),
+        StrokePoint(0.2f, 0.8f)
+    ),
+    val isClosed: Boolean = true,
+    val invert: Boolean = false,
+    val feather: Float = 0.04f
+)
+
+data class RasterMaskConfig(
+    val enabled: Boolean = false,
+    val maskPath: String? = null,
+    val invert: Boolean = false,
+    val version: Int = 0
+)
+
+enum class ShapeType(val displayName: String) {
+    RECTANGLE("Rectangle"),
+    ROUNDED_RECT("Rounded"),
+    CIRCLE("Circle"),
+    SEMI_CIRCLE("Half Circle"),
+    QUARTER_CIRCLE("Quarter"),
+    TRIANGLE("Triangle"),
+    RIGHT_TRIANGLE("Right Tri"),
+    DIAMOND("Diamond"),
+    PENTAGON("Pentagon"),
+    HEXAGON("Hexagon"),
+    OCTAGON("Octagon"),
+    TRAPEZOID("Trapezoid"),
+    PARALLELOGRAM("Slant"),
+    STAR("Star"),
+    STAR_6("6-Star"),
+    STARBURST("Burst"),
+    HEART("Heart"),
+    CROSS("Cross"),
+    ARROW("Arrow"),
+    DOUBLE_ARROW("2-Arrow"),
+    SPEECH_BUBBLE("Bubble"),
+    CRESCENT("Crescent"),
+    ARCH("Arch"),
+    SHIELD("Shield")
+}
+
+data class StrokePoint(
+    val x: Float,
+    val y: Float
+)
+
+data class DrawStroke(
+    val points: List<StrokePoint>,
+    val color: Int,
+    val width: Float,
+    val isEraser: Boolean = false,
+    val smoothness: Float = 0.5f,
+    val fillInside: Boolean = false,
+    val isDashed: Boolean = false,
+    val isNeon: Boolean = false,
+    val neonRadius: Float = 12f
+)
+
+sealed interface CanvasBackground {
+    data class SolidColor(val color: Int) : CanvasBackground
+    data class Gradient(val config: GradientConfig) : CanvasBackground
+    data object Transparent : CanvasBackground
+    data class Image(val imagePath: String) : CanvasBackground
+}
+
+data class GlobalEffects(
+    val proAdjustments: ProAdjustments = ProAdjustments(),
+    val vignetteEnabled: Boolean = false,
+    val vignetteIntensity: Float = 0.45f,
+    val vignetteRadius: Float = 0.72f,
+    val vignetteFeather: Float = 50f,
+    val noiseEnabled: Boolean = false,
+    val noiseIntensity: Float = 0.18f,
+    val noiseSize: Float = 25f,
+    val stripesEnabled: Boolean = false,
+    val stripesIntensity: Float = 0.20f,
+    val stripesSpacing: Float = 14f,
+    val stripesAngle: Float = 0f,
+    val canvasRotation: Float = 0f,
+    val blurEnabled: Boolean = false,
+    val blurType: PhotoshopFilterType = PhotoshopFilterType.GAUSSIAN_BLUR,
+    val blurRadius: Float = 24f,
+    val blurSecondary: Float = 100f,
+    val blurAngle: Float = 0f,
+    val blurCenterX: Float = 50f,
+    val blurCenterY: Float = 50f,
+    val blurRadialZoom: Boolean = true,
+    val glassEnabled: Boolean = false,
+    val glassType: PhotoshopFilterType = PhotoshopFilterType.LIQUID_GLASS,
+    val glassRefraction: Float = 58f,
+    val glassFrost: Float = 18f,
+    val glassGloss: Float = 58f,
+    val glassDispersion: Float = 28f,
+    val glassTintColor: Int = 0xFFFFFFFF.toInt(),
+    val glassTintOpacity: Float = 16f,
+    val glassScale: Float = 36f,
+    val glassAngle: Float = 0f,
+    val glowEnabled: Boolean = false,
+    val glowRadius: Float = 32f,
+    val glowIntensity: Float = 55f,
+    val chromaticEnabled: Boolean = false,
+    val chromaticShift: Float = 18f,
+    val chromaticAngle: Float = 15f,
+    val filterBrushEnabled: Boolean = false,
+    val filterBrushMaskPath: String? = null,
+    val filterBrushMaskVersion: Int = 0
+)
+
+data class GridConfig(
+    val horizontalCount: Int = 2,
+    val verticalCount: Int = 2,
+    val customHorizontal: List<Float> = listOf(0.333f, 0.667f),
+    val customVertical: List<Float> = listOf(0.333f, 0.667f),
+    val magnetEnabled: Boolean = false
+)
+
+enum class PerspectiveMode(val label: String) {
+    FREE_DISTORT("Free Distort"),
+    PERSPECTIVE("Perspective"),
+    SKEW("Skew"),
+    FREE_WARP("Free Warp")
+}
+
+data class PerspectiveConfig(
+    val enabled: Boolean = false,
+    val tlX: Float = 0f,
+    val tlY: Float = 0f,
+    val trX: Float = 1f,
+    val trY: Float = 0f,
+    val brX: Float = 1f,
+    val brY: Float = 1f,
+    val blX: Float = 0f,
+    val blY: Float = 1f,
+    val mode: PerspectiveMode = PerspectiveMode.FREE_DISTORT,
+    val meshPoints: List<Float> = emptyList()
+) {
+    fun isIdentity(): Boolean =
+        kotlin.math.abs(tlX) < 0.002f && kotlin.math.abs(tlY) < 0.002f &&
+            kotlin.math.abs(trX - 1f) < 0.002f && kotlin.math.abs(trY) < 0.002f &&
+            kotlin.math.abs(brX - 1f) < 0.002f && kotlin.math.abs(brY - 1f) < 0.002f &&
+            kotlin.math.abs(blX) < 0.002f && kotlin.math.abs(blY - 1f) < 0.002f &&
+            meshPoints.isEmpty()
+
+    fun resolvedMeshPoints(): List<Float> {
+        if (meshPoints.size == 32) return meshPoints
+        // Bilinearly interpolate 4 corners into a 4x4 vertex mesh (16 * 2 floats)
+        val out = ArrayList<Float>(32)
+        for (r in 0..3) {
+            val v = r / 3f
+            val lx = tlX + (blX - tlX) * v
+            val ly = tlY + (blY - tlY) * v
+            val rx = trX + (brX - trX) * v
+            val ry = trY + (brY - trY) * v
+            for (c in 0..3) {
+                val u = c / 3f
+                out.add(lx + (rx - lx) * u)
+                out.add(ly + (ry - ly) * u)
+            }
+        }
+        return out
+    }
+}
+
+/** Shared PixelLab 3D extrusion & lighting configuration for Text, Shape, and Image layers. */
+data class Layer3DConfig(
+    val enabled: Boolean = false,
+    val isOblique: Boolean = false,
+    val depth: Float = 12f,
+    val colorMode: Int = 0, // 0=Auto, 1=Color, 2=Gradient
+    val color: Int = 0xFF1E293B.toInt(),
+    val gradient: GradientConfig? = null,
+    val darken: Float = 40f,
+    val obliqueAngle: Float = 45f,
+    val rotateX: Float = 0f,
+    val rotateY: Float = 0f,
+    val rotateZ: Float = 0f,
+    val lightEnabled: Boolean = true,
+    val lightAngle: Float = 45f,
+    val lightIntensity: Float = 75f,
+    val lightShadow: Float = 55f,
+    val lightSpecular: Float = 35f
+)
+
+sealed interface CanvasLayer {
+    val id: String
+    val name: String
+    val x: Float
+    val y: Float
+    val width: Float
+    val height: Float
+    val scaleX: Float
+    val scaleY: Float
+    val rotation: Float
+    val opacity: Float
+    val isVisible: Boolean
+    val isLocked: Boolean
+    val rotateX: Float
+    val rotateY: Float
+    val perspectiveX: Float
+    val perspectiveY: Float
+    val perspective: PerspectiveConfig
+    val shadow: ShadowConfig
+    val stroke: StrokeConfig
+    val emboss: EmbossConfig
+    val isClippedToBelow: Boolean
+    val blendMode: LayerBlendMode
+    val parentGroupId: String?
+
+    fun withTransform(
+        x: Float = this.x,
+        y: Float = this.y,
+        scaleX: Float = this.scaleX,
+        scaleY: Float = this.scaleY,
+        rotation: Float = this.rotation
+    ): CanvasLayer
+
+    fun withParentGroup(parentGroupId: String?): CanvasLayer
+
+    fun withCommon(
+        name: String = this.name,
+        opacity: Float = this.opacity,
+        isVisible: Boolean = this.isVisible,
+        isLocked: Boolean = this.isLocked,
+        rotateX: Float = this.rotateX,
+        rotateY: Float = this.rotateY,
+        perspectiveX: Float = this.perspectiveX,
+        perspectiveY: Float = this.perspectiveY,
+        perspective: PerspectiveConfig = this.perspective,
+        shadow: ShadowConfig = this.shadow,
+        stroke: StrokeConfig = this.stroke,
+        emboss: EmbossConfig = this.emboss,
+        isClippedToBelow: Boolean = this.isClippedToBelow,
+        blendMode: LayerBlendMode = this.blendMode
+    ): CanvasLayer
+
+    fun duplicateLayer(newId: String = UUID.randomUUID().toString()): CanvasLayer
+}
+
+enum class TextWrapMode(val label: String) {
+    NONE("None"),
+    BOUNDING_BOX("Bounding Box"),
+    OBJECT_SHAPE("Object Shape"),
+    JUMP_OBJECT("Jump Object")
+}
+
+enum class TextListStyle(val label: String) {
+    NONE("None"),
+    BULLET("Bullet"),
+    NUMBERED("Numbered")
+}
+
+data class TextLayer(
+    override val id: String = UUID.randomUUID().toString(),
+    override val name: String = "Text",
+    override val x: Float = 540f,
+    override val y: Float = 540f,
+    override val width: Float = 680f,
+    override val height: Float = 200f,
+    override val scaleX: Float = 1f,
+    override val scaleY: Float = 1f,
+    override val rotation: Float = 0f,
+    override val opacity: Float = 1f,
+    override val isVisible: Boolean = true,
+    override val isLocked: Boolean = false,
+    override val rotateX: Float = 0f,
+    override val rotateY: Float = 0f,
+    override val perspectiveX: Float = 0f,
+    override val perspectiveY: Float = 0f,
+    override val perspective: PerspectiveConfig = PerspectiveConfig(),
+    override val shadow: ShadowConfig = ShadowConfig(),
+    override val stroke: StrokeConfig = StrokeConfig(),
+    override val emboss: EmbossConfig = EmbossConfig(),
+    override val isClippedToBelow: Boolean = false,
+    override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    override val parentGroupId: String? = null,
+    val text: String = "New Text",
+    val fontKey: String = "system:sans-bold",
+    val fontSize: Float = 84f,
+    val color: Int = 0xFFFFFFFF.toInt(),
+    val gradient: GradientConfig? = null,
+    val isBold: Boolean = true,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false,
+    val isStrikethrough: Boolean = false,
+    val alignment: TextAlignMode = TextAlignMode.CENTER,
+    val verticalAlignment: TextVerticalAlign = TextVerticalAlign.MIDDLE,
+    val isVerticalText: Boolean = false,
+    val kerningMode: KerningMode = KerningMode.METRICS,
+    val kerningValue: Float = 0f,
+    val autoLeading: Boolean = true,
+    val horizontalScale: Float = 1f,
+    val verticalScale: Float = 1f,
+    val baselineShift: Float = 0f,
+    val allCaps: Boolean = false,
+    val smallCaps: Boolean = false,
+    val isSuperscript: Boolean = false,
+    val isSubscript: Boolean = false,
+    val ligaturesEnabled: Boolean = true,
+    val contextualAlternates: Boolean = false,
+    val discretionaryLigatures: Boolean = false,
+    val swashEnabled: Boolean = false,
+    val stylisticAlternates: Boolean = false,
+    val titlingAlternates: Boolean = false,
+    val ordinalsEnabled: Boolean = false,
+    val fractionsEnabled: Boolean = false,
+    val fauxBold: Boolean = false,
+    val fauxItalic: Boolean = false,
+    val antiAliasMode: TextAntiAliasMode = TextAntiAliasMode.SMOOTH,
+    val lineSpacing: Float = 1.15f,
+    val letterSpacing: Float = 0f,
+    val indentLeft: Float = 0f,
+    val indentRight: Float = 0f,
+    val indentFirstLine: Float = 0f,
+    val spaceBefore: Float = 0f,
+    val spaceAfter: Float = 0f,
+    val hyphenate: Boolean = false,
+    val hangingIndent: Float = 0f,
+    val listStyle: TextListStyle = TextListStyle.NONE,
+    val dropCapEnabled: Boolean = false,
+    val dropCapLines: Int = 3,
+    val dropCapChars: Int = 1,
+    val dropCapGap: Float = 8f,
+    val dropCapColor: Int? = null,
+    val dropCapFontKey: String? = null,
+    val textWrapOptIn: Boolean = true,
+    val innerShadow: ShadowConfig = ShadowConfig(),
+    val curveAngle: Float = 0f,
+    val paddingH: Float = 12f,
+    val paddingV: Float = 8f,
+    val paddingLeft: Float = 16f,
+    val paddingRight: Float = 16f,
+    val paddingTop: Float = 8f,
+    val paddingBottom: Float = 8f,
+    val textBgColor: Int? = null,
+    val textBgGradient: GradientConfig? = null,
+    val textBgRadius: Float = 16f,
+    val depth3d: Float = 0f,
+    val is3dTextEnabled: Boolean = false,
+    val is3dOblique: Boolean = false,
+    val obliqueAngle3d: Float = 45f,
+    val darken3d: Float = 40f,
+    val color3dMode: Int = 0, // 0=Auto, 1=Color, 2=Gradient
+    val color3d: Int = 0xFF1E293B.toInt(),
+    val gradient3d: GradientConfig? = null,
+    val rotate3dX: Float = 0f,
+    val rotate3dY: Float = 0f,
+    val rotate3dZ: Float = 0f,
+    val light3dEnabled: Boolean = true,
+    val light3dAngle: Float = 45f,
+    val light3dIntensity: Float = 75f,
+    val light3dShadow: Float = 55f,
+    val light3dSpecular: Float = 35f,
+    val shadow3dEnabled: Boolean = false,
+    val shadow3dColor: Int = 0xFF000000.toInt(),
+    val shadow3dOpacity: Float = 65f,
+    val shadow3dBlur: Float = 12f,
+    val shadow3dExpand: Float = 25f,
+    val reflectionEnabled: Boolean = false,
+    val reflectionOpacity: Float = 0.35f,
+    val reflectionOffsetY: Float = 0f,
+    val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
+    val bezierMask: BezierMaskConfig = BezierMaskConfig(),
+    val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    val colorSpans: List<TextColorSpan> = emptyList(),
+    val fontSpans: List<TextFontSpan> = emptyList(),
+    val texturePath: String? = null,
+    val textureScale: Float = 1f,
+    val textureMaintainRatio: Boolean = true,
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig()
+) : CanvasLayer {
+    override fun withTransform(
+        x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
+    ): CanvasLayer = copy(x = x, y = y, scaleX = scaleX, scaleY = scaleY, rotation = rotation)
+
+    override fun withParentGroup(parentGroupId: String?): CanvasLayer = copy(parentGroupId = parentGroupId)
+
+    override fun withCommon(
+        name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
+        rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
+        shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+    ): CanvasLayer = copy(
+        name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
+        rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+        shadow = shadow, stroke = stroke, emboss = emboss,
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+    )
+
+    override fun duplicateLayer(newId: String): CanvasLayer = copy(
+        id = newId, name = "$name Copy", x = x + 36f, y = y + 36f
+    )
+
+    fun toLayer3DConfig(): Layer3DConfig = Layer3DConfig(
+        enabled = is3dTextEnabled,
+        isOblique = is3dOblique,
+        depth = depth3d,
+        colorMode = color3dMode,
+        color = color3d,
+        gradient = gradient3d,
+        darken = darken3d,
+        obliqueAngle = obliqueAngle3d,
+        rotateX = rotate3dX,
+        rotateY = rotate3dY,
+        rotateZ = rotate3dZ,
+        lightEnabled = light3dEnabled,
+        lightAngle = light3dAngle,
+        lightIntensity = light3dIntensity,
+        lightShadow = light3dShadow,
+        lightSpecular = light3dSpecular
+    )
+
+    fun withLayer3DConfig(cfg: Layer3DConfig): TextLayer = copy(
+        is3dTextEnabled = cfg.enabled,
+        is3dOblique = cfg.isOblique,
+        depth3d = cfg.depth,
+        color3dMode = cfg.colorMode,
+        color3d = cfg.color,
+        gradient3d = cfg.gradient,
+        darken3d = cfg.darken,
+        obliqueAngle3d = cfg.obliqueAngle,
+        rotate3dX = cfg.rotateX,
+        rotate3dY = cfg.rotateY,
+        rotate3dZ = cfg.rotateZ,
+        light3dEnabled = cfg.lightEnabled,
+        light3dAngle = cfg.lightAngle,
+        light3dIntensity = cfg.lightIntensity,
+        light3dShadow = cfg.lightShadow,
+        light3dSpecular = cfg.lightSpecular
+    )
+}
+
+data class ImageLayer(
+    override val id: String = UUID.randomUUID().toString(),
+    override val name: String = "Image",
+    override val x: Float = 540f,
+    override val y: Float = 540f,
+    override val width: Float = 520f,
+    override val height: Float = 520f,
+    override val scaleX: Float = 1f,
+    override val scaleY: Float = 1f,
+    override val rotation: Float = 0f,
+    override val opacity: Float = 1f,
+    override val isVisible: Boolean = true,
+    override val isLocked: Boolean = false,
+    override val rotateX: Float = 0f,
+    override val rotateY: Float = 0f,
+    override val perspectiveX: Float = 0f,
+    override val perspectiveY: Float = 0f,
+    override val perspective: PerspectiveConfig = PerspectiveConfig(),
+    override val shadow: ShadowConfig = ShadowConfig(),
+    override val stroke: StrokeConfig = StrokeConfig(),
+    override val emboss: EmbossConfig = EmbossConfig(),
+    override val isClippedToBelow: Boolean = false,
+    override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    override val parentGroupId: String? = null,
+    val imagePath: String,
+    val cropRect: NormalizedRect = NormalizedRect(),
+    val cornerRadius: Float = 0f,
+    val colorOverlay: Int? = null,
+    val colorOverlayGradient: GradientConfig? = null,
+    val colorOverlayAlpha: Float = 1f,
+    val adjustments: ProAdjustments = ProAdjustments(),
+    val innerShadow: ShadowConfig = ShadowConfig(),
+    val eraseColorEnabled: Boolean = false,
+    val eraseColorRules: List<EraseColorRule> = listOf(EraseColorRule()),
+    val texturePath: String? = null,
+    val textureScale: Float = 1f,
+    val textureMaintainRatio: Boolean = true,
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val layer3d: Layer3DConfig = Layer3DConfig(),
+    val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
+    val bezierMask: BezierMaskConfig = BezierMaskConfig(),
+    val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    val textWrapMode: TextWrapMode = TextWrapMode.NONE,
+    val textWrapMargin: Float = 16f
+) : CanvasLayer {
+    override fun withTransform(
+        x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
+    ): CanvasLayer = copy(x = x, y = y, scaleX = scaleX, scaleY = scaleY, rotation = rotation)
+
+    override fun withParentGroup(parentGroupId: String?): CanvasLayer = copy(parentGroupId = parentGroupId)
+
+    override fun withCommon(
+        name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
+        rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
+        shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+    ): CanvasLayer = copy(
+        name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
+        rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+        shadow = shadow, stroke = stroke, emboss = emboss,
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+    )
+
+    override fun duplicateLayer(newId: String): CanvasLayer = copy(
+        id = newId, name = "$name Copy", x = x + 36f, y = y + 36f
+    )
+}
+
+data class ShapeLayer(
+    override val id: String = UUID.randomUUID().toString(),
+    override val name: String = "Shape",
+    override val x: Float = 540f,
+    override val y: Float = 540f,
+    override val width: Float = 340f,
+    override val height: Float = 340f,
+    override val scaleX: Float = 1f,
+    override val scaleY: Float = 1f,
+    override val rotation: Float = 0f,
+    override val opacity: Float = 1f,
+    override val isVisible: Boolean = true,
+    override val isLocked: Boolean = false,
+    override val rotateX: Float = 0f,
+    override val rotateY: Float = 0f,
+    override val perspectiveX: Float = 0f,
+    override val perspectiveY: Float = 0f,
+    override val perspective: PerspectiveConfig = PerspectiveConfig(),
+    override val shadow: ShadowConfig = ShadowConfig(),
+    override val stroke: StrokeConfig = StrokeConfig(),
+    override val emboss: EmbossConfig = EmbossConfig(),
+    override val isClippedToBelow: Boolean = false,
+    override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    override val parentGroupId: String? = null,
+    val shapeType: ShapeType = ShapeType.ROUNDED_RECT,
+    val fillColor: Int = 0xFF2680EB.toInt(),
+    val fillGradient: GradientConfig? = null,
+    val fillOpacity: Float = 1f,
+    val strokeOpacity: Float = 1f,
+    val strokeBlurRadius: Float = 0f,
+    val strokeGradient: GradientConfig? = null,
+    val strokeCapMode: Int = 0,
+    val cornerRadius: Float = 36f,
+    val depth3d: Float = 0f,
+    val innerShadow: ShadowConfig = ShadowConfig(),
+    val texturePath: String? = null,
+    val textureScale: Float = 1f,
+    val textureMaintainRatio: Boolean = true,
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val layer3d: Layer3DConfig = Layer3DConfig(),
+    val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
+    val bezierMask: BezierMaskConfig = BezierMaskConfig(),
+    val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    val textWrapMode: TextWrapMode = TextWrapMode.NONE,
+    val textWrapMargin: Float = 16f
+) : CanvasLayer {
+    fun effectiveLayer3DConfig(): Layer3DConfig =
+        if (layer3d.enabled || layer3d.depth != 12f || layer3d.rotateX != 0f || layer3d.rotateY != 0f || layer3d.rotateZ != 0f) {
+            layer3d
+        } else if (depth3d > 0.5f) {
+            layer3d.copy(enabled = true, depth = depth3d)
+        } else {
+            layer3d
+        }
+    override fun withTransform(
+        x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
+    ): CanvasLayer = copy(x = x, y = y, scaleX = scaleX, scaleY = scaleY, rotation = rotation)
+
+    override fun withParentGroup(parentGroupId: String?): CanvasLayer = copy(parentGroupId = parentGroupId)
+
+    override fun withCommon(
+        name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
+        rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
+        shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+    ): CanvasLayer = copy(
+        name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
+        rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+        shadow = shadow, stroke = stroke, emboss = emboss,
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+    )
+
+    override fun duplicateLayer(newId: String): CanvasLayer = copy(
+        id = newId, name = "$name Copy", x = x + 36f, y = y + 36f
+    )
+}
+
+data class DrawingLayer(
+    override val id: String = UUID.randomUUID().toString(),
+    override val name: String = "Drawing",
+    override val x: Float = 540f,
+    override val y: Float = 540f,
+    override val width: Float = 1080f,
+    override val height: Float = 1080f,
+    override val scaleX: Float = 1f,
+    override val scaleY: Float = 1f,
+    override val rotation: Float = 0f,
+    override val opacity: Float = 1f,
+    override val isVisible: Boolean = true,
+    override val isLocked: Boolean = false,
+    override val rotateX: Float = 0f,
+    override val rotateY: Float = 0f,
+    override val perspectiveX: Float = 0f,
+    override val perspectiveY: Float = 0f,
+    override val perspective: PerspectiveConfig = PerspectiveConfig(),
+    override val shadow: ShadowConfig = ShadowConfig(),
+    override val stroke: StrokeConfig = StrokeConfig(),
+    override val emboss: EmbossConfig = EmbossConfig(),
+    override val isClippedToBelow: Boolean = false,
+    override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    override val parentGroupId: String? = null,
+    val strokes: List<DrawStroke> = emptyList()
+) : CanvasLayer {
+    override fun withTransform(
+        x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
+    ): CanvasLayer = copy(x = x, y = y, scaleX = scaleX, scaleY = scaleY, rotation = rotation)
+
+    override fun withParentGroup(parentGroupId: String?): CanvasLayer = copy(parentGroupId = parentGroupId)
+
+    override fun withCommon(
+        name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
+        rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
+        shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+    ): CanvasLayer = copy(
+        name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
+        rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+        shadow = shadow, stroke = stroke, emboss = emboss,
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+    )
+
+    override fun duplicateLayer(newId: String): CanvasLayer = copy(
+        id = newId, name = "$name Copy", x = x + 24f, y = y + 24f
+    )
+}
+
+data class BezierNode(
+    val x: Float,
+    val y: Float,
+    val c1x: Float = x,
+    val c1y: Float = y,
+    val c2x: Float = x,
+    val c2y: Float = y,
+    val isSmooth: Boolean = true
+)
+
+data class BezierLayer(
+    override val id: String = UUID.randomUUID().toString(),
+    override val name: String = "Bezier",
+    override val x: Float = 540f,
+    override val y: Float = 540f,
+    override val width: Float = 540f,
+    override val height: Float = 540f,
+    override val scaleX: Float = 1f,
+    override val scaleY: Float = 1f,
+    override val rotation: Float = 0f,
+    override val opacity: Float = 1f,
+    override val isVisible: Boolean = true,
+    override val isLocked: Boolean = false,
+    override val rotateX: Float = 0f,
+    override val rotateY: Float = 0f,
+    override val perspectiveX: Float = 0f,
+    override val perspectiveY: Float = 0f,
+    override val perspective: PerspectiveConfig = PerspectiveConfig(),
+    override val shadow: ShadowConfig = ShadowConfig(),
+    override val stroke: StrokeConfig = StrokeConfig(enabled = true, color = 0xFFFFFFFF.toInt(), width = 6f),
+    override val emboss: EmbossConfig = EmbossConfig(),
+    override val isClippedToBelow: Boolean = false,
+    override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    override val parentGroupId: String? = null,
+    val nodes: List<BezierNode> = listOf(
+        BezierNode(0.2f, 0.75f, 0.15f, 0.65f, 0.28f, 0.45f),
+        BezierNode(0.5f, 0.25f, 0.35f, 0.25f, 0.65f, 0.25f),
+        BezierNode(0.8f, 0.75f, 0.72f, 0.45f, 0.85f, 0.65f)
+    ),
+    val isClosed: Boolean = false,
+    val fillColor: Int = 0xFF2680EB.toInt(),
+    val fillGradient: GradientConfig? = null,
+    val fillEnabled: Boolean = false,
+    val textOnPathEnabled: Boolean = false,
+    val pathText: String = "LumaLab Text Path",
+    val pathFontKey: String = "system:sans-bold",
+    val pathTextSize: Float = 42f,
+    val pathTextColor: Int = 0xFFFFFFFF.toInt(),
+    val pathLetterSpacing: Float = 0f,
+    val pathHOffset: Float = 0f,
+    val pathVOffset: Float = 0f,
+    val pathReverse: Boolean = false,
+    val pathRibbonWidth: Float = 0f,
+    val pathTextBold: Boolean = true,
+    val pathTextItalic: Boolean = false,
+    val pathShowRibbon: Boolean = true,
+    val pathRibbonColor: Int? = null,
+    val pathTextInsideClosed: Boolean = false
+) : CanvasLayer {
+    override fun withTransform(
+        x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
+    ): CanvasLayer = copy(x = x, y = y, scaleX = scaleX, scaleY = scaleY, rotation = rotation)
+
+    override fun withParentGroup(parentGroupId: String?): CanvasLayer = copy(parentGroupId = parentGroupId)
+
+    override fun withCommon(
+        name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
+        rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
+        shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+    ): CanvasLayer = copy(
+        name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
+        rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+        shadow = shadow, stroke = stroke, emboss = emboss,
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+    )
+
+    override fun duplicateLayer(newId: String): CanvasLayer = copy(
+        id = newId, name = "$name Copy", x = x + 32f, y = y + 32f
+    )
+}
+
+enum class ArrowHeadStyle(val label: String) {
+    TRIANGLE("Triangle"),
+    STEALTH("Stealth"),
+    OPEN("Open"),
+    DIAMOND("Diamond"),
+    CIRCLE("Circle"),
+    NONE("None")
+}
+
+enum class ArrowTailStyle(val label: String) {
+    NONE("Flat"),
+    FEATHER("Feather"),
+    CIRCLE("Circle"),
+    DIAMOND("Diamond"),
+    REVERSE_ARROW("Double")
+}
+
+data class ArrowLayer(
+    override val id: String = UUID.randomUUID().toString(),
+    override val name: String = "Arrow",
+    override val x: Float = 540f,
+    override val y: Float = 540f,
+    override val width: Float = 420f,
+    override val height: Float = 180f,
+    override val scaleX: Float = 1f,
+    override val scaleY: Float = 1f,
+    override val rotation: Float = -45f,
+    override val opacity: Float = 1f,
+    override val isVisible: Boolean = true,
+    override val isLocked: Boolean = false,
+    override val rotateX: Float = 0f,
+    override val rotateY: Float = 0f,
+    override val perspectiveX: Float = 0f,
+    override val perspectiveY: Float = 0f,
+    override val perspective: PerspectiveConfig = PerspectiveConfig(),
+    override val shadow: ShadowConfig = ShadowConfig(),
+    override val stroke: StrokeConfig = StrokeConfig(),
+    override val emboss: EmbossConfig = EmbossConfig(),
+    override val isClippedToBelow: Boolean = false,
+    override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    override val parentGroupId: String? = null,
+    val headStyle: ArrowHeadStyle = ArrowHeadStyle.TRIANGLE,
+    val tailStyle: ArrowTailStyle = ArrowTailStyle.NONE,
+    val headSize: Float = 68f,
+    val shaftThickness: Float = 24f,
+    val fillColor: Int = 0xFFFFFFFF.toInt(),
+    val fillGradient: GradientConfig? = null
+) : CanvasLayer {
+    override fun withTransform(
+        x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
+    ): CanvasLayer = copy(x = x, y = y, scaleX = scaleX, scaleY = scaleY, rotation = rotation)
+
+    override fun withParentGroup(parentGroupId: String?): CanvasLayer = copy(parentGroupId = parentGroupId)
+
+    override fun withCommon(
+        name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
+        rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
+        shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+    ): CanvasLayer = copy(
+        name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
+        rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+        shadow = shadow, stroke = stroke, emboss = emboss,
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+    )
+
+    override fun duplicateLayer(newId: String): CanvasLayer = copy(
+        id = newId, name = "$name Copy", x = x + 32f, y = y + 32f
+    )
+}
+
+enum class VectorizeMode(val label: String) {
+    COLOR_VECTOR("Color Vector"),
+    LOGO_BW("Logo B&W"),
+    SILHOUETTE("Silhouette"),
+    LINE_ART("Line Art")
+}
+
+data class VectorPathItem(
+    val svgPathData: String,
+    val fillColor: Int,
+    val strokeColor: Int? = null,
+    val strokeWidth: Float = 0f,
+    val useEvenOdd: Boolean = true
+)
+
+data class VectorLayer(
+    override val id: String = UUID.randomUUID().toString(),
+    override val name: String = "Vector",
+    override val x: Float = 540f,
+    override val y: Float = 540f,
+    override val width: Float = 520f,
+    override val height: Float = 520f,
+    override val scaleX: Float = 1f,
+    override val scaleY: Float = 1f,
+    override val rotation: Float = 0f,
+    override val opacity: Float = 1f,
+    override val isVisible: Boolean = true,
+    override val isLocked: Boolean = false,
+    override val rotateX: Float = 0f,
+    override val rotateY: Float = 0f,
+    override val perspectiveX: Float = 0f,
+    override val perspectiveY: Float = 0f,
+    override val perspective: PerspectiveConfig = PerspectiveConfig(),
+    override val shadow: ShadowConfig = ShadowConfig(),
+    override val stroke: StrokeConfig = StrokeConfig(),
+    override val emboss: EmbossConfig = EmbossConfig(),
+    override val isClippedToBelow: Boolean = false,
+    override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    override val parentGroupId: String? = null,
+    val paths: List<VectorPathItem> = emptyList(),
+    val sourceWidth: Float = 520f,
+    val sourceHeight: Float = 520f,
+    val fillColorOverride: Int? = null,
+    val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
+    val bezierMask: BezierMaskConfig = BezierMaskConfig(),
+    val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    val textWrapMode: TextWrapMode = TextWrapMode.NONE,
+    val textWrapMargin: Float = 16f
+) : CanvasLayer {
+    override fun withTransform(
+        x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
+    ): CanvasLayer = copy(x = x, y = y, scaleX = scaleX, scaleY = scaleY, rotation = rotation)
+
+    override fun withParentGroup(parentGroupId: String?): CanvasLayer = copy(parentGroupId = parentGroupId)
+
+    override fun withCommon(
+        name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
+        rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
+        shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+    ): CanvasLayer = copy(
+        name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
+        rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+        shadow = shadow, stroke = stroke, emboss = emboss,
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+    )
+
+    override fun duplicateLayer(newId: String): CanvasLayer = copy(
+        id = newId, name = "$name Copy", x = x + 32f, y = y + 32f
+    )
+}
+
+/** Photoshop-style collapsible, nestable Layer Group (Folder). */
+data class GroupLayer(
+    override val id: String = UUID.randomUUID().toString(),
+    override val name: String = "Group 1",
+    override val x: Float = 540f,
+    override val y: Float = 540f,
+    override val width: Float = 100f,
+    override val height: Float = 100f,
+    override val scaleX: Float = 1f,
+    override val scaleY: Float = 1f,
+    override val rotation: Float = 0f,
+    override val opacity: Float = 1f,
+    override val isVisible: Boolean = true,
+    override val isLocked: Boolean = false,
+    override val rotateX: Float = 0f,
+    override val rotateY: Float = 0f,
+    override val perspectiveX: Float = 0f,
+    override val perspectiveY: Float = 0f,
+    override val perspective: PerspectiveConfig = PerspectiveConfig(),
+    override val shadow: ShadowConfig = ShadowConfig(),
+    override val stroke: StrokeConfig = StrokeConfig(),
+    override val emboss: EmbossConfig = EmbossConfig(),
+    override val isClippedToBelow: Boolean = false,
+    override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    override val parentGroupId: String? = null,
+    val isExpanded: Boolean = true
+) : CanvasLayer {
+    override fun withTransform(
+        x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
+    ): CanvasLayer = copy(x = x, y = y, scaleX = scaleX, scaleY = scaleY, rotation = rotation)
+
+    override fun withParentGroup(parentGroupId: String?): CanvasLayer = copy(parentGroupId = parentGroupId)
+
+    override fun withCommon(
+        name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
+        rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
+        shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+    ): CanvasLayer = copy(
+        name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
+        rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+        shadow = shadow, stroke = stroke, emboss = emboss,
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+    )
+
+    override fun duplicateLayer(newId: String): CanvasLayer = copy(
+        id = newId, name = "$name Copy"
+    )
+}
+
+data class PageState(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Page 1",
+    val canvasWidth: Int = 1080,
+    val canvasHeight: Int = 1080,
+    val background: CanvasBackground = CanvasBackground.Gradient(
+        GradientConfig(
+            startColor = 0xFF101522.toInt(),
+            endColor = 0xFF0A0C12.toInt(),
+            type = GradientType.RADIAL,
+            angleDegrees = 135f
+        )
+    ),
+    val layers: List<CanvasLayer> = emptyList(),
+    val selectedLayerId: String? = null,
+    val globalEffects: GlobalEffects = GlobalEffects()
+)
+
+data class ProjectState(
+    val projectId: String = UUID.randomUUID().toString(),
+    val projectName: String = "Untitled LumaLab",
+    val canvasWidth: Int = 1080,
+    val canvasHeight: Int = 1080,
+    val background: CanvasBackground = CanvasBackground.Gradient(
+        GradientConfig(
+            startColor = 0xFF101522.toInt(),
+            endColor = 0xFF0A0C12.toInt(),
+            type = GradientType.RADIAL,
+            angleDegrees = 135f
+        )
+    ),
+    val layers: List<CanvasLayer> = emptyList(),
+    val selectedLayerId: String? = null,
+    val globalEffects: GlobalEffects = GlobalEffects(),
+    val pages: List<PageState> = emptyList(),
+    val currentPageIndex: Int = 0
+) {
+    val selectedLayer: CanvasLayer?
+        get() = layers.firstOrNull { it.id == selectedLayerId }
+
+    fun resolvedPages(): List<PageState> {
+        val active = PageState(
+            id = pages.getOrNull(currentPageIndex)?.id ?: "page_0",
+            name = pages.getOrNull(currentPageIndex)?.name ?: "Page ${currentPageIndex + 1}",
+            canvasWidth = canvasWidth,
+            canvasHeight = canvasHeight,
+            background = background,
+            layers = layers,
+            selectedLayerId = selectedLayerId,
+            globalEffects = globalEffects
+        )
+        if (pages.isEmpty()) return listOf(active)
+        val idx = currentPageIndex.coerceIn(0, pages.lastIndex)
+        return pages.mapIndexed { i, p -> if (i == idx) active else p }
+    }
+
+    fun pageProjectState(pageIndex: Int): ProjectState {
+        val all = resolvedPages()
+        val idx = pageIndex.coerceIn(0, all.lastIndex)
+        val p = all[idx]
+        return copy(
+            canvasWidth = p.canvasWidth,
+            canvasHeight = p.canvasHeight,
+            background = p.background,
+            layers = p.layers,
+            selectedLayerId = p.selectedLayerId,
+            globalEffects = p.globalEffects,
+            pages = all,
+            currentPageIndex = idx
+        )
+    }
+}
+
+enum class ExportPageScope(val label: String) {
+    ALL_PAGES("All Pages"),
+    CURRENT_PAGE("Current Page Only"),
+    CUSTOM_RANGE("Custom Range")
+}
+
+enum class CanvasSizePreset(val title: String, val width: Int, val height: Int) {
+    SQUARE("Square 1:1", 1080, 1080),
+    YOUTUBE("YouTube 16:9", 1920, 1080),
+    INSTAGRAM("Instagram 4:5", 1080, 1350),
+    POSTER("Poster 3:4", 1200, 1600),
+    STORY("Story 9:16", 1080, 1920)
+}
+
+enum class ExportCategory(val label: String) {
+    IMAGE("Image"),
+    VECTOR_PRINT("Vector & Print"),
+    PROJECT_LAYERS("Project & Layers")
+}
+
+enum class ExportFormat(
+    val label: String,
+    val extension: String,
+    val mimeType: String,
+    val category: ExportCategory
+) {
+    PNG("PNG", "png", "image/png", ExportCategory.IMAGE),
+    JPEG("JPG", "jpg", "image/jpeg", ExportCategory.IMAGE),
+    WEBP("WEBP", "webp", "image/webp", ExportCategory.IMAGE),
+    BMP("BMP", "bmp", "image/bmp", ExportCategory.IMAGE),
+    TIFF("TIFF", "tiff", "image/tiff", ExportCategory.IMAGE),
+    GIF("GIF", "gif", "image/gif", ExportCategory.IMAGE),
+    ICO("ICO", "ico", "image/x-icon", ExportCategory.IMAGE),
+    TGA("TGA", "tga", "image/x-tga", ExportCategory.IMAGE),
+    HEIF("HEIF", "heif", "image/heif", ExportCategory.IMAGE),
+
+    PDF("PDF", "pdf", "application/pdf", ExportCategory.VECTOR_PRINT),
+    SVG("SVG", "svg", "image/svg+xml", ExportCategory.VECTOR_PRINT),
+    EPS("EPS", "eps", "application/postscript", ExportCategory.VECTOR_PRINT),
+    AI("AI", "ai", "application/postscript", ExportCategory.VECTOR_PRINT),
+
+    PSD("PSD", "psd", "image/vnd.adobe.photoshop", ExportCategory.PROJECT_LAYERS),
+    PSB("PSB", "psb", "image/vnd.adobe.psb", ExportCategory.PROJECT_LAYERS),
+    PLP("PLP", "plp", "application/zip", ExportCategory.PROJECT_LAYERS),
+    PST("PST", "pst", "application/zip", ExportCategory.PROJECT_LAYERS),
+    ZIP("ZIP", "zip", "application/zip", ExportCategory.PROJECT_LAYERS)
+}
+
+enum class ExportQuality(val label: String, val scale: Float) {
+    DEFAULT("Default", 1f),
+    LOW("Low", 0.5f),
+    MEDIUM("Medium", 0.75f),
+    HIGH("High", 1.5f),
+    VERY_HIGH("Very High", 2f),
+    ULTRA("Ultra", 4f),
+    CUSTOM("Custom", 1f)
+}
+
+object FontCategories {
+    val LANGUAGES = listOf("All", "Malayalam", "English", "Arabic", "Urdu", "Hindi", "Other")
+    val STYLES = listOf(
+        "All",
+        "Typography",
+        "Calligraphy",
+        "Bold / Display",
+        "Handwritten / Script",
+        "Serif",
+        "Sans-Serif",
+        "Texture / Grunge",
+        "Image / Decorative / Outline",
+        "Classic / Regular"
+    )
+}
+
+data class FontEntry(
+    val key: String,
+    val displayName: String,
+    val isCustom: Boolean = false,
+    val folderGroup: String = "Built-in",
+    val formatLabel: String = "",
+    val folderSubtitle: String = "",
+    val languageCategory: String = "Other",
+    val styleCategory: String = "Classic / Regular",
+    val lastModifiedMs: Long = 0L,
+    val fileSizeBytes: Long = 0L
+)
+
+enum class ProjectSource(val shortTag: String, val label: String) {
+    LUMALAB("LL", "LumaLab"),
+    PIXELLAB("PL", "PixelLab"),
+    PHOTOSHOP("PS", "Photoshop"),
+    ILLUSTRATOR("AI", "Illustrator"),
+    VECTOR("SVG", "Vector")
+}
+
+data class SavedProjectMeta(
+    val fileName: String,
+    val projectName: String,
+    val updatedAtMs: Long,
+    val canvasWidth: Int,
+    val canvasHeight: Int,
+    val layerCount: Int,
+    val thumbPath: String? = null,
+    val isExternalPlab: Boolean = false,
+    val source: ProjectSource = ProjectSource.LUMALAB,
+    val sourcePath: String? = null
+)
+
+data class StickerPreset(
+    val id: String,
+    val label: String,
+    val shapeType: ShapeType,
+    val primaryColor: Int,
+    val secondaryColor: Int,
+    val strokeColor: Int = 0xFFFFFFFF.toInt(),
+    val strokeWidth: Float = 0f
+)
+
+object LayerGroupUtils {
+    fun isEffectivelyVisible(layer: CanvasLayer, byId: Map<String, CanvasLayer>): Boolean {
+        if (!layer.isVisible) return false
+        var cur = layer.parentGroupId
+        val visited = HashSet<String>()
+        while (cur != null && visited.add(cur)) {
+            val parent = byId[cur] ?: break
+            if (!parent.isVisible) return false
+            cur = parent.parentGroupId
+        }
+        return true
+    }
+
+    fun isEffectivelyLocked(layer: CanvasLayer, byId: Map<String, CanvasLayer>): Boolean {
+        if (layer.isLocked) return true
+        var cur = layer.parentGroupId
+        val visited = HashSet<String>()
+        while (cur != null && visited.add(cur)) {
+            val parent = byId[cur] ?: break
+            if (parent.isLocked) return true
+            cur = parent.parentGroupId
+        }
+        return false
+    }
+
+    fun effectiveOpacity(layer: CanvasLayer, byId: Map<String, CanvasLayer>): Float {
+        var op = layer.opacity.coerceIn(0f, 1f)
+        var cur = layer.parentGroupId
+        val visited = HashSet<String>()
+        while (cur != null && visited.add(cur)) {
+            val parent = byId[cur] ?: break
+            op *= parent.opacity.coerceIn(0f, 1f)
+            cur = parent.parentGroupId
+        }
+        return op
+    }
+
+    fun nestingDepth(layer: CanvasLayer, byId: Map<String, CanvasLayer>): Int {
+        var depth = 0
+        var cur = layer.parentGroupId
+        val visited = HashSet<String>()
+        while (cur != null && visited.add(cur) && depth < 12) {
+            if (byId[cur] == null) break
+            depth++
+            cur = byId[cur]?.parentGroupId
+        }
+        return depth
+    }
+
+    fun isHiddenByCollapsedAncestor(layer: CanvasLayer, byId: Map<String, CanvasLayer>): Boolean {
+        var cur = layer.parentGroupId
+        val visited = HashSet<String>()
+        while (cur != null && visited.add(cur)) {
+            val parent = byId[cur] as? GroupLayer ?: break
+            if (!parent.isExpanded) return true
+            cur = parent.parentGroupId
+        }
+        return false
+    }
+
+    fun collectDescendantIds(groupId: String, layers: List<CanvasLayer>): Set<String> {
+        val result = LinkedHashSet<String>()
+        var added = true
+        while (added) {
+            added = false
+            for (l in layers) {
+                val p = l.parentGroupId
+                if (p != null && (p == groupId || p in result) && l.id !in result) {
+                    result.add(l.id)
+                    added = true
+                }
+            }
+        }
+        return result
+    }
+}

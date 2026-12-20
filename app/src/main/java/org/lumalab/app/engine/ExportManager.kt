@@ -1,0 +1,816 @@
+package org.lumalab.app.engine
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.pdf.PdfDocument
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.lumalab.app.model.*
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+data class ExportResult(
+    val success: Boolean,
+    val displayLocation: String,
+    val errorMessage: String? = null
+)
+
+object ExportManager {
+    private const val MAX_EXPORT_DIM = 4096
+
+    fun parsePageIndices(totalPages: Int, currentIdx: Int, scope: ExportPageScope, customRange: String): List<Int> {
+        if (totalPages <= 1 || scope == ExportPageScope.CURRENT_PAGE) {
+            return listOf(currentIdx.coerceIn(0, (totalPages - 1).coerceAtLeast(0)))
+        }
+        if (scope == ExportPageScope.ALL_PAGES) {
+            return (0 until totalPages).toList()
+        }
+        val parsed = LinkedHashSet<Int>()
+        customRange.split(',').forEach { token ->
+            val t = token.trim()
+            if ('-' in t) {
+                val parts = t.split('-')
+                val a = parts.getOrNull(0)?.trim()?.toIntOrNull()
+                val b = parts.getOrNull(1)?.trim()?.toIntOrNull()
+                if (a != null && b != null) {
+                    val lo = minOf(a, b).coerceIn(1, totalPages)
+                    val hi = maxOf(a, b).coerceIn(1, totalPages)
+                    for (p in lo..hi) parsed.add(p - 1)
+                }
+            } else {
+                t.toIntOrNull()?.let { p ->
+                    if (p in 1..totalPages) parsed.add(p - 1)
+                }
+            }
+        }
+        return if (parsed.isEmpty()) listOf(currentIdx.coerceIn(0, totalPages - 1)) else parsed.toList()
+    }
+
+    suspend fun exportProject(
+        context: Context,
+        state: ProjectState,
+        format: ExportFormat,
+        targetWidth: Int,
+        targetHeight: Int,
+        rawFileName: String,
+        pageScope: ExportPageScope = ExportPageScope.CURRENT_PAGE,
+        customRange: String = "1-${state.resolvedPages().size}",
+        options: ExportOptions = ExportOptions(),
+        onProgress: (step: String, fraction: Float) -> Unit = { _, _ -> }
+    ): ExportResult = withContext(Dispatchers.IO) {
+        val safeName = rawFileName.trim()
+            .ifBlank { "LumaLab_${System.currentTimeMillis()}" }
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val baseName = safeName.substringBeforeLast('.')
+        val allPages = state.resolvedPages()
+        val pageIndices = parsePageIndices(allPages.size, state.currentPageIndex, pageScope, customRange)
+
+        val maxLimit = if (format == ExportFormat.PSB) 16384 else MAX_EXPORT_DIM
+        val clampedDims = clampDimensions(targetWidth, targetHeight, maxLimit)
+        val outW = clampedDims.first
+        val outH = clampedDims.second
+        val preserveAlpha = format != ExportFormat.JPEG
+
+        try {
+            onProgress("Preparing ${format.label} export...", 0.05f)
+            when (format) {
+                ExportFormat.PDF -> {
+                    val pdf = PdfDocument()
+                    try {
+                        pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                            onProgress("Rendering PDF page ${seqIdx + 1}/${pageIndices.size}", 0.1f + 0.7f * ((seqIdx + 1f) / pageIndices.size))
+                            val pageState = state.pageProjectState(pageIdx)
+                            val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, seqIdx + 1).create()
+                            val page = pdf.startPage(pageInfo)
+                            renderVectorPdfPage(page.canvas, pageState, outW, outH)
+                            pdf.finishPage(page)
+                        }
+                        onProgress("Saving PDF atomically...", 0.9f)
+                        savePdfDocument(context, pdf, "$baseName.pdf")
+                    } finally {
+                        pdf.close()
+                    }
+                }
+                ExportFormat.SVG -> {
+                    if (pageIndices.size == 1) {
+                        onProgress("Generating vector SVG...", 0.4f)
+                        val svgText = SvgExporter.exportProjectToSvg(state.pageProjectState(pageIndices.first()), outW, outH)
+                        onProgress("Writing SVG atomically...", 0.85f)
+                        saveBytesExport(context, svgText.toByteArray(Charsets.UTF_8), "$baseName.svg", format, isMedia = false)
+                    } else {
+                        var lastRes = ExportResult(true, PixelLabStorage.LUMALAB_SVG_DIR.absolutePath)
+                        for ((seq, pageIdx) in pageIndices.withIndex()) {
+                            onProgress("Exporting SVG ${seq + 1}/${pageIndices.size}", (seq + 1f) / pageIndices.size)
+                            val svgText = SvgExporter.exportProjectToSvg(state.pageProjectState(pageIdx), outW, outH)
+                            lastRes = saveBytesExport(context, svgText.toByteArray(Charsets.UTF_8), "${baseName}_${pageIdx + 1}.svg", format, isMedia = false)
+                            if (!lastRes.success) return@withContext lastRes
+                        }
+                        ExportResult(true, "${PixelLabStorage.LUMALAB_SVG_DIR.absolutePath}/${baseName}_1..${pageIndices.last() + 1}.svg")
+                    }
+                }
+                ExportFormat.EPS -> {
+                    var lastRes = ExportResult(true, PixelLabStorage.exportDirForFormat(format).absolutePath)
+                    pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                        onProgress("Exporting EPS Artboard ${seqIdx + 1}/${pageIndices.size}...", (seqIdx + 0.5f) / pageIndices.size.coerceAtLeast(1))
+                        val epsText = withContext(Dispatchers.Default) {
+                            CanonicalFileEngine.exportProjectToEpsLevel3(state.pageProjectState(pageIdx), outW, outH, options)
+                        }
+                        val fname = if (pageIndices.size == 1) "$baseName.eps" else "${baseName}_Artboard_${pageIdx + 1}.eps"
+                        lastRes = saveBytesExport(context, epsText.toByteArray(Charsets.UTF_8), fname, format, isMedia = false)
+                        if (!lastRes.success) return@withContext lastRes
+                    }
+                    if (pageIndices.size == 1) lastRes
+                    else ExportResult(true, "${PixelLabStorage.exportDirForFormat(format).absolutePath}/${baseName}_Artboard_1..${pageIndices.size}.eps")
+                }
+                ExportFormat.AI -> {
+                    var lastRes = ExportResult(true, PixelLabStorage.exportDirForFormat(format).absolutePath)
+                    pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                        onProgress("Exporting AI Artboard ${seqIdx + 1}/${pageIndices.size}...", (seqIdx + 0.5f) / pageIndices.size.coerceAtLeast(1))
+                        val aiBytes = withContext(Dispatchers.Default) {
+                            CanonicalFileEngine.exportProjectToAiPdf15(state.pageProjectState(pageIdx), outW, outH, options)
+                        }
+                        val fname = if (pageIndices.size == 1) "$baseName.ai" else "${baseName}_Artboard_${pageIdx + 1}.ai"
+                        lastRes = saveBytesExport(context, aiBytes, fname, format, isMedia = false)
+                        if (!lastRes.success) return@withContext lastRes
+                    }
+                    if (pageIndices.size == 1) lastRes
+                    else ExportResult(true, "${PixelLabStorage.exportDirForFormat(format).absolutePath}/${baseName}_Artboard_1..${pageIndices.size}.ai")
+                }
+                ExportFormat.PSD, ExportFormat.PSB -> {
+                    val isPsb = format == ExportFormat.PSB
+                    var lastRes = ExportResult(true, PixelLabStorage.exportDirForFormat(format).absolutePath)
+                    pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                        val targetPage = state.pageProjectState(pageIdx)
+                        val fname = if (pageIndices.size == 1) "$baseName.${format.extension}" else "${baseName}_Artboard_${pageIdx + 1}.${format.extension}"
+                        onProgress("Exporting ${format.label} Artboard ${seqIdx + 1}/${pageIndices.size}...", (seqIdx + 0.5f) / pageIndices.size.coerceAtLeast(1))
+                        if (PixelLabStorage.ensureLumaLabDirs(context)) {
+                            val targetDir = PixelLabStorage.exportDirForFormat(format).apply { mkdirs() }
+                            val outFile = File(targetDir, fname)
+                            CanonicalFileEngine.writeAtomicVerified(outFile, format) { tmpFile ->
+                                withContext(Dispatchers.Default) {
+                                    CanonicalFileEngine.exportPsdOrPsbStreaming(targetPage, tmpFile, outW, outH, isPsb, options, onProgress)
+                                }
+                            }
+                            PixelLabStorage.scanFile(context, outFile, format.mimeType)
+                            lastRes = ExportResult(true, outFile.absolutePath)
+                        } else {
+                            val tmpScratch = File(context.cacheDir, "stream_${System.nanoTime()}.${format.extension}")
+                            try {
+                                withContext(Dispatchers.Default) {
+                                    CanonicalFileEngine.exportPsdOrPsbStreaming(targetPage, tmpScratch, outW, outH, isPsb, options, onProgress)
+                                }
+                                if (!CanonicalFileEngine.validateExportedFile(tmpScratch, format)) {
+                                    return@withContext ExportResult(false, "", "${format.label} verification failed")
+                                }
+                                lastRes = saveBytesExport(context, tmpScratch.readBytes(), fname, format, isMedia = false)
+                            } finally {
+                                tmpScratch.delete()
+                            }
+                        }
+                        if (!lastRes.success) return@withContext lastRes
+                    }
+                    if (pageIndices.size == 1) lastRes
+                    else ExportResult(true, "${PixelLabStorage.exportDirForFormat(format).absolutePath}/${baseName}_Artboard_1..${pageIndices.size}.${format.extension}")
+                }
+                ExportFormat.PLP -> {
+                    onProgress("Packaging .PLP archive...", 0.45f)
+                    val plpDir = if (PixelLabStorage.ensureLumaLabDirs(context)) {
+                        PixelLabStorage.LUMALAB_PLP_DIR.apply { mkdirs() }
+                    } else {
+                        File(context.cacheDir, "exports").apply { mkdirs() }
+                    }
+                    val outFile = File(plpDir, "$baseName.plp")
+                    val tmpFile = File(plpDir, "$baseName.${System.nanoTime()}.plp.tmp")
+                    val ok = ProjectSerializer.writePlpZipFromState(state, tmpFile, context) &&
+                        CanonicalFileEngine.validateExportedFile(tmpFile, ExportFormat.PLP)
+                    if (ok) {
+                        if (outFile.exists()) outFile.delete()
+                        if (!tmpFile.renameTo(outFile)) {
+                            tmpFile.copyTo(outFile, overwrite = true)
+                            tmpFile.delete()
+                        }
+                        onProgress("Complete", 1f)
+                        PixelLabStorage.scanFile(context, outFile, format.mimeType)
+                        ExportResult(true, outFile.absolutePath)
+                    } else {
+                        tmpFile.delete()
+                        ExportResult(false, "", "Failed writing .PLP archive")
+                    }
+                }
+                ExportFormat.PST -> {
+                    onProgress("Packaging .PST text style...", 0.45f)
+                    val pstDir = if (PixelLabStorage.ensureLumaLabDirs(context)) {
+                        PixelLabStorage.LUMALAB_TEXT_STYLES_DIR.apply { mkdirs() }
+                    } else {
+                        File(context.cacheDir, "exports").apply { mkdirs() }
+                    }
+                    val outFile = File(pstDir, "$baseName.pst")
+                    val tmpFile = File(pstDir, "$baseName.${System.nanoTime()}.pst.tmp")
+                    val ok = ProjectSerializer.writePstZipFromState(state, tmpFile, context) &&
+                        CanonicalFileEngine.validateExportedFile(tmpFile, ExportFormat.PST)
+                    if (ok) {
+                        if (outFile.exists()) outFile.delete()
+                        if (!tmpFile.renameTo(outFile)) {
+                            tmpFile.copyTo(outFile, overwrite = true)
+                            tmpFile.delete()
+                        }
+                        onProgress("Complete", 1f)
+                        PixelLabStorage.scanFile(context, outFile, format.mimeType)
+                        ExportResult(true, outFile.absolutePath)
+                    } else {
+                        tmpFile.delete()
+                        ExportResult(false, "", "Failed writing .PST archive")
+                    }
+                }
+                ExportFormat.ZIP -> {
+                    onProgress("Rendering layers & manifest...", 0.45f)
+                    val zipBytes = withContext(Dispatchers.Default) {
+                        UniversalExporters.exportProjectToLayerZip(state.pageProjectState(pageIndices.first()), outW, outH)
+                    }
+                    onProgress("Saving ZIP atomically...", 0.88f)
+                    saveBytesExport(context, zipBytes, "$baseName.zip", format, isMedia = false)
+                }
+                else -> {
+                    if (pageIndices.size == 1) {
+                        onProgress("Rendering full-resolution artwork...", 0.4f)
+                        val pageState = state.pageProjectState(pageIndices.first())
+                        val bmp = renderScaledBitmap(pageState, outW, outH, preserveAlpha)
+                        try {
+                            onProgress("Saving ${format.label} atomically...", 0.85f)
+                            exportImageToMediaStore(context, bmp, format, "$baseName.${format.extension}")
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    } else {
+                        var lastRes = ExportResult(true, PixelLabStorage.LUMALAB_ROOT_DIR.absolutePath)
+                        for ((seq, pageIdx) in pageIndices.withIndex()) {
+                            onProgress("Exporting page ${seq + 1}/${pageIndices.size}", (seq + 1f) / pageIndices.size)
+                            val pageState = state.pageProjectState(pageIdx)
+                            val bmp = renderScaledBitmap(pageState, outW, outH, preserveAlpha)
+                            try {
+                                val pageFileName = "${baseName}_${pageIdx + 1}.${format.extension}"
+                                lastRes = exportImageToMediaStore(context, bmp, format, pageFileName)
+                                if (!lastRes.success) return@withContext lastRes
+                            } finally {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                        }
+                        ExportResult(true, "${PixelLabStorage.LUMALAB_ROOT_DIR.absolutePath}/${baseName}_1..${pageIndices.last() + 1}.${format.extension}")
+                    }
+                }
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            ExportResult(false, "", t.message ?: "Export failed")
+        }
+    }
+
+    suspend fun shareProjectAsPng(context: Context, state: ProjectState): Intent? = withContext(Dispatchers.IO) {
+        var bmp: Bitmap? = null
+        try {
+            val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val outFile = File(exportsDir, "LumaLab_Share_${System.currentTimeMillis()}.png")
+            val dims = clampDimensions(state.canvasWidth, state.canvasHeight, 2048)
+            bmp = renderScaledBitmap(state, dims.first, dims.second, preserveAlpha = true)
+            FileOutputStream(outFile).use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newRawUri("", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            bmp?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    suspend fun shareSavedProjectAsFormat(
+        context: Context,
+        fileName: String,
+        format: ExportFormat
+    ): Intent? = withContext(Dispatchers.Default) {
+        try {
+            val state = MyProjectsRepository.loadPreset(context, fileName) ?: return@withContext null
+            val base = state.projectName.trim().ifBlank { "LumaLab_Project" }
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            shareExportedProject(
+                context = context,
+                state = state,
+                format = format,
+                targetWidth = state.canvasWidth,
+                targetHeight = state.canvasHeight,
+                rawFileName = base,
+                pageScope = ExportPageScope.CURRENT_PAGE,
+                customRange = "1"
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    suspend fun shareExportedProject(
+        context: Context,
+        state: ProjectState,
+        format: ExportFormat,
+        targetWidth: Int,
+        targetHeight: Int,
+        rawFileName: String,
+        pageScope: ExportPageScope,
+        customRange: String
+    ): Intent? = withContext(Dispatchers.Default) {
+        val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val base = rawFileName.trim().ifBlank { "LumaLab_Export" }
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .substringBeforeLast('.')
+        val allPages = state.resolvedPages()
+        val pageIndices = parsePageIndices(allPages.size, state.currentPageIndex, pageScope, customRange)
+        val dims = clampDimensions(targetWidth, targetHeight, MAX_EXPORT_DIM)
+        try {
+            var mime = format.mimeType
+            val generatedFiles = ArrayList<File>()
+
+            when (format) {
+                ExportFormat.PDF -> {
+                    val outFile = File(exportsDir, "$base.pdf")
+                    val pdf = PdfDocument()
+                    try {
+                        pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                            val info = PdfDocument.PageInfo.Builder(dims.first, dims.second, seqIdx + 1).create()
+                            val page = pdf.startPage(info)
+                            renderVectorPdfPage(page.canvas, state.pageProjectState(pageIdx), dims.first, dims.second)
+                            pdf.finishPage(page)
+                        }
+                        FileOutputStream(outFile).use { pdf.writeTo(it) }
+                    } finally {
+                        pdf.close()
+                    }
+                    generatedFiles.add(outFile)
+                }
+                ExportFormat.PLP -> {
+                    val outFile = File(exportsDir, "$base.plp")
+                    if (!ProjectSerializer.writePlpZipFromState(state, outFile, context)) return@withContext null
+                    generatedFiles.add(outFile)
+                }
+                ExportFormat.PST -> {
+                    val outFile = File(exportsDir, "$base.pst")
+                    if (!ProjectSerializer.writePstZipFromState(state, outFile, context)) return@withContext null
+                    generatedFiles.add(outFile)
+                }
+                else -> {
+                    pageIndices.forEach { pageIdx ->
+                        val pState = state.pageProjectState(pageIdx)
+                        val fname = if (pageIndices.size == 1) "$base.${format.extension}" else "${base}_Artboard_${pageIdx + 1}.${format.extension}"
+                        val outFile = File(exportsDir, fname)
+                        when (format) {
+                            ExportFormat.SVG -> {
+                                outFile.writeText(SvgExporter.exportProjectToSvg(pState, dims.first, dims.second), Charsets.UTF_8)
+                            }
+                            ExportFormat.EPS -> {
+                                outFile.writeText(CanonicalFileEngine.exportProjectToEpsLevel3(pState, dims.first, dims.second), Charsets.UTF_8)
+                            }
+                            ExportFormat.AI -> {
+                                outFile.writeBytes(CanonicalFileEngine.exportProjectToAiPdf15(pState, dims.first, dims.second))
+                            }
+                            ExportFormat.PSD, ExportFormat.PSB -> {
+                                CanonicalFileEngine.exportPsdOrPsbStreaming(pState, outFile, dims.first, dims.second, isPsb = (format == ExportFormat.PSB))
+                            }
+                            ExportFormat.ZIP -> {
+                                outFile.writeBytes(UniversalExporters.exportProjectToLayerZip(pState, dims.first, dims.second))
+                            }
+                            else -> {
+                                val bmp = renderScaledBitmap(pState, dims.first, dims.second, preserveAlpha = format != ExportFormat.JPEG)
+                                try {
+                                    val (bytes, actualMime) = encodeRasterBitmap(bmp, format)
+                                    mime = actualMime
+                                    outFile.writeBytes(bytes)
+                                } finally {
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                }
+                            }
+                        }
+                        generatedFiles.add(outFile)
+                    }
+                }
+            }
+
+            if (generatedFiles.isEmpty()) return@withContext null
+            val uris = ArrayList<android.net.Uri>(generatedFiles.size)
+            for (f in generatedFiles) {
+                uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f))
+            }
+
+            if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                    clipData = android.content.ClipData.newRawUri("", uris.first())
+                    putExtra(Intent.EXTRA_SUBJECT, generatedFiles.first().name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                val clip = android.content.ClipData.newRawUri("", uris.first())
+                for (u in uris.drop(1)) {
+                    clip.addItem(android.content.ClipData.Item(u))
+                }
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = mime
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    clipData = clip
+                    putExtra(Intent.EXTRA_SUBJECT, "$base (${uris.size} Artboards)")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Draws directly onto Android's native vector PdfDocument.Page.canvas without pre-rasterizing
+     * the page into a flat bitmap, keeping TextLayer, ShapeLayer, BezierLayer, ArrowLayer,
+     * DrawingLayer, and VectorLayer infinitely sharp at any zoom level.
+     */
+    internal fun renderVectorPdfPage(
+        pdfCanvas: Canvas,
+        state: ProjectState,
+        outW: Int,
+        outH: Int
+    ) {
+        val cw = state.canvasWidth.toFloat().coerceAtLeast(1f)
+        val ch = state.canvasHeight.toFloat().coerceAtLeast(1f)
+        val sx = outW.toFloat() / cw
+        val sy = outH.toFloat() / ch
+
+        pdfCanvas.save()
+        pdfCanvas.scale(sx, sy)
+        if (state.background is CanvasBackground.Transparent) {
+            pdfCanvas.drawColor(Color.WHITE)
+        }
+        val hasClippingOrPixelBlend = state.layers.any {
+            it.isVisible && (it.isClippedToBelow || BlendModeEngine.requiresPixelBuffer(it.blendMode))
+        }
+        if (hasClippingOrPixelBlend) {
+            CanvasRenderer.renderProject(pdfCanvas, state, MAX_EXPORT_DIM, synchronous = true)
+            pdfCanvas.restore()
+            return
+        }
+
+        // Vector-first direct PDF draw path: apply GlobalEffects ONLY to Background
+        pdfCanvas.clipRect(0f, 0f, cw, ch)
+        CanvasRenderer.renderBackgroundWithEffects(pdfCanvas, state, MAX_EXPORT_DIM, synchronous = true)
+
+        // Layers
+        val byId = state.layers.associateBy { it.id }
+        for (layer in state.layers) {
+            if (layer is GroupLayer) continue
+            if (!LayerGroupUtils.isEffectivelyVisible(layer, byId)) continue
+            val effOpacity = LayerGroupUtils.effectiveOpacity(layer, byId)
+            val effLayer = if (effOpacity < 0.995f) layer.withCommon(opacity = effOpacity) else layer
+            val canDrawPureVectorText = effLayer is TextLayer &&
+                !effLayer.psFilter.isActive() &&
+                !effLayer.emboss.enabled &&
+                !effLayer.reflectionEnabled &&
+                !effLayer.shadow.enabled &&
+                !effLayer.innerShadow.enabled &&
+                !effLayer.is3dTextEnabled &&
+                !effLayer.shadow3dEnabled &&
+                abs(effLayer.curveAngle) <= 1f &&
+                effLayer.colorSpans.isEmpty() &&
+                effLayer.fontSpans.isEmpty() &&
+                effLayer.texturePath.isNullOrBlank()
+
+            if (canDrawPureVectorText) {
+                drawVectorTextOutlineInPdf(pdfCanvas, effLayer as TextLayer)
+            } else {
+                // Delegate directly onto pdfCanvas (CanvasRenderer draws shapes, arrows, beziers, vectors, drawings as native Paths, and images at 4096px)
+                val singleState = state.copy(
+                    background = CanvasBackground.Transparent,
+                    layers = listOf(effLayer),
+                    globalEffects = GlobalEffects()
+                )
+                CanvasRenderer.renderProject(pdfCanvas, singleState, MAX_EXPORT_DIM, synchronous = true)
+            }
+        }
+
+        pdfCanvas.restore()
+    }
+
+    private fun drawVectorTextOutlineInPdf(pdfCanvas: Canvas, layer: TextLayer) {
+        val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic)
+        val rawText = layer.text.ifEmpty { " " }
+        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.typeface = typeface
+            textSize = layer.fontSize
+            isUnderlineText = layer.isUnderline
+            isStrikeThruText = layer.isStrikethrough
+            letterSpacing = if (CanvasRenderer.isCursiveRtlScript(rawText)) 0f else layer.letterSpacing
+            style = Paint.Style.FILL
+            color = layer.color
+        }
+        val availW = (layer.width - layer.paddingH * 2f).roundToInt().coerceAtLeast(32)
+        val layoutAlign = CanvasRenderer.resolveStaticLayoutAlignment(rawText, layer.alignment)
+        val layout = StaticLayout.Builder.obtain(rawText, 0, rawText.length, fillPaint, availW)
+            .setAlignment(layoutAlign)
+            .setLineSpacing(0f, layer.lineSpacing)
+            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setIncludePad(true)
+            .apply { if (layer.alignment == TextAlignMode.JUSTIFY) setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD) }
+            .build()
+
+        val totalHeight = layout.height.toFloat().coerceAtLeast(layer.fontSize * 1.15f)
+        val maxLineW = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 12f
+
+        pdfCanvas.save()
+        pdfCanvas.translate(layer.x, layer.y)
+        pdfCanvas.rotate(layer.rotation)
+        pdfCanvas.scale(layer.scaleX, layer.scaleY)
+
+        if (layer.opacity < 0.995f) {
+            val alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+            fillPaint.alpha = (fillPaint.alpha * alpha) / 255
+        }
+
+        if (layer.textBgColor != null || layer.textBgGradient != null) {
+            val padL = layer.paddingLeft.coerceAtLeast(0f)
+            val padR = layer.paddingRight.coerceAtLeast(0f)
+            val padT = layer.paddingTop.coerceAtLeast(0f)
+            val padB = layer.paddingBottom.coerceAtLeast(0f)
+            val bgW = if (layer.alignment == TextAlignMode.JUSTIFY || layer.alignment == TextAlignMode.JUSTIFY_ALL) availW.toFloat() else maxLineW
+            val bgLeft = when (layer.alignment) {
+                TextAlignMode.LEFT, TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL -> -availW / 2f - padL
+                TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> -bgW / 2f - padL
+                TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> availW / 2f - bgW - padL
+            }
+            val bgRight = when (layer.alignment) {
+                TextAlignMode.LEFT, TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL -> -availW / 2f + bgW + padR
+                TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> bgW / 2f + padR
+                TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> availW / 2f + padR
+            }
+            val bgRect = android.graphics.RectF(bgLeft, -totalHeight / 2f - padT, bgRight, totalHeight / 2f + padB)
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                if (layer.textBgGradient != null) {
+                    shader = CanvasRenderer.buildGradientShader(layer.textBgGradient, bgRect.left, bgRect.top, bgRect.right, bgRect.bottom)
+                } else {
+                    color = layer.textBgColor ?: 0
+                }
+            }
+            pdfCanvas.drawRoundRect(bgRect, layer.textBgRadius, layer.textBgRadius, bgPaint)
+        }
+
+        if (layer.gradient != null) {
+            fillPaint.shader = CanvasRenderer.buildGradientShader(layer.gradient, -availW / 2f, -totalHeight / 2f, availW / 2f, totalHeight / 2f)
+        }
+
+        val combinedPath = Path()
+        val linePath = Path()
+        val originX = -availW / 2f
+        val originY = -layout.height / 2f
+        for (i in 0 until layout.lineCount) {
+            val s = layout.getLineStart(i)
+            val e = layout.getLineEnd(i)
+            val lineStr = rawText.substring(s, e).trimEnd('\n', '\r')
+            if (lineStr.isEmpty()) continue
+            linePath.reset()
+            fillPaint.getTextPath(lineStr, 0, lineStr.length, originX + layout.getLineLeft(i), originY + layout.getLineBaseline(i), linePath)
+            combinedPath.addPath(linePath)
+        }
+
+        if (layer.stroke.enabled && layer.stroke.width > 0f) {
+            val stPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = layer.stroke.width * 2f
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+                color = layer.stroke.color
+                if (layer.opacity < 0.995f) alpha = (alpha * layer.opacity).roundToInt().coerceIn(0, 255)
+            }
+            pdfCanvas.drawPath(combinedPath, stPaint)
+        }
+        pdfCanvas.drawPath(combinedPath, fillPaint)
+        pdfCanvas.restore()
+    }
+
+    suspend fun shareSavedProjectAsPlp(context: Context, fileName: String): Intent? = withContext(Dispatchers.IO) {
+        try {
+            val zipFile = ProjectSerializer.exportProjectAsPlpZip(context, fileName)
+                ?: MyProjectsRepository.resolveSourceFile(context, fileName)?.takeIf { it.exists() }
+                ?: return@withContext null
+            val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zipFile)
+            Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newRawUri("", uri)
+                putExtra(Intent.EXTRA_SUBJECT, zipFile.name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun createCameraTempUri(context: Context): Uri {
+        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "cam_${System.currentTimeMillis()}.jpg")
+        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }
+
+    private fun renderScaledBitmap(
+        state: ProjectState,
+        outW: Int,
+        outH: Int,
+        preserveAlpha: Boolean
+    ): Bitmap {
+        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        if (!preserveAlpha && state.background is CanvasBackground.Transparent) {
+            canvas.drawColor(Color.WHITE)
+        }
+        val sx = outW.toFloat() / state.canvasWidth.toFloat()
+        val sy = outH.toFloat() / state.canvasHeight.toFloat()
+        canvas.save()
+        canvas.scale(sx, sy)
+        CanvasRenderer.renderProject(canvas, state, MAX_EXPORT_DIM)
+        canvas.restore()
+        return bmp
+    }
+
+    private fun encodeRasterBitmap(bitmap: Bitmap, format: ExportFormat): Pair<ByteArray, String> {
+        return when (format) {
+            ExportFormat.BMP -> UniversalExporters.encodeBmp(bitmap) to format.mimeType
+            ExportFormat.TGA -> UniversalExporters.encodeTga(bitmap) to format.mimeType
+            ExportFormat.TIFF -> UniversalExporters.encodeTiff(bitmap) to format.mimeType
+            ExportFormat.GIF -> UniversalExporters.encodeGif(bitmap) to format.mimeType
+            ExportFormat.ICO -> UniversalExporters.encodeIco(bitmap) to format.mimeType
+            ExportFormat.HEIF -> UniversalExporters.encodeHeifOrFallback(bitmap)
+            else -> {
+                val compressFormat = when (format) {
+                    ExportFormat.PNG -> Bitmap.CompressFormat.PNG
+                    ExportFormat.JPEG -> Bitmap.CompressFormat.JPEG
+                    ExportFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSLESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        Bitmap.CompressFormat.WEBP
+                    }
+                    else -> Bitmap.CompressFormat.PNG
+                }
+                val quality = 100
+                val baos = java.io.ByteArrayOutputStream()
+                if (!bitmap.compress(compressFormat, quality, baos)) {
+                    throw IllegalStateException("Bitmap compression failed")
+                }
+                baos.toByteArray() to format.mimeType
+            }
+        }
+    }
+
+    private fun exportImageToMediaStore(
+        context: Context,
+        bitmap: Bitmap,
+        format: ExportFormat,
+        fileName: String
+    ): ExportResult {
+        val (bytes, actualMime) = encodeRasterBitmap(bitmap, format)
+        return saveBytesExport(
+            context = context,
+            bytes = bytes,
+            fileName = fileName,
+            format = format,
+            mimeOverride = actualMime,
+            isMedia = format.category == ExportCategory.IMAGE
+        )
+    }
+
+    private fun saveBytesExport(
+        context: Context,
+        bytes: ByteArray,
+        fileName: String,
+        format: ExportFormat,
+        mimeOverride: String? = null,
+        isMedia: Boolean
+    ): ExportResult {
+        val mimeType = mimeOverride ?: format.mimeType
+        if (PixelLabStorage.ensureLumaLabDirs(context)) {
+            return try {
+                val targetDir = PixelLabStorage.exportDirForFormat(format).apply { mkdirs() }
+                if (PixelLabStorage.isInsidePixelLab(targetDir)) {
+                    return ExportResult(false, "", "Blocked write to read-only PixelLab folder")
+                }
+                val outFile = File(targetDir, fileName)
+                val tmpFile = File(targetDir, "$fileName.${System.nanoTime()}.tmp")
+                try {
+                    FileOutputStream(tmpFile).use { it.write(bytes) }
+                    if (!CanonicalFileEngine.validateExportedFile(tmpFile, format)) {
+                        tmpFile.delete()
+                        return ExportResult(false, "", "Atomic export verification failed for $fileName")
+                    }
+                    if (outFile.exists()) outFile.delete()
+                    if (!tmpFile.renameTo(outFile)) {
+                        tmpFile.copyTo(outFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } catch (t: Throwable) {
+                    tmpFile.delete()
+                    throw t
+                }
+                PixelLabStorage.scanFile(context, outFile, mimeType)
+                ExportResult(true, outFile.absolutePath)
+            } catch (t: Throwable) {
+                ExportResult(false, "", t.message ?: "Failed writing to ${format.extension} export directory")
+            }
+        }
+        val isImageFormat = format.category == ExportCategory.IMAGE
+        val subfolder = if (isImageFormat) "" else "/${format.extension.uppercase()}"
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val useImagesMedia = isMedia && format in listOf(
+                ExportFormat.PNG, ExportFormat.JPEG, ExportFormat.WEBP, ExportFormat.GIF, ExportFormat.BMP, ExportFormat.HEIF
+            )
+            val collection = if (useImagesMedia) MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            else MediaStore.Files.getContentUri("external")
+            val relPath = if (isImageFormat) {
+                "${Environment.DIRECTORY_PICTURES}/LumaLab"
+            } else {
+                "${Environment.DIRECTORY_DOCUMENTS}/LumaLab$subfolder"
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = runCatching { resolver.insert(collection, values) }.getOrNull()
+                ?: runCatching {
+                    resolver.insert(
+                        MediaStore.Files.getContentUri("external"),
+                        ContentValues(values).apply {
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOCUMENTS}/LumaLab$subfolder")
+                        }
+                    )
+                }.getOrNull()
+                ?: return ExportResult(false, "", "Unable to create MediaStore entry")
+            try {
+                resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: throw IllegalStateException("Unable to open output stream")
+                resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                ExportResult(true, "$relPath/$fileName")
+            } catch (t: Throwable) {
+                resolver.delete(uri, null, null)
+                ExportResult(false, "", t.message ?: "Failed writing export")
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val baseDir = Environment.getExternalStoragePublicDirectory(
+                if (isImageFormat) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOCUMENTS
+            )
+            val lumaDir = File(baseDir, "LumaLab$subfolder").apply { mkdirs() }
+            val outFile = File(lumaDir, fileName)
+            outFile.writeBytes(bytes)
+            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
+            ExportResult(true, outFile.absolutePath)
+        }
+    }
+
+    private fun savePdfDocument(
+        context: Context,
+        pdf: PdfDocument,
+        fileName: String
+    ): ExportResult {
+        val bytes = java.io.ByteArrayOutputStream().apply { pdf.writeTo(this) }.toByteArray()
+        return saveBytesExport(context, bytes, fileName, ExportFormat.PDF, isMedia = false)
+    }
+
+    private fun clampDimensions(w: Int, h: Int, maxDim: Int): Pair<Int, Int> {
+        val safeW = w.coerceAtLeast(16)
+        val safeH = h.coerceAtLeast(16)
+        val maxSide = maxOf(safeW, safeH)
+        if (maxSide <= maxDim) return safeW to safeH
+        val ratio = maxDim.toFloat() / maxSide.toFloat()
+        return (safeW * ratio).roundToInt().coerceAtLeast(16) to (safeH * ratio).roundToInt().coerceAtLeast(16)
+    }
+}

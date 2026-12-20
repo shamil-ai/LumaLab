@@ -1,0 +1,1446 @@
+package org.lumalab.app
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.view.KeyEvent
+import androidx.lifecycle.ViewModelProvider
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.zIndex
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.lumalab.app.engine.BitmapUtils
+import org.lumalab.app.engine.CanvasRenderer
+import org.lumalab.app.engine.ExportManager
+import org.lumalab.app.engine.GpuTextureLimits
+import org.lumalab.app.engine.PixelLabStorage
+import org.lumalab.app.model.*
+import org.lumalab.app.state.ImportTarget
+import org.lumalab.app.state.LumaViewModel
+import org.lumalab.app.state.ToolKey
+import org.lumalab.app.ui.canvas.CanvasWorkspace
+import org.lumalab.app.ui.components.*
+import org.lumalab.app.ui.icons.LumaLabIcons
+import org.lumalab.app.ui.theme.LumaColors
+import org.lumalab.app.ui.theme.LumaLabTheme
+import org.lumalab.app.ui.theme.PixelLabDialogBox
+import org.lumalab.app.ui.theme.PixelLabFlatButton
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+class MainActivity : ComponentActivity() {
+    private val incomingPlpUriState = mutableStateOf<Uri?>(null)
+
+    private fun extractPlpUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractPlpUri(intent)?.let { incomingPlpUriState.value = it }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.isCtrlPressed) {
+            val vm = ViewModelProvider(this)[LumaViewModel::class.java]
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_Z -> {
+                    if (event.isShiftPressed) vm.redo() else vm.undo()
+                    return true
+                }
+                KeyEvent.KEYCODE_Y -> {
+                    vm.redo()
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        extractPlpUri(intent)?.let { incomingPlpUriState.value = it }
+
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val crashMsgState = mutableStateOf<String?>(null)
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            crashMsgState.value = e.stackTraceToString().take(1800)
+            defaultHandler?.uncaughtException(t, e)
+        }
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK)
+        )
+        setContent {
+            LumaLabTheme {
+                LumaLabScreen(
+                    crashMessage = crashMsgState.value,
+                    onDismissCrash = { crashMsgState.value = null },
+                    incomingPlpUri = incomingPlpUriState.value,
+                    onConsumedIncomingPlp = { incomingPlpUriState.value = null }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LumaLabScreen(
+    crashMessage: String? = null,
+    onDismissCrash: () -> Unit = {},
+    incomingPlpUri: Uri? = null,
+    onConsumedIncomingPlp: () -> Unit = {},
+    vm: LumaViewModel = viewModel()
+) {
+    val project by vm.project.collectAsState()
+    val ui by vm.ui.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var replaceLayerId by remember { mutableStateOf<String?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedBezierIndex by remember { mutableStateOf<Int?>(null) }
+
+    val galleryLayerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val targetReplace = replaceLayerId
+        replaceLayerId = null
+        if (uri != null) vm.stageImageImportForCrop(uri, ImportTarget.LAYER, targetReplace)
+    }
+
+    val bgGalleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) vm.stageImageImportForCrop(uri, ImportTarget.BACKGROUND)
+    }
+
+    val texturePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) vm.stageImageImportForCrop(uri, ImportTarget.TEXTURE)
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (success && uri != null) vm.stageImageImportForCrop(uri, ImportTarget.BACKGROUND)
+    }
+
+    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importCustomFont(uri)
+    }
+
+    val fontFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.importFontsFromFolder(uri)
+    }
+
+    val plpImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+            } catch (_: Throwable) {
+            }
+            vm.importProjectFile(uri)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (PixelLabStorage.hasAllFilesAccess(context)) {
+            PixelLabStorage.ensureLumaLabDirs(context)
+            vm.refreshLibraries()
+        } else {
+            vm.setShowStoragePermissionDialog(true)
+        }
+    }
+
+    LaunchedEffect(incomingPlpUri) {
+        if (incomingPlpUri != null) {
+            vm.importSharedPlpUri(incomingPlpUri)
+            onConsumedIncomingPlp()
+        }
+    }
+
+    var pendingStorageAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val manageStorageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        vm.refreshLibraries(force = true)
+        val next = pendingStorageAction
+        pendingStorageAction = null
+        if (PixelLabStorage.hasAllFilesAccess(context)) {
+            next?.invoke()
+        }
+    }
+
+    fun ensurePixelLabAccessThen(action: () -> Unit) {
+        if (PixelLabStorage.hasAllFilesAccess(context)) {
+            vm.refreshLibraries()
+            action()
+        } else {
+            pendingStorageAction = action
+            vm.setShowStoragePermissionDialog(true)
+        }
+    }
+
+    // Auto-refresh libraries & phone fonts whenever user returns from Settings/Storage Access
+    val lifecycleOwner = context as? androidx.lifecycle.LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                if (PixelLabStorage.hasAllFilesAccess(context)) {
+                    PixelLabStorage.ensureLumaLabDirs(context)
+                }
+                vm.refreshLibraries()
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
+
+    // Show non-blocking Toast confirmation for Save as PSD / exports / import status
+    LaunchedEffect(ui.snackbarMessage) {
+        val msg = ui.snackbarMessage
+        if (msg != null) {
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            vm.consumeSnackbar()
+        }
+    }
+
+    fun triggerShare() {
+        scope.launch {
+            val shareIntent = ExportManager.shareProjectAsPng(context, project)
+            if (shareIntent != null) {
+                context.startActivity(Intent.createChooser(shareIntent, "Share via"))
+            } else {
+                vm.showMessage("Could not prepare share image")
+            }
+        }
+    }
+
+    fun applyMaskShapeToSelected(mask: ShapeMaskConfig, recordHistory: Boolean) {
+        vm.updateSelectedLayer(recordHistory) { l ->
+            when (l) {
+                is ImageLayer -> l.copy(shapeMask = mask)
+                is TextLayer -> l.copy(shapeMask = mask)
+                is ShapeLayer -> l.copy(shapeMask = mask)
+                is VectorLayer -> l.copy(shapeMask = mask)
+                else -> l
+            }
+        }
+    }
+
+    fun applyMaskBezierToSelected(bMask: BezierMaskConfig, recordHistory: Boolean) {
+        vm.updateSelectedLayer(recordHistory) { l ->
+            when (l) {
+                is ImageLayer -> l.copy(bezierMask = bMask)
+                is TextLayer -> l.copy(bezierMask = bMask)
+                is ShapeLayer -> l.copy(bezierMask = bMask)
+                is VectorLayer -> l.copy(bezierMask = bMask)
+                else -> l
+            }
+        }
+    }
+
+    fun applyRasterMaskToSelected(rMask: RasterMaskConfig, recordHistory: Boolean) {
+        vm.updateSelectedLayer(recordHistory) { l ->
+            when (l) {
+                is ImageLayer -> l.copy(rasterMask = rMask)
+                is TextLayer -> l.copy(rasterMask = rMask)
+                is ShapeLayer -> l.copy(rasterMask = rMask)
+                is VectorLayer -> l.copy(rasterMask = rMask)
+                else -> l
+            }
+        }
+    }
+
+    RootOverlayHost {
+    Scaffold(
+        containerColor = LumaColors.PureBlack,
+        contentWindowInsets = WindowInsets.safeDrawing
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LumaColors.PureBlack)
+                .padding(innerPadding)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // 1. EXACT FLAT 2-ROW TOP BAR (topmost solid layer, blocks touch passthrough)
+                if (!ui.isFullscreenMode) {
+                    TopGlassBar(
+                        modifier = Modifier
+                            .zIndex(20f)
+                            .background(LumaColors.PureBlack)
+                            .pointerInput(Unit) {},
+                        hasSelection = project.selectedLayer != null,
+                        canUndo = ui.canUndo,
+                        canRedo = ui.canRedo,
+                        isZoomMode = ui.isZoomMode,
+                        autoResetZoomOnOff = ui.autoResetZoomOnOff,
+                        zoomPercent = ui.zoomLevelPercent,
+                        isRulerEnabled = ui.isRulerEnabled,
+                        rulerUnit = ui.rulerUnit,
+                        isGridEnabled = ui.isGridEnabled,
+                        isLayerDrawerOpen = ui.isLayerDrawerOpen,
+                        layerCount = project.layers.size,
+                        onAddText = { vm.addTextLayer(openEditor = true) },
+                        onAddDate = {
+                            val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date())
+                            vm.addTextLayer(initialText = dateStr, openEditor = false)
+                        },
+                        onAddSticker = { vm.openStickerDrawer() },
+                        onAddShape = {
+                            vm.setActiveTab(BottomTab.ELEMENTS)
+                            vm.selectLayer(null)
+                            vm.toggleTool(ToolKey.SHAPE_PICKER)
+                        },
+                        onAddImage = {
+                            replaceLayerId = null
+                            galleryLayerPicker.launch("image/*")
+                        },
+                        onAddDraw = { vm.enterDrawMode() },
+                        currentProjectName = ui.currentProjectDisplayName,
+                        onSaveCurrentProject = { vm.saveCurrentProjectInPlace() },
+                        onSaveProject = { vm.setDialogFlags(showSaveProjectDialog = true) },
+                        onSaveAsPsd = { vm.saveCurrentProjectAsPsd() },
+                        onExportImage = { vm.setDialogFlags(showExportSheet = true) },
+                        onShare = { triggerShare() },
+                        onOpenQuotes = { vm.setDialogFlags(showQuoteDialog = true) },
+                        onUseGalleryBg = { bgGalleryPicker.launch("image/*") },
+                        onUseCameraBg = {
+                            runCatching {
+                                val uri = ExportManager.createCameraTempUri(context)
+                                pendingCameraUri = uri
+                                cameraLauncher.launch(uri)
+                            }.onFailure { vm.showMessage("Camera unavailable") }
+                        },
+                        onToggleFullscreen = { vm.toggleFullscreen() },
+                        onOpenImageSize = { vm.setDialogFlags(showCustomBgSizeDialog = true) },
+                        onRecoverAutosave = { vm.recoverAutosave() },
+                        onOpenStorageImporter = { ensurePixelLabAccessThen { vm.setDialogFlags(showStorageImportDialog = true) } },
+                        onOpenAbout = { vm.setDialogFlags(showAboutDialog = true) },
+                        onExitApp = { (context as? Activity)?.finish() },
+                        onQuickCopy = { project.selectedLayerId?.let { vm.duplicateLayer(it) } },
+                        onQuickToFront = { project.selectedLayerId?.let { vm.bringToFront(it) } },
+                        onQuickToBack = { project.selectedLayerId?.let { vm.sendToBack(it) } },
+                        onQuickEditText = {
+                            val sel = project.selectedLayer
+                            if (sel is TextLayer) vm.openTextEditor(sel.id)
+                        },
+                        onDeleteSelected = { project.selectedLayerId?.let { vm.deleteLayer(it) } },
+                        onUndo = { vm.undo() },
+                        onRedo = { vm.redo() },
+                        onToggleZoom = { vm.toggleZoomMode() },
+                        onResetZoom = { vm.resetZoomTo100() },
+                        onToggleAutoResetZoom = { vm.toggleAutoResetZoom() },
+                        onToggleRuler = { vm.toggleRuler() },
+                        onSelectRulerUnit = { vm.setRulerUnit(it) },
+                        onToggleGrid = { vm.toggleGrid() },
+                        onOpenAiStudio = { vm.setDialogFlags(showAiStudioDialog = true) },
+                        onToggleLayers = { vm.toggleLayerDrawer() },
+                        onOpenPages = { vm.togglePageRail() }
+                    )
+                }
+
+                // 2. CANVAS + LEFT SLIDE-OUT LAYER DRAWER
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    val activePsFilter by remember {
+                        derivedStateOf {
+                            when (val sel = project.selectedLayer) {
+                                is ImageLayer -> sel.psFilter
+                                is TextLayer -> sel.psFilter
+                                is ShapeLayer -> sel.psFilter
+                                else -> null
+                            }
+                        }
+                    }
+                    val isLiquifyActive by remember {
+                        derivedStateOf {
+                            (ui.activeTool == ToolKey.LAYER_FILTER || ui.activeTool == ToolKey.TEXT_FILTER) &&
+                                activePsFilter?.filterType?.category == FilterCategory.LIQUIFY
+                        }
+                    }
+                    val liqModeInt = when (activePsFilter?.filterType) {
+                        PhotoshopFilterType.LIQUIFY_BLOAT -> 1
+                        PhotoshopFilterType.LIQUIFY_PUCKER -> 2
+                        PhotoshopFilterType.LIQUIFY_TWIRL -> 3
+                        else -> 0
+                    }
+
+                    val isGlobalFxTool = ui.activeTool in listOf(
+                        ToolKey.FX_VIGNETTE, ToolKey.FX_NOISE, ToolKey.FX_STRIPES,
+                        ToolKey.FX_BRIGHTNESS, ToolKey.FX_CONTRAST, ToolKey.FX_HUE, ToolKey.FX_SATURATION
+                    )
+                    val isLayerFilterTool = ui.activeTool == ToolKey.LAYER_FILTER || ui.activeTool == ToolKey.TEXT_FILTER
+                    val isFilterBrushInteractive = ui.filterBrushActive && (
+                        (isGlobalFxTool && project.globalEffects.filterBrushEnabled) ||
+                            (isLayerFilterTool && activePsFilter?.brushMaskEnabled == true)
+                        )
+
+                    CanvasWorkspace(
+                        project = project,
+                        isZoomMode = ui.isZoomMode,
+                        isRulerEnabled = ui.isRulerEnabled,
+                        rulerUnit = ui.rulerUnit,
+                        onSelectRulerUnit = { vm.setRulerUnit(it) },
+                        isGridEnabled = ui.isGridEnabled,
+                        gridConfig = ui.gridConfig,
+                        selectedGuideHorizontal = ui.selectedGuideHorizontal,
+                        selectedGuideIndex = ui.selectedGuideIndex,
+                        isDrawMode = ui.isDrawMode,
+                        drawColor = ui.drawColor,
+                        drawSize = ui.drawSize,
+                        drawIsEraser = ui.drawIsEraser,
+                        drawSmoothness = ui.drawSmoothness,
+                        drawFillInside = ui.drawFillInside,
+                        drawIsDashed = ui.drawIsDashed,
+                        drawIsNeon = ui.drawIsNeon,
+                        drawNeonRadius = ui.drawNeonRadius,
+                        isBezierLayerEditMode = (ui.activeTool == ToolKey.BEZIER_EDITOR && project.selectedLayer is BezierLayer && !ui.bezierTextMode),
+                        bezierEditMode = ui.bezierEditMode,
+                        selectedBezierNodeIdx = ui.selectedBezierNodeIdx,
+                        onSelectBezierNode = { vm.selectBezierNode(it) },
+                        onUpdateBezierLayer = { fn -> vm.updateSelectedBezier(false, fn) },
+                        isMaskEditMode = ui.isMaskEditMode,
+                        maskEditTabIsBezier = ui.maskEditTabIsBezier,
+                        maskEditMode = ui.maskEditMode,
+                        maskBrushSize = ui.maskBrushSize,
+                        onPaintRasterMaskStroke = { x0, y0, x1, y1, persist ->
+                            vm.paintRasterMaskStroke(x0, y0, x1, y1, persist)
+                        },
+                        selectedBezierIndex = selectedBezierIndex,
+                        onSelectBezierIndex = { selectedBezierIndex = it },
+                        onUpdateShapeMask = { mask -> applyMaskShapeToSelected(mask, false) },
+                        onUpdateBezierMask = { bMask -> applyMaskBezierToSelected(bMask, false) },
+                        isFilterBrushInteractive = isFilterBrushInteractive,
+                        isFilterBrushGlobal = isGlobalFxTool,
+                        filterBrushSize = ui.filterBrushSize,
+                        onPaintFilterBrushStroke = { x0, y0, x1, y1, persist ->
+                            if (isGlobalFxTool) vm.paintGlobalFilterBrushStroke(x0, y0, x1, y1, persist)
+                            else vm.paintLayerFilterBrushStroke(x0, y0, x1, y1, persist)
+                        },
+                        isLiquifyInteractive = isLiquifyActive,
+                        liquifyMode = liqModeInt,
+                        liquifyBrushNorm = ((activePsFilter?.param1 ?: 45f) / 100f * 0.30f).coerceIn(0.05f, 0.36f),
+                        liquifyStrength = ((activePsFilter?.param2 ?: 65f) / 100f).coerceIn(0.1f, 1f),
+                        onAddLiquifyOp = { op -> vm.addLiquifyOp(op) },
+                        isPerspectiveEditMode = (ui.activeTool == ToolKey.LAYER_PERSPECTIVE || ui.activeTool == ToolKey.TEXT_PERSPECTIVE),
+                        onUpdatePerspective = { pCfg -> vm.updateSelectedLayer(false) { l -> l.withCommon(perspective = pCfg) } },
+                        vectorizePreview = ui.vectorizePreview,
+                        onSelectGuide = { isH, idx -> vm.selectGuide(isH, idx) },
+                        onMoveGuide = { isH, idx, pos -> vm.moveGuide(isH, idx, pos) },
+                        onZoomPercentChanged = { vm.updateZoomPercent(it) },
+                        resetZoomTrigger = ui.resetZoomTrigger,
+                        onSelectLayer = { vm.selectLayer(it) },
+                        onEditTextLayer = { vm.openTextEditor(it) },
+                        onEditShapeOrVectorAsPenTool = { vm.convertLayerToBezierPenTool(it) },
+                        onBeginGesture = { vm.beginGestureBatch() },
+                        onEndGesture = { vm.endGestureBatch() },
+                        onTransformLayer = { x, y, sx, sy, rot ->
+                            vm.updateSelectedLayerTransform(x, y, sx, sy, rot, recordHistory = false)
+                        },
+                        onUpdateTextBox = { w, fs -> vm.updateSelectedTextBox(w, fs, recordHistory = false) },
+                        onCommitTextCornerResize = { x, y, ratio -> vm.commitTextCornerResize(x, y, ratio) },
+                        onCommitDrawStroke = { vm.commitDrawStroke(it) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Multi-Page Indicator Chip (only visible when >1 page or rail opened, keeping workspace unobstructed)
+                    val allPages by remember { derivedStateOf { project.resolvedPages() } }
+                    val curP = project.currentPageIndex.coerceIn(0, allPages.lastIndex)
+                    if (!ui.isFullscreenMode && (allPages.size > 1 || ui.isPageRailExpanded)) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = if (ui.isRulerEnabled) 26.dp else 8.dp, end = 8.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xCC181818))
+                                .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.clickable { vm.togglePageRail() },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(LumaLabIcons.PagesIcon, null, tint = Color(0xFF2680EB), modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = "Page ${curP + 1}/${allPages.size}",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF2680EB))
+                                    .clickable { vm.addPage() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(LumaLabIcons.Add, "Add Page", tint = Color.White, modifier = Modifier.size(12.dp))
+                            }
+                        }
+
+                        if (ui.isPageRailExpanded) {
+                            MultiPageRail(
+                                project = project,
+                                pages = allPages,
+                                currentIndex = curP,
+                                onSelectPage = { vm.switchToPage(it) },
+                                onAddPage = { vm.addPage() },
+                                onDuplicatePage = { vm.duplicateCurrentPage() },
+                                onMovePage = { from, to -> vm.movePage(from, to) },
+                                onDeletePage = { vm.deletePage(it) },
+                                onClose = { vm.togglePageRail() },
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            )
+                        }
+                    }
+
+                    if (ui.isFullscreenMode) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                                .background(Color(0xCC000000))
+                                .border(1.dp, LumaColors.Divider)
+                                .clickable { vm.toggleFullscreen() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(LumaLabIcons.Fullscreen, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Text("Exit Fullscreen", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    SlideOutLayerDrawer(
+                        visible = ui.isLayerDrawerOpen && !ui.isFullscreenMode,
+                        layers = project.layers,
+                        selectedLayerId = project.selectedLayerId,
+                        onSelectLayer = { vm.selectLayer(it) },
+                        onToggleVisibility = { vm.toggleLayerVisibility(it) },
+                        onToggleLock = { vm.toggleLayerLock(it) },
+                        onToggleClippingMask = { vm.toggleLayerClippingMask(it) },
+                        onDuplicateLayer = { vm.duplicateLayer(it) },
+                        onOpenLayerSize = { lid ->
+                            val target = project.layers.firstOrNull { it.id == lid }
+                            val key = if (target is TextLayer) ToolKey.TEXT_SIZE else ToolKey.LAYER_SIZE
+                            vm.openToolForLayer(lid, key)
+                        },
+                        onOpenLayerRotate = { lid ->
+                            val target = project.layers.firstOrNull { it.id == lid }
+                            val key = if (target is TextLayer) ToolKey.TEXT_ROTATE else ToolKey.LAYER_ROTATE
+                            vm.openToolForLayer(lid, key)
+                        },
+                        onDeleteLayer = { vm.deleteLayer(it) },
+                        onBringToFront = { vm.bringToFront(it) },
+                        onSendToBack = { vm.sendToBack(it) },
+                        onMoveLayerOrder = { from, to -> vm.moveLayerOrder(from, to) },
+                        onReorderLayerWithParent = { lid, toIdx, pid -> vm.reorderLayerWithParent(lid, toIdx, pid) },
+                        onMergeLayers = { ids -> vm.mergeLayers(ids) },
+                        onBatchDelete = { ids -> vm.batchDeleteLayers(ids) },
+                        onBatchMove = { ids, dx, dy -> vm.batchMoveLayers(ids, dx, dy) },
+                        onBatchScale = { ids, f -> vm.batchScaleLayers(ids, f) },
+                        onBatchRotate = { ids, deg -> vm.batchRotateLayers(ids, deg) },
+                        onBatchAlignRelative = { ids, h, v -> vm.batchAlignRelative(ids, h, v) },
+                        onBatchToggleVisibility = { ids -> vm.batchToggleVisibility(ids) },
+                        onBatchToggleLock = { ids -> vm.batchToggleLock(ids) },
+                        onCreateGroup = { ids -> vm.createGroup(ids) },
+                        onToggleGroupExpanded = { gid -> vm.toggleGroupExpanded(gid) },
+                        onUngroupLayer = { gid -> vm.ungroupLayer(gid) },
+                        onRenameLayer = { lid, name -> vm.renameLayer(lid, name) },
+                        onMoveLayerToGroup = { lid, gid -> vm.moveLayerToGroup(lid, gid) },
+                        onUpdateLayerBlendMode = { lid, bm -> vm.updateLayerBlendMode(lid, bm) },
+                        onUpdateLayerOpacity = { lid, op, rec -> vm.updateLayerOpacity(lid, op, rec) },
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
+                }
+
+                // 3. GRID & MAGNET SNAP BAR
+                if (!ui.isFullscreenMode) {
+                    FloatingGridControlBar(
+                        visible = ui.isGridEnabled,
+                        magnetEnabled = ui.gridConfig.magnetEnabled,
+                        hasSelectedGuide = ui.selectedGuideIndex != null,
+                        onToggleMagnet = { vm.toggleMagnetSnap() },
+                        onOpenSettings = { vm.setDialogFlags(showGridSettingsDialog = true) },
+                        onAddHGuide = { vm.addHorizontalGuide() },
+                        onAddVGuide = { vm.addVerticalGuide() },
+                        onRemoveGuide = { vm.removeSelectedGuide() },
+                        onCenterH = { vm.centerSelectedGuide(true) },
+                        onCenterV = { vm.centerSelectedGuide(false) },
+                        onResetGuides = { vm.resetGuides() }
+                    )
+                }
+
+                // Prevent accidental system Back exit while editing Mask (must tap OK/Done)
+                androidx.activity.compose.BackHandler(enabled = ui.isMaskEditMode) {
+                    // Intentionally locked until user confirms/closes Mask panel
+                }
+
+                // 4. BOTTOM 5-TAB FLAT DOCK (strict fixed 126dp + 16dp bottom lift, topmost above canvas)
+                if (!ui.isFullscreenMode) {
+                    BottomGlassDock(
+                        modifier = Modifier.zIndex(20f),
+                        project = project,
+                        ui = ui,
+                        selectedBezierIndex = selectedBezierIndex,
+                        onSelectBezierIndex = { selectedBezierIndex = it },
+                        onSelectTab = { vm.setActiveTab(it) },
+                        onToggleTool = { vm.toggleTool(it) },
+                        onApplyToolDrawer = { vm.applyToolDrawer() },
+                        onCancelToolDrawer = { vm.cancelToolDrawer() },
+                        onAddText = { vm.addTextLayer(openEditor = true) },
+                        onEditText = { vm.openTextEditor(it) },
+                        onOpenProjectBrowser = {
+                            vm.refreshLibraries()
+                            vm.setDialogFlags(showProjectBrowserDialog = true)
+                        },
+                        onStartDefaultProject = { vm.startDefaultProject() },
+                        onOpenProAdjust = { forLayer ->
+                            vm.openProAdjust(forLayer)
+                        },
+                        onOpenEraseEditor = { vm.setDialogFlags(showEraseEditor = true) },
+                        onOpenModernErase = { vm.setDialogFlags(showModernEraseEditor = true) },
+                        onOpenMaskMode = { isBezier ->
+                            vm.setDialogFlags(isMaskEditMode = true, maskEditMode = if (isBezier) 1 else 0)
+                        },
+                        onCloseMaskMode = { vm.setDialogFlags(isMaskEditMode = false) },
+                        onSelectMaskTab = { tab -> vm.setDialogFlags(maskEditMode = tab) },
+                        onUpdateShapeMask = { mask, rec -> applyMaskShapeToSelected(mask, rec) },
+                        onUpdateBezierMask = { bMask, rec -> applyMaskBezierToSelected(bMask, rec) },
+                        onUpdateRasterMask = { rMask -> applyRasterMaskToSelected(rMask, true) },
+                        onUpdateMaskBrush = { sz, hard, rev -> vm.updateMaskBrushSettings(sz, hard, rev) },
+                        onClearRasterMask = { vm.clearRasterMask() },
+                        onToggleFilterBrush = { isGlobal -> vm.toggleFilterBrush(isGlobal = isGlobal) },
+                        onUpdateFilterBrush = { sz, er -> vm.updateFilterBrushSettings(sz, er) },
+                        onClearFilterBrush = { isGlobal ->
+                            if (isGlobal) vm.clearGlobalFilterBrushMask() else vm.clearLayerFilterBrushMask()
+                        },
+                        onPickTexture = { texturePicker.launch("image/*") },
+                        onBeginGesture = { vm.beginGestureBatch() },
+                        onEndGesture = { vm.endGestureBatch() },
+                        onUpdateText = { record, fn -> vm.updateSelectedText(record, fn) },
+                        onUpdateLayer = { record, fn -> vm.updateSelectedLayer(record, fn) },
+                        onUpdateShape = { record, fn -> vm.updateSelectedShape(record, fn) },
+                        onUpdateImage = { record, fn -> vm.updateSelectedImage(record, fn) },
+                        onUpdateTransform = { x, y, sx, sy, rot, rec ->
+                            vm.updateSelectedLayerTransform(x, y, sx, sy, rot, rec)
+                        },
+                        onDuplicateSelected = { project.selectedLayerId?.let { vm.duplicateLayer(it) } },
+                        onDeleteSelected = { project.selectedLayerId?.let { vm.deleteLayer(it) } },
+                        onToFrontSelected = { project.selectedLayerId?.let { vm.bringToFront(it) } },
+                        onToBackSelected = { project.selectedLayerId?.let { vm.sendToBack(it) } },
+                        onAlignRelative = { h, v, alignTo -> vm.alignSelectedRelative(h, v, alignTo) },
+                        onDistributeLayers = { mode, alignTo, gap -> vm.distributeLayers(mode, alignTo, gap) },
+                        onImportImage = {
+                            replaceLayerId = null
+                            galleryLayerPicker.launch("image/*")
+                        },
+                        onReselectImage = {
+                            replaceLayerId = project.selectedLayerId
+                            galleryLayerPicker.launch("image/*")
+                        },
+                        onOpenCrop = { vm.setDialogFlags(showCropDialog = true, cropIsForBackground = false) },
+                        onAddShape = { vm.addShapeLayer(it) },
+                        onOpenStickers = { vm.openStickerDrawer() },
+                        onAddStickerItem = { item -> vm.addImageAssetLayer(item.fullAssetPath, item.title) },
+                        onAddCustomSticker = { path, title -> vm.addImageAssetLayer(path, title) },
+                        onOpenBezierCreator = { vm.openBezierCreator() },
+                        onSetBezierEditMode = { vm.setBezierEditMode(it) },
+                        onToggleBezierTextMode = { vm.setBezierTextMode(!ui.bezierTextMode) },
+                        onOpenBezierFontDialog = { vm.setDialogFlags(showBezierFontDialog = true) },
+                        onSelectBezierNode = { vm.selectBezierNode(it) },
+                        onUpdateBezierLayer = { record, fn -> vm.updateSelectedBezier(record, fn) },
+                        onOpenArrowCreator = { vm.openArrowCreator() },
+                        onUpdateArrowLayer = { record, fn -> vm.updateSelectedArrow(record, fn) },
+                        onUpdateVectorLayer = { record, fn -> vm.updateSelectedVector(record, fn) },
+                        onOpenImageTrace = { isColor -> vm.openImageTrace(isColor) },
+                        onUpdateVectorizeParams = { m, c, s, rb, thr, inv, desp, gs, sg ->
+                            vm.updateVectorizeParams(m, c, s, rb, thr, inv, desp, gs, sg)
+                        },
+                        onApplyVectorize = { vm.applyVectorizeToCanvas() },
+                        onSaveVectorSvg = { fmt -> vm.saveVectorizeAsSvg(fmt) },
+                        onEnterDrawMode = { vm.enterDrawMode() },
+                        onExitDrawMode = { commit -> vm.exitDrawMode(commit) },
+                        onUpdateBrush = { c, s, e, sm, fi, da, ne, nr ->
+                            vm.updateBrushSettings(c, s, e, sm, fi, da, ne, nr)
+                        },
+                        onUndoDrawStroke = { vm.undoLastDrawStroke() },
+                        onSetBackground = { vm.setBackground(it) },
+                        onOpenImageSize = { vm.setDialogFlags(showCustomBgSizeDialog = true) },
+                        onOpenBgCrop = { vm.setDialogFlags(showCropDialog = true, cropIsForBackground = true) },
+                        onOpenBgGallery = { vm.setDialogFlags(showBgGalleryDialog = true) },
+                        onPickBgFromGallery = { bgGalleryPicker.launch("image/*") },
+                        onPickBgFromCamera = {
+                            runCatching {
+                                val uri = ExportManager.createCameraTempUri(context)
+                                pendingCameraUri = uri
+                                cameraLauncher.launch(uri)
+                            }.onFailure { vm.showMessage("Camera unavailable") }
+                        },
+                        onRotateCanvas90 = { vm.rotateCanvas90Step() },
+                        onUpdateEffects = { record, fn -> vm.updateGlobalEffects(record, fn) },
+                        onApplyPreset = { vm.applyPreset(it) },
+                        onApplyPlabPreset = { vm.applyPlabPreset(it) },
+                        onResizeCanvas = { w, h -> vm.setCanvasSize(w, h, dontRecrop = false) },
+                        onOpenTextStylesBrowser = {
+                            vm.refreshLibraries()
+                            vm.setDialogFlags(showTextStylesDialog = true)
+                        },
+                        onSaveTextStyle = { vm.saveCurrentTextStyle() }
+                    )
+                }
+            }
+
+            // FULL-SCREEN LIGHTROOM PRO ADJUSTMENTS EDITOR
+            if (ui.showProAdjustSheet) {
+                val targetImg = if (ui.proAdjustForLayer) project.selectedLayer as? ImageLayer else null
+                val originalAdj = remember(ui.showProAdjustSheet, ui.proAdjustForLayer, targetImg?.id) {
+                    targetImg?.adjustments ?: project.globalEffects.proAdjustments
+                }
+                val sampleBmp = ui.adjustmentPreviewBitmap ?: remember(ui.showProAdjustSheet, ui.proAdjustForLayer, targetImg?.id) {
+                    CanvasRenderer.prepareAdjustmentPreviewBitmap(project, ui.proAdjustForLayer)
+                }
+                ProAdjustOverlay(
+                    title = if (ui.proAdjustForLayer) "Image Pro Adjustments" else "Global Pro Adjustments",
+                    initialAdjustments = originalAdj,
+                    sampleBitmap = sampleBmp,
+                    onLiveUpdate = { next ->
+                        if (ui.proAdjustForLayer) {
+                            vm.updateSelectedImage(false) { it.copy(adjustments = next) }
+                        } else {
+                            vm.updateGlobalEffects(false) { it.copy(proAdjustments = next) }
+                        }
+                    },
+                    onApply = { next ->
+                        if (ui.proAdjustForLayer) {
+                            vm.updateSelectedImage(false) { it.copy(adjustments = next) }
+                        } else {
+                            vm.updateGlobalEffects(false) { it.copy(proAdjustments = next) }
+                        }
+                        vm.endGestureBatch()
+                        vm.closeProAdjust()
+                    },
+                    onCancel = {
+                        if (ui.proAdjustForLayer) {
+                            vm.updateSelectedImage(false) { it.copy(adjustments = originalAdj) }
+                        } else {
+                            vm.updateGlobalEffects(false) { it.copy(proAdjustments = originalAdj) }
+                        }
+                        vm.endGestureBatch()
+                        vm.closeProAdjust()
+                    }
+                )
+            }
+
+            // FULL-SCREEN CLASSIC PIXELLAB ERASER
+            if (ui.showEraseEditor) {
+                val imgLayer = project.selectedLayer as? ImageLayer
+                if (imgLayer != null) {
+                    val fullDim = remember { GpuTextureLimits.maxTextureSize.coerceIn(2048, 4096) }
+                    val srcBmp by produceState<android.graphics.Bitmap?>(
+                        initialValue = BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = false),
+                        key1 = imgLayer.imagePath,
+                        key2 = fullDim
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = true)
+                        }
+                    }
+                    val bmpReady = srcBmp
+                    if (bmpReady != null && !bmpReady.isRecycled) {
+                        FullScreenEraserEditor(
+                            sourceBitmap = bmpReady,
+                            onDone = { edited -> vm.commitEditedImageBitmap(imgLayer.id, edited) },
+                            onCancel = { vm.setDialogFlags(showEraseEditor = false) }
+                        )
+                    } else {
+                        Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Color(0xFF2196F3))
+                        }
+                    }
+                } else {
+                    vm.setDialogFlags(showEraseEditor = false)
+                }
+            }
+
+            // FULL-SCREEN LIGHTROOM MODERN ERASE (Remove / Heal / Clone)
+            if (ui.showModernEraseEditor) {
+                val imgLayer = project.selectedLayer as? ImageLayer
+                if (imgLayer != null) {
+                    val fullDim = remember { GpuTextureLimits.maxTextureSize.coerceIn(2048, 4096) }
+                    val srcBmp by produceState<android.graphics.Bitmap?>(
+                        initialValue = BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = false),
+                        key1 = imgLayer.imagePath,
+                        key2 = fullDim
+                    ) {
+                        value = withContext(Dispatchers.IO) {
+                            BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = true)
+                        }
+                    }
+                    val bmpReady = srcBmp
+                    if (bmpReady != null && !bmpReady.isRecycled) {
+                        ModernEraseScreen(
+                            sourceBitmap = bmpReady,
+                            onDone = { edited -> vm.commitEditedImageBitmap(imgLayer.id, edited) },
+                            onCancel = { vm.setDialogFlags(showModernEraseEditor = false) }
+                        )
+                    } else {
+                        Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = Color(0xFF2196F3))
+                        }
+                    }
+                } else {
+                    vm.setDialogFlags(showModernEraseEditor = false)
+                }
+            }
+
+            if (ui.pendingSvgShareIntent != null && ui.svgSavedLabel != null) {
+                LaunchedEffect(ui.svgSavedLabel) {
+                    delay(6000)
+                    vm.dismissSvgShareBanner()
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 60.dp, start = 16.dp, end = 16.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xEE181818))
+                        .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(LumaLabIcons.VectorPenNodes, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "Saved ${(ui.svgSavedLabel ?: "").substringAfterLast('/')}",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        text = "SHARE",
+                        color = Color(0xFF38BDF8),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clickable {
+                                val intent = ui.pendingSvgShareIntent
+                                vm.dismissSvgShareBanner()
+                                if (intent != null) {
+                                    context.startActivity(Intent.createChooser(intent, "Share Vector .SVG"))
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    Icon(
+                        imageVector = LumaLabIcons.Close,
+                        contentDescription = "Dismiss",
+                        tint = LumaColors.TextSecondary,
+                        modifier = Modifier.size(14.dp).clickable { vm.dismissSvgShareBanner() }
+                    )
+                }
+            }
+
+            if (ui.isBusy) {
+                val prog = ui.operationProgress
+                Box(
+                    modifier = Modifier.fillMaxSize().background(Color(0x99000000)).padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (prog != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth(0.86f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF151821))
+                                .border(1.dp, Color(0xFF2D3748), RoundedCornerShape(10.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(prog.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("${(prog.fraction * 100f).roundToInt()}%", color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            LinearProgressIndicator(
+                                progress = { prog.fraction.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                                color = Color(0xFF2680EB),
+                                trackColor = Color(0xFF2A3142)
+                            )
+                            Text(prog.step, color = LumaColors.TextSecondary, fontSize = 11.5.sp, maxLines = 2)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                PixelLabFlatButton("Cancel", false, icon = LumaLabIcons.Close) {
+                                    vm.cancelActiveIoOperation()
+                                }
+                            }
+                        }
+                    } else {
+                        CircularProgressIndicator(color = LumaColors.AccentBlue)
+                    }
+                }
+            }
+        }
+    }
+
+    // DIALOGS
+    if (ui.showTextInputDialog) {
+        val targetLayer = project.layers.firstOrNull { it.id == ui.editingTextLayerId }
+        val initialEditStr = when (targetLayer) {
+            is TextLayer -> targetLayer.text
+            is BezierLayer -> targetLayer.pathText
+            else -> null
+        }
+        if (targetLayer != null && initialEditStr != null) {
+            TextEditDialog(
+                initialText = initialEditStr,
+                onDismiss = { vm.closeTextEditor() },
+                onConfirm = { newText -> vm.updateTextContent(targetLayer.id, newText) }
+            )
+        }
+    }
+
+    if (ui.showFontDialog) {
+        val selText = project.selectedLayer as? TextLayer
+        FontPickerDialog(
+            bundledFonts = ui.bundledFonts,
+            userCustomFonts = ui.userCustomFonts,
+            recentKeys = ui.recentFontKeys,
+            selectedFontKey = selText?.fontKey ?: "system:sans-bold",
+            sampleText = selText?.text ?: "Sample Text",
+            isScanningFonts = ui.isScanningFonts,
+            scannedFontCount = ui.scannedFontCount,
+            hasAllFilesAccess = ui.hasAllFilesAccessForFonts,
+            onRescanFonts = { silent -> vm.rescanDeviceFonts(silent = silent) },
+            onSelectFont = { key, s, e -> vm.applyFontSelection(key, s, e) },
+            onAddFontFile = { fontPicker.launch(arrayOf("*/*")) },
+            onAddFontFolder = { fontFolderPicker.launch(null) },
+            onDismiss = { vm.setDialogFlags(showFontDialog = false) }
+        )
+    }
+
+    if (ui.showBezierFontDialog) {
+        val selBezier = project.selectedLayer as? BezierLayer
+        FontPickerDialog(
+            bundledFonts = ui.bundledFonts,
+            userCustomFonts = ui.userCustomFonts,
+            recentKeys = ui.recentFontKeys,
+            selectedFontKey = selBezier?.pathFontKey ?: "system:sans-bold",
+            sampleText = selBezier?.pathText ?: "Bezier Text",
+            isScanningFonts = ui.isScanningFonts,
+            scannedFontCount = ui.scannedFontCount,
+            hasAllFilesAccess = ui.hasAllFilesAccessForFonts,
+            onRescanFonts = { silent -> vm.rescanDeviceFonts(silent = silent) },
+            onSelectFont = { key, _, _ -> vm.applyBezierPathFont(key) },
+            onAddFontFile = { fontPicker.launch(arrayOf("*/*")) },
+            onAddFontFolder = { fontFolderPicker.launch(null) },
+            onDismiss = { vm.setDialogFlags(showBezierFontDialog = false) }
+        )
+    }
+
+    if (ui.showStickerBrowserDialog) {
+        StickerEmojiBrowserDialog(
+            typography = ui.typography,
+            stickers = ui.stickers,
+            proStickers = ui.proStickers,
+            onPickItem = { item -> vm.addImageAssetLayer(item.fullAssetPath, item.title) },
+            onDismiss = { vm.setDialogFlags(showStickerBrowserDialog = false) },
+            selectedImagePath = (project.selectedLayer as? ImageLayer)?.imagePath,
+            selectedImageName = (project.selectedLayer as? ImageLayer)?.name,
+            onPickCustomSticker = { path, title ->
+                vm.addImageAssetLayer(path, title)
+                vm.setDialogFlags(showStickerBrowserDialog = false)
+            }
+        )
+    }
+
+    if (ui.showBgGalleryDialog) {
+        BackgroundGalleryDialog(
+            backgrounds = ui.bundledBackgrounds,
+            onPickBackground = { item ->
+                vm.setBackground(CanvasBackground.Image(item.fullAssetPath))
+                vm.setDialogFlags(showBgGalleryDialog = false)
+            },
+            onPickCustomImage = {
+                vm.setDialogFlags(showBgGalleryDialog = false)
+                bgGalleryPicker.launch("image/*")
+            },
+            onDismiss = { vm.setDialogFlags(showBgGalleryDialog = false) }
+        )
+    }
+
+    if (ui.showTextStylesDialog) {
+        TextStylesBrowserDialog(
+            styles = ui.plabTextStyles,
+            userStyles = ui.userTextStyles,
+            onPickStyle = { style -> vm.applyPlabTextStyle(style) },
+            onDeleteUserStyle = { style -> vm.deleteUserTextStyle(style) },
+            onDismiss = { vm.setDialogFlags(showTextStylesDialog = false) }
+        )
+    }
+
+    if (ui.showStoragePermissionDialog) {
+        PixelLabStoragePermissionDialog(
+            onGrantFolderAccess = {
+                vm.setShowStoragePermissionDialog(false)
+                runCatching { manageStorageLauncher.launch(PixelLabStorage.buildManageStorageIntent(context)) }
+                    .onFailure { pendingStorageAction = null }
+            },
+            onUseSystemPicker = {
+                vm.setShowStoragePermissionDialog(false)
+                pendingStorageAction = null
+                plpImportPicker.launch(arrayOf("*/*"))
+            },
+            onDismiss = {
+                vm.setShowStoragePermissionDialog(false)
+                val fallback = pendingStorageAction
+                pendingStorageAction = null
+                fallback?.invoke()
+            }
+        )
+    }
+
+    if (ui.showProjectBrowserDialog) {
+        MyProjectsScreen(
+            projects = ui.savedProjects,
+            hasStorageAccess = ui.hasAllFilesAccessForFonts,
+            isScanning = ui.isScanningProjects,
+            onRefresh = { vm.refreshLibraries(force = true) },
+            onRequestStorageAccess = {
+                runCatching { manageStorageLauncher.launch(PixelLabStorage.buildManageStorageIntent(context)) }
+            },
+            onLoadPreset = { vm.loadProject(it) },
+            onRenamePreset = { oldFile, newName -> vm.renameSavedProject(oldFile, newName) },
+            onDeletePreset = { vm.deleteSavedProject(it) },
+            onDeletePresets = { vm.deleteSavedProjects(it) },
+            onSharePreset = { fileName, format ->
+                scope.launch {
+                    val intent = ExportManager.shareSavedProjectAsFormat(context, fileName, format)
+                    if (intent != null) {
+                        context.startActivity(Intent.createChooser(intent, "Share Project (.${format.label})"))
+                    } else {
+                        vm.showMessage("Could not share project as .${format.label}")
+                    }
+                }
+            },
+            onImportExternal = { vm.setDialogFlags(showStorageImportDialog = true) },
+            onDismiss = { vm.setDialogFlags(showProjectBrowserDialog = false) }
+        )
+    }
+
+    if (ui.showStorageImportDialog) {
+        StorageFilePickerDialog(
+            onPickFile = { file -> vm.importProjectFromFile(file) },
+            onLaunchSystemPicker = {
+                vm.setDialogFlags(showStorageImportDialog = false)
+                plpImportPicker.launch(arrayOf("*/*"))
+            },
+            onDismiss = { vm.setDialogFlags(showStorageImportDialog = false) }
+        )
+    }
+
+    val pendingImport = ui.pendingImportProject
+    if (pendingImport != null && ui.pendingImportStep != 0) {
+        ProjectImportTwoStepDialog(
+            fileName = pendingImport.displayName,
+            step = ui.pendingImportStep,
+            onSelectMode = { addToProjects -> vm.selectPendingImportMode(addToProjects) },
+            onConfirmOpen = { vm.confirmPendingImportProject() },
+            onCancel = { vm.cancelPendingImportProject() }
+        )
+    }
+
+    if (ui.showGridSettingsDialog) {
+        GridSettingsDialog(
+            initialH = ui.gridConfig.horizontalCount,
+            initialV = ui.gridConfig.verticalCount,
+            onDismiss = { vm.setDialogFlags(showGridSettingsDialog = false) },
+            onConfirm = { h, v -> vm.setGridCounts(h, v) }
+        )
+    }
+
+    if (ui.showQuoteDialog) {
+        QuotesPickerDialog(
+            onPickQuote = { q ->
+                vm.setDialogFlags(showQuoteDialog = false)
+                vm.addTextLayer(initialText = q, openEditor = false, withHighContrastShadow = true)
+            },
+            onDismiss = { vm.setDialogFlags(showQuoteDialog = false) }
+        )
+    }
+
+    if (ui.showRecoverSessionDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { vm.dismissRecoverSessionDialog(discardAutosave = false) },
+            containerColor = androidx.compose.ui.graphics.Color(0xFF1A1A1E),
+            title = {
+                androidx.compose.material3.Text(
+                    text = "Confirmation",
+                    color = androidx.compose.ui.graphics.Color.White
+                )
+            },
+            text = {
+                androidx.compose.material3.Text(
+                    text = "Would you like to recover your last session?",
+                    color = androidx.compose.ui.graphics.Color(0xFFD6DAE2)
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    vm.recoverAutosave()
+                }) {
+                    androidx.compose.material3.Text("OK", color = androidx.compose.ui.graphics.Color(0xFF2680EB))
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    vm.dismissRecoverSessionDialog(discardAutosave = true)
+                }) {
+                    androidx.compose.material3.Text("CANCEL", color = androidx.compose.ui.graphics.Color(0xFF94A3B8))
+                }
+            }
+        )
+    }
+    if (ui.showAiStudioDialog) {
+        AiStudioDialog(
+            ui = ui,
+            hasSelectedImage = project.selectedLayer is ImageLayer,
+                        selectedLayer = project.selectedLayer,
+            onDismiss = { vm.setDialogFlags(showAiStudioDialog = false) },
+            onRunDesignPrompt = { p, cfg, img -> vm.runAiDesignCommand(p, cfg, img) },
+            onGenerateImage = { p, cfg -> vm.generateAiImageLayer(p, cfg) },
+            onRemoveBgApi = { cfg -> vm.removeSelectedBgWithApi(cfg) },
+            onApplyBlur = { r -> vm.blurSelectedImageForAi(r) },
+                        onNewChat = { vm.startNewAiChat() },
+                        onLoadChatSession = { s -> vm.loadAiChatSession(s) },
+                    onCancelAi = { vm.cancelAiCommand() }
+        )
+    }
+    if (ui.showAboutDialog) {
+        AboutLumaLabDialog { vm.setDialogFlags(showAboutDialog = false) }
+    }
+
+    if (ui.showSaveProjectDialog) {
+        SaveProjectDialog(
+            initialName = project.projectName,
+            onDismiss = { vm.setDialogFlags(showSaveProjectDialog = false) },
+            onConfirm = { vm.saveProject(it) }
+        )
+    }
+
+    if (ui.showCustomBgSizeDialog) {
+        ImageSizeDialog(
+            currentWidth = project.canvasWidth,
+            currentHeight = project.canvasHeight,
+            onDismiss = { vm.setDialogFlags(showCustomBgSizeDialog = false) },
+            onConfirm = { w, h, dontRecrop ->
+                vm.setCanvasSize(w, h, dontRecrop)
+                vm.setDialogFlags(showCustomBgSizeDialog = false)
+            }
+        )
+    }
+
+    val importCropBmp = ui.pendingImportCropBitmap
+    if (importCropBmp != null && !importCropBmp.isRecycled) {
+        ImageCropDialog(
+            sourceBitmap = importCropBmp,
+            initialCrop = NormalizedRect(),
+            alwaysReturnCroppedBitmap = true,
+            onDismiss = { vm.cancelPendingImportCrop() },
+            onConfirmResult = { _, croppedBmp ->
+                if (croppedBmp != null) {
+                    vm.confirmPendingImportCrop(croppedBmp)
+                } else {
+                    vm.cancelPendingImportCrop()
+                }
+            }
+        )
+    }
+
+    if (ui.showCropDialog) {
+        val bgImg = if (ui.cropIsForBackground) project.background as? CanvasBackground.Image else null
+        val imgLayer = if (!ui.cropIsForBackground) project.selectedLayer as? ImageLayer else null
+        val path = bgImg?.imagePath ?: imgLayer?.imagePath
+        val srcBmp = path?.let { BitmapUtils.getCachedBitmap(it, 1536) }
+        if (srcBmp != null) {
+            ImageCropDialog(
+                sourceBitmap = srcBmp,
+                initialCrop = imgLayer?.cropRect ?: NormalizedRect(),
+                alwaysReturnCroppedBitmap = ui.cropIsForBackground,
+                onDismiss = { vm.setDialogFlags(showCropDialog = false) },
+                onConfirmResult = { crop, transformedBmp ->
+                    vm.commitCropResult(ui.cropIsForBackground, crop, transformedBmp)
+                }
+            )
+        } else {
+            vm.setDialogFlags(showCropDialog = false)
+        }
+    }
+
+    if (ui.showExportSheet) {
+        ExportBottomSheet(
+            projectName = project.projectName,
+            canvasWidth = project.canvasWidth,
+            canvasHeight = project.canvasHeight,
+            pageCount = project.resolvedPages().size,
+            isBusy = ui.isBusy,
+            onDismiss = { vm.setDialogFlags(showExportSheet = false) },
+            onShare = { fmt, w, h, name, scopeMode, range, _, _ ->
+                vm.setDialogFlags(showExportSheet = false)
+                scope.launch {
+                    val intent = ExportManager.shareExportedProject(context, project, fmt, w, h, name, scopeMode, range)
+                    if (intent != null) {
+                        context.startActivity(Intent.createChooser(intent, "Share via"))
+                    } else {
+                        vm.showMessage("Could not prepare share file")
+                    }
+                }
+            },
+            onExport = { fmt, w, h, name, scopeMode, range, outlineText, dpi ->
+                vm.exportProject(fmt, w, h, name, scopeMode, range, outlineText = outlineText, dpi = dpi)
+            }
+        )
+    }
+
+    val fileErr = ui.fileErrorReport
+    if (fileErr != null) {
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        RootFullScreenOverlay(onBack = { vm.dismissFileErrorReport() }) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color(0xAA000000)).padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                PixelLabDialogBox {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(fileErr.title, color = LumaColors.Danger, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(fileErr.message, color = Color.White, fontSize = 12.sp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 64.dp, max = 160.dp)
+                                .background(Color(0xFF0E1015))
+                                .border(1.dp, Color(0xFF2B3140))
+                                .padding(8.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(fileErr.diagnosticLog, color = LumaColors.TextMuted, fontSize = 10.sp)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PixelLabFlatButton("Copy Diagnostic Log", false, Modifier.weight(1f)) {
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(fileErr.diagnosticLog))
+                                vm.showMessage("Diagnostic log copied")
+                            }
+                            PixelLabFlatButton("Dismiss", true, Modifier.weight(1f)) {
+                                vm.dismissFileErrorReport()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (crashMessage != null) {
+        RootFullScreenOverlay(onBack = onDismissCrash) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color(0x99000000)).padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                PixelLabDialogBox {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Diagnostic Crash Log", color = LumaColors.Danger, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(crashMessage, color = LumaColors.TextSecondary, fontSize = 10.sp)
+                        PixelLabFlatButton("Dismiss", true, onClick = onDismissCrash)
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun MultiPageRail(
+    project: ProjectState,
+    pages: List<PageState>,
+    currentIndex: Int,
+    onSelectPage: (Int) -> Unit,
+    onAddPage: () -> Unit,
+    onDuplicatePage: () -> Unit,
+    onMovePage: (Int, Int) -> Unit,
+    onDeletePage: (Int) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xEE121212))
+            .border(1.dp, Color(0xFF333333))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(LumaLabIcons.PagesIcon, null, tint = Color(0xFF2680EB), modifier = Modifier.size(15.dp))
+                Text("Pages (${pages.size})", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallPageActionBtn(LumaLabIcons.Add, "Add") { onAddPage() }
+                SmallPageActionBtn(LumaLabIcons.Copy, "Duplicate") { onDuplicatePage() }
+                if (currentIndex > 0) {
+                    SmallPageActionBtn(LumaLabIcons.ArrowLeft, "Move Left") { onMovePage(currentIndex, currentIndex - 1) }
+                }
+                if (currentIndex < pages.lastIndex) {
+                    SmallPageActionBtn(LumaLabIcons.ArrowRight, "Move Right") { onMovePage(currentIndex, currentIndex + 1) }
+                }
+                if (pages.size > 1) {
+                    SmallPageActionBtn(LumaLabIcons.Delete, "Delete", LumaColors.Danger) { onDeletePage(currentIndex) }
+                }
+                SmallPageActionBtn(LumaLabIcons.Close, "Close") { onClose() }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            pages.forEachIndexed { idx, p ->
+                val active = idx == currentIndex
+                val thumb by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = p.hashCode()) {
+                    value = runCatching {
+                        CanvasRenderer.renderProjectThumbnail(project.pageProjectState(idx), 96)
+                    }.getOrNull()
+                }
+                Column(
+                    modifier = Modifier
+                        .width(62.dp)
+                        .background(if (active) Color(0xFF162B4D) else Color(0xFF1E1E1E))
+                        .border(1.5.dp, if (active) Color(0xFF2680EB) else Color(0xFF3A3A3A))
+                        .clickable { onSelectPage(idx) }
+                        .padding(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .background(Color(0xFF141414)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = thumb
+                        if (bmp != null && !bmp.isRecycled) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Page ${idx + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${idx + 1}",
+                        color = if (active) Color(0xFF2680EB) else Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallPageActionBtn(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .background(Color(0xFF222222))
+            .border(1.dp, Color(0xFF3A3A3A))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, desc, tint = tint, modifier = Modifier.size(14.dp))
+    }
+}

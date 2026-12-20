@@ -1,0 +1,2790 @@
+package org.lumalab.app.ui.canvas
+
+import androidx.compose.foundation.systemGestureExclusion
+
+import android.graphics.Bitmap as AndroidBitmap
+import android.graphics.BitmapShader
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Shader
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import org.lumalab.app.engine.BitmapUtils
+import org.lumalab.app.engine.CanvasRenderer
+import org.lumalab.app.engine.EmbossEngine
+import org.lumalab.app.engine.GpuTextureLimits
+import org.lumalab.app.engine.PerspectiveWarpEngine
+import org.lumalab.app.engine.PhotoshopFilterEngine
+import org.lumalab.app.engine.ProAdjustmentEngine
+import org.lumalab.app.engine.VectorizeResult
+import org.lumalab.app.model.*
+import org.lumalab.app.ui.icons.LumaLabIcons
+import org.lumalab.app.ui.theme.LumaColors
+import java.util.Locale
+import kotlin.math.*
+
+private enum class ActiveHandle {
+    NONE, MOVE,
+    TEXT_FONT_SIZE, TEXT_BOX_WIDTH, TEXT_BOX_WIDTH_LEFT,
+    RESIZE_CORNER, RESIZE_LEFT, RESIZE_RIGHT, RESIZE_BOTTOM,
+    ROTATE,
+    GUIDE_H, GUIDE_V,
+    MASK_MOVE, MASK_RESIZE, MASK_ROTATE, MASK_FEATHER, BEZIER_PT,
+    BEZIER_LAYER_ANCHOR, BEZIER_LAYER_C1, BEZIER_LAYER_C2,
+    BEZIER_PEN_DRAG_NEW, BEZIER_FREEFORM_DRAW, BEZIER_CONVERT_DRAG,
+    PERSPECTIVE_TL, PERSPECTIVE_TR, PERSPECTIVE_BR, PERSPECTIVE_BL,
+    PERSPECTIVE_EDGE_T, PERSPECTIVE_EDGE_R, PERSPECTIVE_EDGE_B, PERSPECTIVE_EDGE_L,
+    PERSPECTIVE_MESH,
+    LIQUIFY_STROKE,
+    MASK_BRUSH_STROKE,
+    FILTER_BRUSH_STROKE
+}
+
+@Composable
+fun CanvasWorkspace(
+    project: ProjectState,
+    isZoomMode: Boolean,
+    isRulerEnabled: Boolean = false,
+    rulerUnit: RulerUnit = RulerUnit.PIXELS,
+    onSelectRulerUnit: (RulerUnit) -> Unit = {},
+    isGridEnabled: Boolean,
+    gridConfig: GridConfig,
+    selectedGuideHorizontal: Boolean?,
+    selectedGuideIndex: Int?,
+    isDrawMode: Boolean,
+    drawColor: Int,
+    drawSize: Float,
+    drawIsEraser: Boolean,
+    drawSmoothness: Float = 0.5f,
+    drawFillInside: Boolean = false,
+    drawIsDashed: Boolean = false,
+    drawIsNeon: Boolean = false,
+    drawNeonRadius: Float = 12f,
+    isBezierLayerEditMode: Boolean = false,
+    bezierEditMode: Int = 0,
+    selectedBezierNodeIdx: Int? = null,
+    onSelectBezierNode: (Int?) -> Unit = {},
+    onUpdateBezierLayer: ((BezierLayer) -> BezierLayer) -> Unit = {},
+    isMaskEditMode: Boolean,
+    maskEditTabIsBezier: Boolean,
+    maskEditMode: Int = 0,
+    maskBrushSize: Float = 42f,
+    onPaintRasterMaskStroke: (nx0: Float, ny0: Float, nx1: Float, ny1: Float, persist: Boolean) -> Unit = { _, _, _, _, _ -> },
+    selectedBezierIndex: Int?,
+    onSelectBezierIndex: (Int?) -> Unit,
+    onUpdateShapeMask: (ShapeMaskConfig) -> Unit,
+    onUpdateBezierMask: (BezierMaskConfig) -> Unit,
+    isFilterBrushInteractive: Boolean = false,
+    isFilterBrushGlobal: Boolean = false,
+    filterBrushSize: Float = 48f,
+    onPaintFilterBrushStroke: (nx0: Float, ny0: Float, nx1: Float, ny1: Float, persist: Boolean) -> Unit = { _, _, _, _, _ -> },
+    isLiquifyInteractive: Boolean = false,
+    liquifyMode: Int = 0,
+    liquifyBrushNorm: Float = 0.16f,
+    liquifyStrength: Float = 0.65f,
+    onAddLiquifyOp: (LiquifyWarpOp) -> Unit = {},
+    isPerspectiveEditMode: Boolean = false,
+    onUpdatePerspective: (PerspectiveConfig) -> Unit = {},
+    vectorizePreview: VectorizeResult? = null,
+    onSelectGuide: (Boolean?, Int?) -> Unit,
+    onMoveGuide: (Boolean, Int, Float) -> Unit,
+    onZoomPercentChanged: (Int) -> Unit,
+    resetZoomTrigger: Int = 0,
+    onSelectLayer: (String?) -> Unit,
+    onEditTextLayer: (String) -> Unit,
+    onEditShapeOrVectorAsPenTool: (String) -> Unit = {},
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
+    onTransformLayer: (x: Float?, y: Float?, scaleX: Float?, scaleY: Float?, rotation: Float?) -> Unit,
+    onUpdateTextBox: (width: Float?, fontSize: Float?) -> Unit = { _, _ -> },
+    onCommitTextCornerResize: (x: Float, y: Float, ratio: Float) -> Unit = { _, _, _ -> },
+    onCommitDrawStroke: (DrawStroke) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var userZoom by remember(project.projectId) { mutableFloatStateOf(1f) }
+    var userPan by remember(project.projectId) { mutableStateOf(Offset.Zero) }
+
+    var snapVerticalPos by remember { mutableStateOf<Float?>(null) }
+    var snapHorizontalPos by remember { mutableStateOf<Float?>(null) }
+    var liveRotationDeg by remember { mutableStateOf<Float?>(null) }
+    var activeStrokePoints by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
+    var freeformPenNormPts by remember { mutableStateOf<List<Offset>>(emptyList()) }
+
+    // Zero-allocation 60 FPS 3-tier drag cache + async double-buffered static canvas backing
+    var dragCache by remember(project.projectId) { mutableStateOf<CanvasRenderer.ThreeTierDragCache?>(null) }
+    var preparedDragCache by remember(project.projectId) { mutableStateOf<CanvasRenderer.ThreeTierDragCache?>(null) }
+    var dragCacheBuildJob by remember(project.projectId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var dragCacheUnavailable by remember { mutableStateOf(false) }
+    var staticCanvasBitmap by remember(project.projectId) { mutableStateOf<AndroidBitmap?>(null) }
+    var staticRenderKey by remember(project.projectId) { mutableStateOf<Any?>(null) }
+    val staticBlitPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG) }
+    val scratchRectF = remember { android.graphics.RectF() }
+    val scratchTileDstRectF = remember { android.graphics.RectF() }
+    val scratchRect = remember { android.graphics.Rect() }
+    var isZoomPanGestureActive by remember(project.projectId) { mutableStateOf(false) }
+    var refinedZoomRevision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(userZoom, userPan) {
+        if (userZoom > 1.05f) {
+            delay(115)
+            isZoomPanGestureActive = false
+            refinedZoomRevision++
+        } else {
+            isZoomPanGestureActive = false
+        }
+    }
+    var liveGestureLayerId by remember { mutableStateOf<String?>(null) }
+    var liveX by remember { mutableFloatStateOf(0f) }
+    var liveY by remember { mutableFloatStateOf(0f) }
+    var liveScaleX by remember { mutableFloatStateOf(1f) }
+    var liveScaleY by remember { mutableFloatStateOf(1f) }
+    var liveRotation by remember { mutableFloatStateOf(0f) }
+    var liveTextWidth by remember { mutableFloatStateOf(0f) }
+    var liveTextHeight by remember { mutableFloatStateOf(0f) }
+    var activePerspPin by remember { mutableStateOf(ActiveHandle.NONE) }
+    var activeWarpMeshIdx by remember { mutableIntStateOf(-1) }
+    var livePerspDragScreen by remember { mutableStateOf<Offset?>(null) }
+    var livePerspNormPt by remember { mutableStateOf<Offset?>(null) }
+    var liveBrushPointerScreen by remember { mutableStateOf<Offset?>(null) }
+
+    LaunchedEffect(isZoomMode, isDrawMode, gridConfig.magnetEnabled) {
+        if (!gridConfig.magnetEnabled) {
+            snapVerticalPos = null
+            snapHorizontalPos = null
+        }
+        if (isZoomMode || isDrawMode) {
+            if (liveGestureLayerId != null) {
+                liveGestureLayerId = null
+                liveTextWidth = 0f
+                liveTextHeight = 0f
+                dragCacheBuildJob?.cancel()
+                dragCache = null
+                onEndGesture()
+            }
+            snapVerticalPos = null
+            snapHorizontalPos = null
+            liveRotationDeg = null
+            liveBrushPointerScreen = null
+        }
+    }
+
+    DisposableEffect(project.projectId) {
+        onDispose {
+            dragCacheBuildJob?.cancel()
+            dragCache = null
+            preparedDragCache = null
+            staticCanvasBitmap = null
+            staticRenderKey = null
+        }
+    }
+
+    val density = LocalDensity.current
+    val handleHitRadiusPx = with(density) { 30.dp.toPx() }
+    val snapThresholdPx = with(density) { 10.dp.toPx() }
+    val rulerThickPx = with(density) { 20.dp.toPx() }
+    val rotateArcOffsetPx = with(density) { 28.dp.toPx() }
+    val edgeMarginPx = with(density) { 3.dp.toPx() }
+    val vertMarginPx = with(density) { 4.dp.toPx() }
+    var showRulerUnitMenu by remember { mutableStateOf(false) }
+
+    val scope = rememberCoroutineScope()
+    var zoomAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    LaunchedEffect(project.projectId) {
+        snapshotFlow { (userZoom * 100f).roundToInt() }
+            .distinctUntilChanged()
+            .collect { pct -> onZoomPercentChanged(pct) }
+    }
+
+    LaunchedEffect(resetZoomTrigger) {
+        if (resetZoomTrigger > 0) {
+            zoomAnimJob?.cancel()
+            val startZ = userZoom
+            val startPan = userPan
+            if (abs(startZ - 1f) < 0.01f && startPan.getDistance() < 1f) {
+                userZoom = 1f
+                userPan = Offset.Zero
+            } else {
+                zoomAnimJob = scope.launch {
+                    val anim = Animatable(0f)
+                    anim.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) {
+                        val t = value
+                        userZoom = startZ + (1f - startZ) * t
+                        userPan = Offset(startPan.x * (1f - t), startPan.y * (1f - t))
+                    }
+                    userZoom = 1f
+                    userPan = Offset.Zero
+                }
+            }
+        }
+    }
+
+    val baseScale = remember(viewportSize, project.canvasWidth, project.canvasHeight) {
+        if (viewportSize.width <= 0 || viewportSize.height <= 0) 1f
+        else {
+            val availW = (viewportSize.width.toFloat() - edgeMarginPx * 2f).coerceAtLeast(64f)
+            val availH = (viewportSize.height.toFloat() - vertMarginPx * 2f).coerceAtLeast(64f)
+            minOf(availW / project.canvasWidth.toFloat(), availH / project.canvasHeight.toFloat())
+        }
+    }
+
+    val totalScale = baseScale * userZoom
+    val artboardScreenW = project.canvasWidth * totalScale
+    val artboardScreenH = project.canvasHeight * totalScale
+    val artboardOrigin = Offset(
+        x = (viewportSize.width - artboardScreenW) / 2f + userPan.x,
+        y = (viewportSize.height - artboardScreenH) / 2f + userPan.y
+    )
+
+    fun canvasToScreen(pt: Offset): Offset = Offset(
+        x = artboardOrigin.x + pt.x * totalScale,
+        y = artboardOrigin.y + pt.y * totalScale
+    )
+
+    var lastTapTime by remember { mutableLongStateOf(0L) }
+    var lastTapLayerId by remember { mutableStateOf<String?>(null) }
+
+    val currentProject by rememberUpdatedState(project)
+    val currentScale by rememberUpdatedState(totalScale)
+    val currentOrigin by rememberUpdatedState(artboardOrigin)
+    val currentGridOn by rememberUpdatedState(isGridEnabled)
+    val currentGridCfg by rememberUpdatedState(gridConfig)
+    val currentMaskMode by rememberUpdatedState(isMaskEditMode)
+    val currentBezierMode by rememberUpdatedState(maskEditTabIsBezier)
+    val currentMaskEditTab by rememberUpdatedState(maskEditMode)
+    val currentMaskBrushSize by rememberUpdatedState(maskBrushSize)
+    val currentFilterBrushInteractive by rememberUpdatedState(isFilterBrushInteractive)
+    val currentFilterBrushGlobal by rememberUpdatedState(isFilterBrushGlobal)
+    val currentFilterBrushSize by rememberUpdatedState(filterBrushSize)
+    val currentBezierLayerEdit by rememberUpdatedState(isBezierLayerEditMode)
+    val currentBezierEditAction by rememberUpdatedState(bezierEditMode)
+    val currentLiquifyInteractive by rememberUpdatedState(isLiquifyInteractive)
+    val currentLiquifyMode by rememberUpdatedState(liquifyMode)
+    val currentLiquifyBrush by rememberUpdatedState(liquifyBrushNorm)
+    val currentLiquifyStrength by rememberUpdatedState(liquifyStrength)
+    val currentPerspectiveMode by rememberUpdatedState(isPerspectiveEditMode)
+    val previewRevision by ProAdjustmentEngine.previewRevision.collectAsState()
+    val filterRevision by PhotoshopFilterEngine.filterRevision.collectAsState()
+    val embossRevision by EmbossEngine.embossRevision.collectAsState()
+    val decodeRevision by BitmapUtils.decodeRevision.collectAsState()
+    val currentBaseScale by rememberUpdatedState(baseScale)
+    val currentViewport by rememberUpdatedState(viewportSize)
+
+    // Key excludes selectedLayerId so tapping/selecting layers NEVER re-renders the canvas!
+    val hideTracedId = if (vectorizePreview != null && vectorizePreview.paths.isNotEmpty()) {
+        (project.selectedLayer as? ImageLayer)?.id
+    } else null
+    val renderContentKey = remember(
+        project.projectId,
+        project.canvasWidth,
+        project.canvasHeight,
+        project.background,
+        project.layers,
+        project.globalEffects,
+        previewRevision,
+        filterRevision,
+        embossRevision,
+        decodeRevision,
+        hideTracedId
+    ) {
+        listOf(
+            project.projectId,
+            project.canvasWidth,
+            project.canvasHeight,
+            project.background,
+            project.layers,
+            project.globalEffects,
+            previewRevision,
+            filterRevision,
+            embossRevision,
+            decodeRevision,
+            hideTracedId
+        )
+    }
+
+    // Zero-GC ping-pong fast interactive buffers (720px during rapid slider drags -> crisp 2048px on settle)
+    var lastRenderTriggerMs by remember { mutableLongStateOf(0L) }
+    val fastBufPair = remember { arrayOfNulls<AndroidBitmap>(2) }
+    var fastBufIdx by remember { mutableIntStateOf(0) }
+
+    // Async off-main-thread canvas compositing (60fps slider drags + crisp full-res settle)
+    LaunchedEffect(renderContentKey) {
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        val isRapidDrag = (nowMs - lastRenderTriggerMs) < 260L
+        lastRenderTriggerMs = nowMs
+
+        val renderProj = if (hideTracedId != null) {
+            project.copy(layers = project.layers.map { if (it.id == hideTracedId) it.withCommon(isVisible = false) else it })
+        } else project
+
+        if (isRapidDrag) {
+            val slot = fastBufIdx and 1
+            fastBufIdx = slot + 1
+            val fastBmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val maxSide = maxOf(renderProj.canvasWidth, renderProj.canvasHeight).coerceAtLeast(1)
+                val cap = 720f
+                val s = (cap / maxSide).coerceAtMost(1f)
+                val bw = (renderProj.canvasWidth * s).roundToInt().coerceAtLeast(32)
+                val bh = (renderProj.canvasHeight * s).roundToInt().coerceAtLeast(32)
+                var reuse = fastBufPair[slot]
+                if (reuse == null || reuse.isRecycled || reuse.width != bw || reuse.height != bh) {
+                    reuse = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
+                    fastBufPair[slot] = reuse
+                }
+                val off = android.graphics.Canvas(reuse)
+                off.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+                off.scale(bw.toFloat() / renderProj.canvasWidth.coerceAtLeast(1), bh.toFloat() / renderProj.canvasHeight.coerceAtLeast(1))
+                CanvasRenderer.renderProject(off, renderProj, synchronous = false)
+                reuse
+            }
+            staticCanvasBitmap = fastBmp
+            staticRenderKey = renderContentKey
+            delay(180)
+        }
+
+        val builtBmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val maxSide = maxOf(renderProj.canvasWidth, renderProj.canvasHeight).coerceAtLeast(1)
+            val cap = GpuTextureLimits.maxTextureSize.coerceAtMost(2048).toFloat()
+            val s = (cap / maxSide).coerceAtMost(1f)
+            val bw = (renderProj.canvasWidth * s).roundToInt().coerceAtLeast(32)
+            val bh = (renderProj.canvasHeight * s).roundToInt().coerceAtLeast(32)
+            val offBmp = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
+            val off = android.graphics.Canvas(offBmp)
+            val fitScale = bw.toFloat() / renderProj.canvasWidth.coerceAtLeast(1)
+            off.scale(fitScale, fitScale)
+            CanvasRenderer.renderProject(
+                canvas = off,
+                state = renderProj,
+                bitmapMaxDim = BitmapUtils.MAX_PREVIEW_DIM,
+                synchronous = false,
+                viewportZoom = fitScale.coerceAtLeast(1f)
+            )
+            offBmp
+        }
+        staticCanvasBitmap = builtBmp
+        staticRenderKey = renderContentKey
+    }
+
+    // Background pre-warm of 3-tier drag cache for selected layer (0ms instant drag start!)
+    LaunchedEffect(project.selectedLayerId, renderContentKey, isZoomMode, isDrawMode) {
+        val selId = project.selectedLayerId
+        if (selId == null || isZoomMode || isDrawMode) {
+            preparedDragCache = null
+            return@LaunchedEffect
+        }
+        delay(300)
+        val projSnap = project
+        val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                val sel = projSnap.layers.firstOrNull { it.id == selId }
+                CanvasRenderer.buildThreeTierDragCache(
+                    projSnap,
+                    selId,
+                    if (sel is TextLayer) 2048 else 1440
+                )
+            }.getOrNull()
+        }
+        if (built != null) {
+            preparedDragCache = built
+        }
+    }
+
+    fun applyPinchZoomAndPan(zoomFactor: Float, panDelta: Offset, centroid: Offset) {
+        val vpNow = currentViewport
+        if (vpNow.width <= 0 || vpNow.height <= 0) return
+        val projNow = currentProject
+        val bScale = currentBaseScale
+        val oldZoom = userZoom
+        val safeFactor = if (zoomFactor.isFinite() && zoomFactor > 0.01f) zoomFactor.coerceIn(0.15f, 6f) else 1f
+        val newZoom = (oldZoom * safeFactor).coerceIn(1.0f, 8.0f)
+        if (newZoom <= 1.0f) {
+            userZoom = newZoom
+            userPan = Offset.Zero
+            return
+        }
+        val ratio = if (oldZoom > 0.0001f) newZoom / oldZoom else 1f
+        val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
+        val focal = centroid - vpCenter
+
+        val scaledW = projNow.canvasWidth * bScale * newZoom
+        val scaledH = projNow.canvasHeight * bScale * newZoom
+        val boundX = maxOf(vpNow.width * 0.25f, (scaledW - vpNow.width * 0.35f) * 0.5f + 48f)
+        val boundY = maxOf(vpNow.height * 0.25f, (scaledH - vpNow.height * 0.35f) * 0.5f + 48f)
+
+        userZoom = newZoom
+        userPan = Offset(
+            x = ((userPan.x - focal.x) * ratio + focal.x + panDelta.x).coerceIn(-boundX, boundX),
+            y = ((userPan.y - focal.y) * ratio + focal.y + panDelta.y).coerceIn(-boundY, boundY)
+        )
+    }
+
+    fun animateZoomTo(targetZoom: Float, focalScreen: Offset? = null) {
+        val clamped = targetZoom.coerceIn(1.0f, 8.0f)
+        val vpNow = currentViewport
+        if (vpNow.width <= 0 || vpNow.height <= 0) return
+        zoomAnimJob?.cancel()
+        val startZ = userZoom
+        val startPan = userPan
+        val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
+        val focal = (focalScreen ?: vpCenter) - vpCenter
+        val ratio = if (startZ > 0.0001f) clamped / startZ else 1f
+        val endPan = if (clamped <= 1.005f) {
+            Offset.Zero
+        } else {
+            val projNow = currentProject
+            val bScale = currentBaseScale
+            val scaledW = projNow.canvasWidth * bScale * clamped
+            val scaledH = projNow.canvasHeight * bScale * clamped
+            val boundX = maxOf(vpNow.width * 0.25f, (scaledW - vpNow.width * 0.35f) * 0.5f + 48f)
+            val boundY = maxOf(vpNow.height * 0.25f, (scaledH - vpNow.height * 0.35f) * 0.5f + 48f)
+            Offset(
+                x = ((startPan.x - focal.x) * ratio + focal.x).coerceIn(-boundX, boundX),
+                y = ((startPan.y - focal.y) * ratio + focal.y).coerceIn(-boundY, boundY)
+            )
+        }
+        zoomAnimJob = scope.launch {
+            val anim = Animatable(0f)
+            anim.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) {
+                val t = value
+                userZoom = startZ + (clamped - startZ) * t
+                userPan = Offset(
+                    x = startPan.x + (endPan.x - startPan.x) * t,
+                    y = startPan.y + (endPan.y - startPan.y) * t
+                )
+            }
+            userZoom = clamped
+            userPan = endPan
+        }
+    }
+
+    val selectionBoxPath = remember { Path() }
+    val checkerTilePx = with(density) { 8.dp.toPx().roundToInt().coerceAtLeast(4) }
+    val checkerPaint = remember(checkerTilePx) {
+        val tile = AndroidBitmap.createBitmap(checkerTilePx * 2, checkerTilePx * 2, AndroidBitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(tile)
+        val pWhite = AndroidPaint().apply { color = 0xFFFFFFFF.toInt() }
+        val pGrey = AndroidPaint().apply { color = 0xFFE6E6E6.toInt() }
+        c.drawRect(0f, 0f, checkerTilePx * 2f, checkerTilePx * 2f, pGrey)
+        c.drawRect(0f, 0f, checkerTilePx.toFloat(), checkerTilePx.toFloat(), pWhite)
+        c.drawRect(checkerTilePx.toFloat(), checkerTilePx.toFloat(), checkerTilePx * 2f, checkerTilePx * 2f, pWhite)
+        AndroidPaint().apply {
+            shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .background(LumaColors.WorkspaceBg)
+            .onSizeChanged { viewportSize = it }
+    ) {
+        val layerInteractionModifier = when {
+            isZoomMode -> Modifier
+            isDrawMode -> Modifier.systemGestureExclusion()
+                .pointerInput(
+                drawColor, drawSize, drawIsEraser,
+                drawSmoothness, drawFillInside, drawIsDashed, drawIsNeon, drawNeonRadius,
+                project.selectedLayerId
+            ) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val firstCanvas = Offset(
+                        (down.position.x - currentOrigin.x) / currentScale,
+                        (down.position.y - currentOrigin.y) / currentScale
+                    )
+                    var pts = listOf(StrokePoint(firstCanvas.x, firstCanvas.y))
+                    activeStrokePoints = pts
+
+                    try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        if (change.positionChanged()) {
+                            change.consume()
+                            val c = Offset(
+                                (change.position.x - currentOrigin.x) / currentScale,
+                                (change.position.y - currentOrigin.y) / currentScale
+                            )
+                            val last = pts.last()
+                            if (hypot(c.x - last.x, c.y - last.y) > 2f) {
+                                pts = pts + StrokePoint(c.x, c.y)
+                                activeStrokePoints = pts
+                            }
+                        }
+                    }
+
+                    onCommitDrawStroke(
+                        DrawStroke(
+                            points = pts,
+                            color = drawColor,
+                            width = drawSize,
+                            isEraser = drawIsEraser,
+                            smoothness = drawSmoothness,
+                            fillInside = drawFillInside,
+                            isDashed = drawIsDashed,
+                            isNeon = drawIsNeon,
+                            neonRadius = drawNeonRadius
+                        )
+                    )
+                    } finally {
+                        isZoomPanGestureActive = false
+                        activeStrokePoints = emptyList()
+                    }
+                }
+            }
+            else -> Modifier.systemGestureExclusion()
+                .pointerInput(project.projectId) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downScreen = down.position
+                    val proj = currentProject
+                    val cw = proj.canvasWidth.toFloat()
+                    val ch = proj.canvasHeight.toFloat()
+
+                    fun toCanvas(p: Offset) = Offset(
+                        (p.x - currentOrigin.x) / currentScale,
+                        (p.y - currentOrigin.y) / currentScale
+                    )
+
+                    fun toScreen(p: Offset) = Offset(
+                        currentOrigin.x + p.x * currentScale,
+                        currentOrigin.y + p.y * currentScale
+                    )
+
+                    val selected = proj.selectedLayer
+                    var mode = ActiveHandle.NONE
+                    var activeLayer: CanvasLayer? = null
+                    var activeGuideIdx = -1
+                    var activeBezierIdx = -1
+                    var activeBezierLayerNodeIdx = -1
+
+                    // 0a-filter. Selective Filter Brush painting
+                    if (mode == ActiveHandle.NONE && currentFilterBrushInteractive && (currentFilterBrushGlobal || selected != null)) {
+                        mode = ActiveHandle.FILTER_BRUSH_STROKE
+                        activeLayer = selected
+                        liveBrushPointerScreen = downScreen
+                    }
+
+                    // 0. Interactive Liquify finger warp when Liquify filter is open
+                    if (mode == ActiveHandle.NONE && currentLiquifyInteractive && selected != null) {
+                        mode = ActiveHandle.LIQUIFY_STROKE
+                        activeLayer = selected
+                    }
+
+                    // 0p. Photoshop-style Free Transform pins (Free Distort, Perspective, Skew, 4x4 Free Warp Mesh)
+                    var perspStartConfig = PerspectiveConfig()
+                    if (mode == ActiveHandle.NONE && currentPerspectiveMode && selected != null && !selected.isLocked) {
+                        val p = selected.perspective
+                        perspStartConfig = p
+                        val lw = selected.width.coerceAtLeast(1f)
+                        val lh = if (selected is TextLayer) {
+                            maxOf(selected.height, CanvasRenderer.measureTextLayerHeight(selected))
+                        } else selected.height.coerceAtLeast(1f)
+                        val rad = Math.toRadians(selected.rotation.toDouble())
+                        val cs = cos(rad).toFloat(); val sn = sin(rad).toFloat()
+                        fun perspPinScreen(nx: Float, ny: Float): Offset {
+                            val lx = (-0.5f + nx) * lw * selected.scaleX
+                            val ly = (-0.5f + ny) * lh * selected.scaleY
+                            val cx = selected.x + lx * cs - ly * sn
+                            val cy = selected.y + lx * sn + ly * cs
+                            return toScreen(Offset(cx, cy))
+                        }
+                        val pinHitR = with(density) { 36.dp.toPx() }
+                        if (p.mode == PerspectiveMode.FREE_WARP) {
+                            val mesh = p.resolvedMeshPoints()
+                            var bestIdx = -1
+                            var bestDist = pinHitR
+                            for (mIdx in 0 until 16) {
+                                val ptS = perspPinScreen(mesh[mIdx * 2], mesh[mIdx * 2 + 1])
+                                val d = hypot(downScreen.x - ptS.x, downScreen.y - ptS.y)
+                                if (d <= bestDist) {
+                                    bestDist = d
+                                    bestIdx = mIdx
+                                }
+                            }
+                            if (bestIdx >= 0) {
+                                mode = ActiveHandle.PERSPECTIVE_MESH
+                                activeWarpMeshIdx = bestIdx
+                                activeLayer = selected
+                                activePerspPin = mode
+                                livePerspDragScreen = downScreen
+                            }
+                        } else {
+                            val tlS = perspPinScreen(p.tlX, p.tlY)
+                            val trS = perspPinScreen(p.trX, p.trY)
+                            val brS = perspPinScreen(p.brX, p.brY)
+                            val blS = perspPinScreen(p.blX, p.blY)
+                            when {
+                                hypot(downScreen.x - tlS.x, downScreen.y - tlS.y) <= pinHitR -> {
+                                    mode = ActiveHandle.PERSPECTIVE_TL; activeLayer = selected; activePerspPin = mode; livePerspDragScreen = tlS
+                                }
+                                hypot(downScreen.x - trS.x, downScreen.y - trS.y) <= pinHitR -> {
+                                    mode = ActiveHandle.PERSPECTIVE_TR; activeLayer = selected; activePerspPin = mode; livePerspDragScreen = trS
+                                }
+                                hypot(downScreen.x - brS.x, downScreen.y - brS.y) <= pinHitR -> {
+                                    mode = ActiveHandle.PERSPECTIVE_BR; activeLayer = selected; activePerspPin = mode; livePerspDragScreen = brS
+                                }
+                                hypot(downScreen.x - blS.x, downScreen.y - blS.y) <= pinHitR -> {
+                                    mode = ActiveHandle.PERSPECTIVE_BL; activeLayer = selected; activePerspPin = mode; livePerspDragScreen = blS
+                                }
+                                p.mode == PerspectiveMode.SKEW -> {
+                                    val tMid = Offset((tlS.x + trS.x) / 2f, (tlS.y + trS.y) / 2f)
+                                    val rMid = Offset((trS.x + brS.x) / 2f, (trS.y + brS.y) / 2f)
+                                    val bMid = Offset((blS.x + brS.x) / 2f, (blS.y + brS.y) / 2f)
+                                    val lMid = Offset((tlS.x + blS.x) / 2f, (tlS.y + blS.y) / 2f)
+                                    when {
+                                        hypot(downScreen.x - tMid.x, downScreen.y - tMid.y) <= pinHitR -> {
+                                            mode = ActiveHandle.PERSPECTIVE_EDGE_T; activeLayer = selected; activePerspPin = mode; livePerspDragScreen = tMid
+                                        }
+                                        hypot(downScreen.x - rMid.x, downScreen.y - rMid.y) <= pinHitR -> {
+                                            mode = ActiveHandle.PERSPECTIVE_EDGE_R; activeLayer = selected; activePerspPin = mode; livePerspDragScreen = rMid
+                                        }
+                                        hypot(downScreen.x - bMid.x, downScreen.y - bMid.y) <= pinHitR -> {
+                                            mode = ActiveHandle.PERSPECTIVE_EDGE_B; activeLayer = selected; activePerspPin = mode; livePerspDragScreen = bMid
+                                        }
+                                        hypot(downScreen.x - lMid.x, downScreen.y - lMid.y) <= pinHitR -> {
+                                            mode = ActiveHandle.PERSPECTIVE_EDGE_L; activeLayer = selected; activePerspPin = mode; livePerspDragScreen = lMid
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 0a. Photoshop Pen Tool Suite on BezierLayer (0=DirectSelect, 1=Pen, 2=DeletePt, 3=Freeform, 4=AddPtOnSegment, 5=ConvertPt)
+                    if (mode == ActiveHandle.NONE && currentBezierLayerEdit && selected is BezierLayer) {
+                        val lw = (selected.width * abs(selected.scaleX)).coerceAtLeast(1f)
+                        val lh = (selected.height * abs(selected.scaleY)).coerceAtLeast(1f)
+                        val layerLeft = selected.x - lw / 2f
+                        val layerTop = selected.y - lh / 2f
+                        fun nodeScr(nx: Float, ny: Float) = toScreen(Offset(layerLeft + nx * lw, layerTop + ny * lh))
+                        fun screenToBezierNorm(scr: Offset): Offset {
+                            val c = toCanvas(scr)
+                            return Offset(((c.x - layerLeft) / lw).coerceIn(-0.25f, 1.25f), ((c.y - layerTop) / lh).coerceIn(-0.25f, 1.25f))
+                        }
+
+                        when (currentBezierEditAction) {
+                            // 1 = Photoshop Pen Tool (Tap = straight corner, Tap & Drag = pull smooth Bezier handles)
+                            1 -> {
+                                val norm = screenToBezierNorm(downScreen)
+                                val newNode = BezierNode(
+                                    x = norm.x, y = norm.y,
+                                    c1x = norm.x, c1y = norm.y,
+                                    c2x = norm.x, c2y = norm.y,
+                                    isSmooth = true
+                                )
+                                val newIdx = selected.nodes.size
+                                onUpdateBezierLayer { bl -> bl.copy(nodes = bl.nodes + newNode) }
+                                onSelectBezierNode(newIdx)
+                                mode = ActiveHandle.BEZIER_PEN_DRAG_NEW
+                                activeBezierLayerNodeIdx = newIdx
+                                activeLayer = selected
+                            }
+                            // 2 = Delete Anchor Point Tool
+                            2 -> {
+                                selected.nodes.forEachIndexed { idx, n ->
+                                    val scr = nodeScr(n.x, n.y)
+                                    if (hypot(downScreen.x - scr.x, downScreen.y - scr.y) <= handleHitRadiusPx && selected.nodes.size > 2) {
+                                        onUpdateBezierLayer { bl ->
+                                            bl.copy(nodes = bl.nodes.filterIndexed { i, _ -> i != idx })
+                                        }
+                                        onSelectBezierNode(null)
+                                        down.consume()
+                                        return@awaitEachGesture
+                                    }
+                                }
+                            }
+                            // 3 = Freeform Pen Tool (Draw smoothly -> auto-fit Bezier anchor points)
+                            3 -> {
+                                val startNorm = screenToBezierNorm(downScreen)
+                                freeformPenNormPts = listOf(startNorm)
+                                mode = ActiveHandle.BEZIER_FREEFORM_DRAW
+                                activeLayer = selected
+                            }
+                            // 4 = Add Anchor Point Tool (Insert directly on nearest path segment)
+                            4 -> {
+                                val norm = screenToBezierNorm(downScreen)
+                                if (selected.nodes.size >= 2) {
+                                    var bestInsertIdx = selected.nodes.size
+                                    var bestDist = Float.MAX_VALUE
+                                    for (i in 0 until selected.nodes.size - 1) {
+                                        val a = selected.nodes[i]
+                                        val b = selected.nodes[i + 1]
+                                        val d = distPointToSegment(norm.x, norm.y, a.x, a.y, b.x, b.y)
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            bestInsertIdx = i + 1
+                                        }
+                                    }
+                                    val prevN = selected.nodes[(bestInsertIdx - 1).coerceIn(0, selected.nodes.lastIndex)]
+                                    val nextN = selected.nodes[bestInsertIdx.coerceIn(0, selected.nodes.lastIndex)]
+                                    val tx = (nextN.x - prevN.x) * 0.22f
+                                    val ty = (nextN.y - prevN.y) * 0.22f
+                                    val inserted = BezierNode(
+                                        x = norm.x, y = norm.y,
+                                        c1x = norm.x - tx, c1y = norm.y - ty,
+                                        c2x = norm.x + tx, c2y = norm.y + ty,
+                                        isSmooth = true
+                                    )
+                                    onUpdateBezierLayer { bl ->
+                                        val list = bl.nodes.toMutableList()
+                                        list.add(bestInsertIdx.coerceIn(0, list.size), inserted)
+                                        bl.copy(nodes = list)
+                                    }
+                                    onSelectBezierNode(bestInsertIdx)
+                                    mode = ActiveHandle.BEZIER_LAYER_ANCHOR
+                                    activeBezierLayerNodeIdx = bestInsertIdx
+                                    activeLayer = selected
+                                }
+                            }
+                            // 5 = Convert Point Tool (Tap anchor = sharp corner; Drag anchor = smooth handles; Drag handle = break symmetry)
+                            5 -> {
+                                selected.nodes.forEachIndexed { idx, n ->
+                                    val c1Scr = nodeScr(n.c1x, n.c1y)
+                                    val c2Scr = nodeScr(n.c2x, n.c2y)
+                                    val aScr = nodeScr(n.x, n.y)
+                                    when {
+                                        hypot(downScreen.x - c1Scr.x, downScreen.y - c1Scr.y) <= handleHitRadiusPx * 1.15f -> {
+                                            mode = ActiveHandle.BEZIER_LAYER_C1
+                                            activeBezierLayerNodeIdx = idx
+                                            activeLayer = selected
+                                            onSelectBezierNode(idx)
+                                        }
+                                        hypot(downScreen.x - c2Scr.x, downScreen.y - c2Scr.y) <= handleHitRadiusPx * 1.15f -> {
+                                            mode = ActiveHandle.BEZIER_LAYER_C2
+                                            activeBezierLayerNodeIdx = idx
+                                            activeLayer = selected
+                                            onSelectBezierNode(idx)
+                                        }
+                                        hypot(downScreen.x - aScr.x, downScreen.y - aScr.y) <= handleHitRadiusPx -> {
+                                            mode = ActiveHandle.BEZIER_CONVERT_DRAG
+                                            activeBezierLayerNodeIdx = idx
+                                            activeLayer = selected
+                                            onSelectBezierNode(idx)
+                                        }
+                                    }
+                                }
+                            }
+                            // 0 = Direct Selection Tool (Move anchors & handles)
+                            else -> {
+                                selected.nodes.forEachIndexed { idx, n ->
+                                    val c1Scr = nodeScr(n.c1x, n.c1y)
+                                    val c2Scr = nodeScr(n.c2x, n.c2y)
+                                    val aScr = nodeScr(n.x, n.y)
+                                    when {
+                                        hypot(downScreen.x - c1Scr.x, downScreen.y - c1Scr.y) <= handleHitRadiusPx * 1.15f -> {
+                                            mode = ActiveHandle.BEZIER_LAYER_C1
+                                            activeBezierLayerNodeIdx = idx
+                                            activeLayer = selected
+                                            onSelectBezierNode(idx)
+                                        }
+                                        hypot(downScreen.x - c2Scr.x, downScreen.y - c2Scr.y) <= handleHitRadiusPx * 1.15f -> {
+                                            mode = ActiveHandle.BEZIER_LAYER_C2
+                                            activeBezierLayerNodeIdx = idx
+                                            activeLayer = selected
+                                            onSelectBezierNode(idx)
+                                        }
+                                        hypot(downScreen.x - aScr.x, downScreen.y - aScr.y) <= handleHitRadiusPx -> {
+                                            mode = ActiveHandle.BEZIER_LAYER_ANCHOR
+                                            activeBezierLayerNodeIdx = idx
+                                            activeLayer = selected
+                                            onSelectBezierNode(idx)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (mode == ActiveHandle.NONE) {
+                            down.consume()
+                            return@awaitEachGesture
+                        }
+                    }
+
+                    // 0b. Check On-Canvas Mask Edit Handles if Mask Mode is active
+                    val selShapeMask = layerShapeMask(selected)
+                    val selBezierMask = layerBezierMask(selected)
+                    if (mode == ActiveHandle.NONE && currentMaskMode && selected != null && selShapeMask != null && selBezierMask != null) {
+                        val lw = (selected.width * abs(selected.scaleX)).coerceAtLeast(1f)
+                        val lh = (if (selected is TextLayer) maxOf(selected.height, CanvasRenderer.measureTextLayerHeight(selected)) else selected.height) * abs(selected.scaleY)
+                        val effLh = lh.coerceAtLeast(1f)
+                        val rRad = Math.toRadians(selected.rotation.toDouble())
+                        val rCos = cos(rRad).toFloat(); val rSin = sin(rRad).toFloat()
+                        fun maskNormToScreen(nx: Float, ny: Float): Offset {
+                            val lx = (nx - 0.5f) * lw
+                            val ly = (ny - 0.5f) * effLh
+                            return toScreen(Offset(selected.x + lx * rCos - ly * rSin, selected.y + lx * rSin + ly * rCos))
+                        }
+
+                        if (currentMaskEditTab == 2) {
+                            mode = ActiveHandle.MASK_BRUSH_STROKE
+                            activeLayer = selected
+                            liveBrushPointerScreen = downScreen
+                        } else if (currentBezierMode || currentMaskEditTab == 1) {
+                            selBezierMask.points.forEachIndexed { idx, pt ->
+                                val scr = maskNormToScreen(pt.x, pt.y)
+                                if (hypot(downScreen.x - scr.x, downScreen.y - scr.y) <= handleHitRadiusPx) {
+                                    mode = ActiveHandle.BEZIER_PT
+                                    activeBezierIdx = idx
+                                    activeLayer = selected
+                                    onSelectBezierIndex(idx)
+                                }
+                            }
+                        } else if (selShapeMask.type != ShapeMaskType.NONE) {
+                            val m = selShapeMask
+                            val mCenter = maskNormToScreen(m.centerX, m.centerY)
+                            val mResize = maskNormToScreen(m.centerX + m.width / 2f, m.centerY + m.height / 2f)
+                            val mFeather = maskNormToScreen(m.centerX, m.centerY - m.height / 2f - m.feather * 0.35f)
+                            val mRotate = maskNormToScreen(m.centerX + m.width / 2f, m.centerY - m.height / 2f)
+                            when {
+                                hypot(downScreen.x - mFeather.x, downScreen.y - mFeather.y) <= handleHitRadiusPx -> {
+                                    mode = ActiveHandle.MASK_FEATHER; activeLayer = selected
+                                }
+                                hypot(downScreen.x - mResize.x, downScreen.y - mResize.y) <= handleHitRadiusPx -> {
+                                    mode = ActiveHandle.MASK_RESIZE; activeLayer = selected
+                                }
+                                hypot(downScreen.x - mRotate.x, downScreen.y - mRotate.y) <= handleHitRadiusPx -> {
+                                    mode = ActiveHandle.MASK_ROTATE; activeLayer = selected
+                                }
+                                hypot(downScreen.x - mCenter.x, downScreen.y - mCenter.y) <= handleHitRadiusPx * 1.3f -> {
+                                    mode = ActiveHandle.MASK_MOVE; activeLayer = selected
+                                }
+                            }
+                        }
+                    }
+
+                    // 1. Exact PixelLab Selection Handles (nearest-handle hit-testing, 30dp hit-slop)
+                    if (mode == ActiveHandle.NONE && selected != null && selected.isVisible && !selected.isLocked) {
+                        val corners = computeLayerScreenCorners(selected, ::toScreen)
+                        // corners: [0]=TopLeft, [1]=TopRight, [2]=BottomRight, [3]=BottomLeft
+                        val topMid = Offset((corners[0].x + corners[1].x) / 2f, (corners[0].y + corners[1].y) / 2f)
+                        val rightMid = Offset((corners[1].x + corners[2].x) / 2f, (corners[1].y + corners[2].y) / 2f)
+                        val bottomMid = Offset((corners[2].x + corners[3].x) / 2f, (corners[2].y + corners[3].y) / 2f)
+                        val leftMid = Offset((corners[3].x + corners[0].x) / 2f, (corners[3].y + corners[0].y) / 2f)
+                        val wScreen = hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y)
+                        val hScreen = hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y)
+                        val (rotateHandlePt, _) = computeBottomCenterRotateHandle(corners, topMid, bottomMid, rotateArcOffsetPx)
+
+                        val candidates = ArrayList<Pair<ActiveHandle, Offset>>(5)
+                        candidates.add(ActiveHandle.ROTATE to rotateHandlePt)
+                        if (selected is TextLayer) {
+                            candidates.add(ActiveHandle.TEXT_FONT_SIZE to corners[3])
+                            if (hScreen >= 20.dp.toPx()) {
+                                candidates.add(ActiveHandle.TEXT_BOX_WIDTH to rightMid)
+                            }
+                        } else {
+                            candidates.add(ActiveHandle.RESIZE_CORNER to corners[2])
+                            val edgeMin = 28.dp.toPx()
+                            val crossMin = 18.dp.toPx()
+                            if (hScreen >= edgeMin && wScreen >= crossMin) {
+                                candidates.add(ActiveHandle.RESIZE_RIGHT to rightMid)
+                            }
+                            if (wScreen >= edgeMin && hScreen >= crossMin) {
+                                candidates.add(ActiveHandle.RESIZE_BOTTOM to bottomMid)
+                            }
+                        }
+
+                        var bestHandle = ActiveHandle.NONE
+                        var bestDist = handleHitRadiusPx
+                        for ((hEnum, hPt) in candidates) {
+                            val d = hypot(downScreen.x - hPt.x, downScreen.y - hPt.y)
+                            if (d <= bestDist) {
+                                bestDist = d
+                                bestHandle = hEnum
+                            }
+                        }
+                        if (bestHandle != ActiveHandle.NONE) {
+                            mode = bestHandle
+                            activeLayer = selected
+                        }
+                    }
+
+                    val downCanvas = toCanvas(downScreen)
+
+                    // 2. Check Layer hit
+                    if (mode == ActiveHandle.NONE) {
+                        val hit = CanvasRenderer.hitTestLayer(proj.layers, downCanvas.x, downCanvas.y)
+                        if (hit != null) {
+                            onSelectLayer(hit.id)
+                            mode = ActiveHandle.MOVE
+                            activeLayer = hit
+                        } else {
+                            // 3. Check custom Grid guide hit if grid is ON
+                            if (currentGridOn) {
+                                val gHitRadius = 14.dp.toPx()
+                                currentGridCfg.customHorizontal.forEachIndexed { idx, frac ->
+                                    val gy = currentOrigin.y + frac * ch * currentScale
+                                    if (abs(downScreen.y - gy) <= gHitRadius) {
+                                        mode = ActiveHandle.GUIDE_H
+                                        activeGuideIdx = idx
+                                        onSelectGuide(true, idx)
+                                    }
+                                }
+                                if (mode == ActiveHandle.NONE) {
+                                    currentGridCfg.customVertical.forEachIndexed { idx, frac ->
+                                        val gx = currentOrigin.x + frac * cw * currentScale
+                                        if (abs(downScreen.x - gx) <= gHitRadius) {
+                                            mode = ActiveHandle.GUIDE_V
+                                            activeGuideIdx = idx
+                                            onSelectGuide(false, idx)
+                                        }
+                                    }
+                                }
+                            }
+                            if (mode == ActiveHandle.NONE) {
+                                onSelectLayer(null)
+                                onSelectGuide(null, null)
+                            }
+                        }
+                    }
+
+                    val target = activeLayer
+                    var moved = false
+                    val startLayerX = target?.x ?: 0f
+                    val startLayerY = target?.y ?: 0f
+                    val startWidth = target?.width ?: 400f
+                    val startFontSize = (target as? TextLayer)?.fontSize ?: 84f
+                    val startTextHeight = (target as? TextLayer)?.let {
+                        maxOf(it.height, CanvasRenderer.measureTextLayerHeight(it))
+                    } ?: (target?.height ?: 100f)
+                    val startScaleX = target?.scaleX ?: 1f
+                    val startScaleY = target?.scaleY ?: 1f
+                    val startRot = target?.rotation ?: 0f
+                    val tightCornersCanvas = target?.let { l ->
+                        computePixelLabLayerCanvasCorners(l)
+                    }
+                    val tightCenterCanvas = if (tightCornersCanvas != null && tightCornersCanvas.size == 4) {
+                        Offset(
+                            (tightCornersCanvas[0].x + tightCornersCanvas[2].x) * 0.5f,
+                            (tightCornersCanvas[0].y + tightCornersCanvas[2].y) * 0.5f
+                        )
+                    } else if (target != null) Offset(target.x, target.y) else downCanvas
+                    val startTightLocal = target?.let { CanvasRenderer.computeLocalTightBounds(it) }
+                    val centerScreen = toScreen(tightCenterCanvas)
+                    val startRadius = hypot(downScreen.x - centerScreen.x, downScreen.y - centerScreen.y).coerceAtLeast(16f)
+                    val startPointerAngle = Math.toDegrees(
+                        atan2((downScreen.y - centerScreen.y).toDouble(), (downScreen.x - centerScreen.x).toDouble())
+                    ).toFloat()
+
+                    val rotRad = Math.toRadians((target?.rotation ?: 0f).toDouble())
+                    val axisXx = cos(rotRad).toFloat()
+                    val axisXy = sin(rotRad).toFloat()
+                    val axisYx = -sin(rotRad).toFloat()
+                    val axisYy = cos(rotRad).toFloat()
+
+                    val startMask = layerShapeMask(target)
+                    val startMaskRot = startMask?.rotation ?: 0f
+                    var lastLiquifyCanvas = toCanvas(downScreen)
+                    fun screenToNormPoint(l: CanvasLayer?, scr: Offset, global: Boolean): Offset {
+                        val cPt = toCanvas(scr)
+                        if (global || l == null) {
+                            return Offset((cPt.x / cw).coerceIn(-0.1f, 1.1f), (cPt.y / ch).coerceIn(-0.1f, 1.1f))
+                        }
+                        val lw = (l.width * abs(l.scaleX)).coerceAtLeast(1f)
+                        val lh = ((if (l is TextLayer) maxOf(l.height, CanvasRenderer.measureTextLayerHeight(l)) else l.height) * abs(l.scaleY)).coerceAtLeast(1f)
+                        val relX = cPt.x - l.x
+                        val relY = cPt.y - l.y
+                        val lx = relX * axisXx + relY * axisXy
+                        val ly = relX * axisYx + relY * axisYy
+                        return Offset((lx / lw + 0.5f).coerceIn(-0.2f, 1.2f), (ly / lh + 0.5f).coerceIn(-0.2f, 1.2f))
+                    }
+                    val isDirectTransformMode = mode == ActiveHandle.MOVE || mode == ActiveHandle.ROTATE ||
+                        mode == ActiveHandle.TEXT_FONT_SIZE || mode == ActiveHandle.TEXT_BOX_WIDTH ||
+                        mode == ActiveHandle.RESIZE_CORNER || mode == ActiveHandle.RESIZE_LEFT ||
+                        mode == ActiveHandle.RESIZE_RIGHT || mode == ActiveHandle.RESIZE_BOTTOM
+
+                    val cornerAnchorCanvas: Offset?
+                    val cornerDiagVec: Offset
+                    val cornerDiagLenSq: Float
+                    val cornerStartTouchProj: Float
+                    if (target != null && (mode == ActiveHandle.RESIZE_CORNER || mode == ActiveHandle.TEXT_FONT_SIZE) &&
+                        tightCornersCanvas != null && tightCornersCanvas.size == 4
+                    ) {
+                        val dragIdx = if (mode == ActiveHandle.TEXT_FONT_SIZE) 3 else 2
+                        val ancIdx = (dragIdx + 2) % 4
+                        val anc = tightCornersCanvas[ancIdx]
+                        val drg = tightCornersCanvas[dragIdx]
+                        val dVec = drg - anc
+                        val dLenSq = (dVec.x * dVec.x + dVec.y * dVec.y).coerceAtLeast(16f)
+                        val tVec = downCanvas - anc
+                        val proj = ((tVec.x * dVec.x + tVec.y * dVec.y) / dLenSq).coerceAtLeast(0.05f)
+                        cornerAnchorCanvas = anc
+                        cornerDiagVec = dVec
+                        cornerDiagLenSq = dLenSq
+                        cornerStartTouchProj = proj
+                    } else {
+                        cornerAnchorCanvas = null
+                        cornerDiagVec = Offset.Zero
+                        cornerDiagLenSq = 1f
+                        cornerStartTouchProj = 1f
+                    }
+
+                    val shouldBatchNonTransform = !isDirectTransformMode &&
+                        mode != ActiveHandle.NONE &&
+                        mode != ActiveHandle.GUIDE_H &&
+                        mode != ActiveHandle.GUIDE_V &&
+                        (target != null || (mode == ActiveHandle.FILTER_BRUSH_STROKE && currentFilterBrushGlobal))
+                    if (shouldBatchNonTransform) {
+                        onBeginGesture()
+                    }
+
+                    var lastBrushNorm = when (mode) {
+                        ActiveHandle.MASK_BRUSH_STROKE -> screenToNormPoint(target, downScreen, false).also {
+                            onPaintRasterMaskStroke(it.x, it.y, it.x, it.y, false)
+                        }
+                        ActiveHandle.FILTER_BRUSH_STROKE -> screenToNormPoint(target, downScreen, currentFilterBrushGlobal).also {
+                            onPaintFilterBrushStroke(it.x, it.y, it.x, it.y, false)
+                        }
+                        else -> Offset.Zero
+                    }
+
+                    try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        if (mode != ActiveHandle.NONE && change.positionChanged()) {
+                            change.consume()
+                            val curScreen = change.position
+                            if (!moved && hypot(curScreen.x - downScreen.x, curScreen.y - downScreen.y) > 4f) {
+                                moved = true
+                                if (isDirectTransformMode && target != null && !target.isLocked) {
+                                    onBeginGesture()
+                                    liveX = target.x
+                                    liveY = target.y
+                                    liveScaleX = target.scaleX
+                                    liveScaleY = target.scaleY
+                                    liveRotation = target.rotation
+                                    liveTextWidth = if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer) startWidth else 0f
+                                    liveTextHeight = if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer) startTextHeight else 0f
+                                    liveGestureLayerId = target.id
+                                    dragCacheUnavailable = false
+                                    val warm = preparedDragCache
+                                    if (warm != null && warm.layerId == target.id && !warm.belowBitmap.isRecycled && !warm.activeBitmap.isRecycled) {
+                                        dragCache = warm
+                                    } else {
+                                        dragCache = null
+                                        dragCacheBuildJob?.cancel()
+                                        val projSnap = proj
+                                        val targetSnap = target
+                                        dragCacheBuildJob = scope.launch {
+                                            val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                                runCatching {
+                                                    CanvasRenderer.buildThreeTierDragCache(
+                                                        projSnap,
+                                                        targetSnap.id,
+                                                        if (targetSnap is TextLayer) 1440 else 1080
+                                                    )
+                                                }.getOrNull()
+                                            }
+                                            if (liveGestureLayerId == targetSnap.id) {
+                                                if (built != null) {
+                                                    dragCache = built
+                                                    preparedDragCache = built
+                                                } else {
+                                                    dragCacheUnavailable = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (isDirectTransformMode && !moved) continue
+                            when (mode) {
+                                ActiveHandle.LIQUIFY_STROKE -> if (target != null) {
+                                    val curC = toCanvas(curScreen)
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val dxC = curC.x - lastLiquifyCanvas.x
+                                    val dyC = curC.y - lastLiquifyCanvas.y
+                                    if (hypot(dxC, dyC) >= 4f || currentLiquifyMode != 0) {
+                                        val nx = ((curC.x - (target.x - lw / 2f)) / lw).coerceIn(0f, 1f)
+                                        val ny = ((curC.y - (target.y - lh / 2f)) / lh).coerceIn(0f, 1f)
+                                        onAddLiquifyOp(
+                                            LiquifyWarpOp(
+                                                mode = currentLiquifyMode,
+                                                nx = nx,
+                                                ny = ny,
+                                                dx = dxC / lw,
+                                                dy = dyC / lh,
+                                                radiusNorm = currentLiquifyBrush,
+                                                strength = currentLiquifyStrength
+                                            )
+                                        )
+                                        lastLiquifyCanvas = curC
+                                    }
+                                }
+                                ActiveHandle.GUIDE_H -> {
+                                    val frac = ((curScreen.y - currentOrigin.y) / (ch * currentScale)).coerceIn(0.02f, 0.98f)
+                                    onMoveGuide(true, activeGuideIdx, frac)
+                                }
+                                ActiveHandle.GUIDE_V -> {
+                                    val frac = ((curScreen.x - currentOrigin.x) / (cw * currentScale)).coerceIn(0.02f, 0.98f)
+                                    onMoveGuide(false, activeGuideIdx, frac)
+                                }
+                                ActiveHandle.MASK_BRUSH_STROKE -> if (target != null) {
+                                    liveBrushPointerScreen = curScreen
+                                    val nextNorm = screenToNormPoint(target, curScreen, false)
+                                    onPaintRasterMaskStroke(lastBrushNorm.x, lastBrushNorm.y, nextNorm.x, nextNorm.y, false)
+                                    lastBrushNorm = nextNorm
+                                }
+                                ActiveHandle.FILTER_BRUSH_STROKE -> {
+                                    liveBrushPointerScreen = curScreen
+                                    val nextNorm = screenToNormPoint(target, curScreen, currentFilterBrushGlobal)
+                                    onPaintFilterBrushStroke(lastBrushNorm.x, lastBrushNorm.y, nextNorm.x, nextNorm.y, false)
+                                    lastBrushNorm = nextNorm
+                                }
+                                ActiveHandle.BEZIER_PT -> run {
+                                    val tBezier = layerBezierMask(target) ?: return@run
+                                    if (target != null && activeBezierIdx in tBezier.points.indices) {
+                                        val norm = screenToNormPoint(target, curScreen, false)
+                                        val updatedPts = tBezier.points.toMutableList()
+                                        updatedPts[activeBezierIdx] = StrokePoint(norm.x.coerceIn(0f, 1f), norm.y.coerceIn(0f, 1f))
+                                        onUpdateBezierMask(tBezier.copy(points = updatedPts))
+                                    }
+                                }
+                                ActiveHandle.MASK_MOVE -> if (target != null && startMask != null) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = ((if (target is TextLayer) maxOf(target.height, CanvasRenderer.measureTextLayerHeight(target)) else target.height) * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val delta = (curScreen - downScreen) / currentScale
+                                    val localDx = delta.x * axisXx + delta.y * axisXy
+                                    val localDy = delta.x * axisYx + delta.y * axisYy
+                                    onUpdateShapeMask(
+                                        startMask.copy(
+                                            centerX = (startMask.centerX + localDx / lw).coerceIn(0.05f, 0.95f),
+                                            centerY = (startMask.centerY + localDy / lh).coerceIn(0.05f, 0.95f)
+                                        )
+                                    )
+                                }
+                                ActiveHandle.MASK_RESIZE -> if (target != null && startMask != null) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = ((if (target is TextLayer) maxOf(target.height, CanvasRenderer.measureTextLayerHeight(target)) else target.height) * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val delta = (curScreen - downScreen) / currentScale
+                                    val localDx = delta.x * axisXx + delta.y * axisXy
+                                    val localDy = delta.x * axisYx + delta.y * axisYy
+                                    onUpdateShapeMask(
+                                        startMask.copy(
+                                            width = (startMask.width + (localDx * 2f) / lw).coerceIn(0.12f, 1.5f),
+                                            height = (startMask.height + (localDy * 2f) / lh).coerceIn(0.12f, 1.5f)
+                                        )
+                                    )
+                                }
+                                ActiveHandle.MASK_FEATHER -> if (target != null && startMask != null) {
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val deltaY = (downScreen.y - curScreen.y) / currentScale
+                                    onUpdateShapeMask(
+                                        startMask.copy(
+                                            feather = (startMask.feather + deltaY / (lh * 0.45f)).coerceIn(0f, 1f)
+                                        )
+                                    )
+                                }
+                                ActiveHandle.MASK_ROTATE -> if (target != null && startMask != null) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val mScr = toScreen(
+                                        Offset(
+                                            (target.x - lw / 2f) + startMask.centerX * lw,
+                                            (target.y - lh / 2f) + startMask.centerY * lh
+                                        )
+                                    )
+                                    val ang = Math.toDegrees(
+                                        atan2((curScreen.y - mScr.y).toDouble(), (curScreen.x - mScr.x).toDouble())
+                                    ).toFloat()
+                                    onUpdateShapeMask(startMask.copy(rotation = (startMaskRot + ang) % 360f))
+                                }
+                                ActiveHandle.MOVE -> if (target != null) {
+                                    val scaleLive = currentScale
+                                    val deltaCanvas = (curScreen - downScreen) / scaleLive
+                                    var nextX = startLayerX + deltaCanvas.x
+                                    var nextY = startLayerY + deltaCanvas.y
+                                    val snapDist = snapThresholdPx / scaleLive
+                                    val gCfg = currentGridCfg
+                                    val visOffX = tightCenterCanvas.x - startLayerX
+                                    val visOffY = tightCenterCanvas.y - startLayerY
+
+                                    var snappedV: Float? = null
+                                    var snappedH: Float? = null
+                                    if (gCfg.magnetEnabled) {
+                                        val vTargets = buildList {
+                                            add(cw / 2f)
+                                            if (currentGridOn) gCfg.customVertical.forEach { add(it * cw) }
+                                        }
+                                        val hTargets = buildList {
+                                            add(ch / 2f)
+                                            if (currentGridOn) gCfg.customHorizontal.forEach { add(it * ch) }
+                                        }
+                                        val visX = nextX + visOffX
+                                        val visY = nextY + visOffY
+                                        for (vx in vTargets) {
+                                            if (abs(visX - vx) < snapDist) {
+                                                nextX = vx - visOffX; snappedV = vx; break
+                                            }
+                                        }
+                                        for (hy in hTargets) {
+                                            if (abs(visY - hy) < snapDist) {
+                                                nextY = hy - visOffY; snappedH = hy; break
+                                            }
+                                        }
+                                    }
+                                    snapVerticalPos = snappedV
+                                    snapHorizontalPos = snappedH
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = if (snappedV != null) nextX else (liveX + (nextX - liveX) * 0.58f)
+                                        liveY = if (snappedH != null) nextY else (liveY + (nextY - liveY) * 0.58f)
+                                    } else {
+                                        onTransformLayer(nextX, nextY, null, null, null)
+                                    }
+                                }
+                                ActiveHandle.TEXT_FONT_SIZE -> if (target is TextLayer && cornerAnchorCanvas != null) {
+                                    val curCanvas = toCanvas(curScreen)
+                                    val curVec = curCanvas - cornerAnchorCanvas
+                                    val curProj = (curVec.x * cornerDiagVec.x + curVec.y * cornerDiagVec.y) / cornerDiagLenSq
+                                    val minRatio = maxOf(0.03f, 6f / startFontSize.coerceAtLeast(6f))
+                                    val ratio = (curProj / cornerStartTouchProj).coerceIn(minRatio, 40f)
+                                    val nextX = cornerAnchorCanvas.x + (startLayerX - cornerAnchorCanvas.x) * ratio
+                                    val nextY = cornerAnchorCanvas.y + (startLayerY - cornerAnchorCanvas.y) * ratio
+                                    val sx = startScaleX * ratio
+                                    val sy = startScaleY * ratio
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY; liveScaleX = sx; liveScaleY = sy
+                                    } else {
+                                        onTransformLayer(nextX, nextY, sx, sy, null)
+                                    }
+                                }
+                                ActiveHandle.TEXT_BOX_WIDTH -> if (target is TextLayer) {
+                                    val deltaCanvas = (curScreen - downScreen) / currentScale
+                                    val localDx = deltaCanvas.x * axisXx + deltaCanvas.y * axisXy
+                                    val absSx = abs(startScaleX).coerceAtLeast(0.05f)
+                                    val absSy = abs(startScaleY).coerceAtLeast(0.05f)
+                                    val minBoxW = maxOf(target.fontSize * 1.15f, 36f)
+                                    val nextW = (startWidth + localDx / absSx).coerceAtLeast(minBoxW)
+                                    val nextH = CanvasRenderer.measureTextLayerHeight(target.copy(width = nextW))
+                                    val shiftLocalX = (nextW - startWidth) * absSx * 0.5f
+                                    val shiftLocalY = (nextH - startTextHeight) * absSy * 0.5f
+                                    val nextX = startLayerX + axisXx * shiftLocalX + axisYx * shiftLocalY
+                                    val nextY = startLayerY + axisXy * shiftLocalX + axisYy * shiftLocalY
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX
+                                        liveY = nextY
+                                        liveTextWidth = nextW
+                                        liveTextHeight = nextH
+                                    } else {
+                                        onTransformLayer(nextX, nextY, null, null, null)
+                                        onUpdateTextBox(nextW, null)
+                                    }
+                                }
+                                ActiveHandle.TEXT_BOX_WIDTH_LEFT -> if (target is TextLayer) {
+                                    val deltaCanvas = (curScreen - downScreen) / currentScale
+                                    val localDx = -(deltaCanvas.x * axisXx + deltaCanvas.y * axisXy)
+                                    val absSx = abs(startScaleX).coerceAtLeast(0.05f)
+                                    val minWordW = CanvasRenderer.measureMinWordWidth(target)
+                                    val nextW = (startWidth + localDx / absSx).coerceAtLeast(maxOf(minWordW, 48f))
+                                    val deltaDocW = nextW - startWidth
+                                    val shiftPx = deltaDocW * absSx * 0.5f
+                                    onTransformLayer(
+                                        startLayerX - axisXx * shiftPx,
+                                        startLayerY - axisXy * shiftPx,
+                                        null, null, null
+                                    )
+                                    onUpdateTextBox(nextW, null)
+                                }
+                                ActiveHandle.RESIZE_CORNER -> if (target != null && cornerAnchorCanvas != null) {
+                                    val curCanvas = toCanvas(curScreen)
+                                    val curVec = curCanvas - cornerAnchorCanvas
+                                    val curProj = (curVec.x * cornerDiagVec.x + curVec.y * cornerDiagVec.y) / cornerDiagLenSq
+                                    val minRatio = maxOf(0.02f, 16f / startWidth.coerceAtLeast(16f), 16f / target.height.coerceAtLeast(16f))
+                                    val ratio = (curProj / cornerStartTouchProj).coerceIn(minRatio, 30f)
+                                    val nextX = cornerAnchorCanvas.x + (startLayerX - cornerAnchorCanvas.x) * ratio
+                                    val nextY = cornerAnchorCanvas.y + (startLayerY - cornerAnchorCanvas.y) * ratio
+                                    val sx = startScaleX * ratio
+                                    val sy = startScaleY * ratio
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY; liveScaleX = sx; liveScaleY = sy
+                                    } else {
+                                        onTransformLayer(nextX, nextY, sx, sy, null)
+                                    }
+                                }
+                                ActiveHandle.RESIZE_RIGHT -> if (target != null) {
+                                    val deltaCanvas = (curScreen - downScreen) / currentScale
+                                    val localDx = deltaCanvas.x * axisXx + deltaCanvas.y * axisXy
+                                    val signX = if (startScaleX < 0f) -1f else 1f
+                                    val l0 = startTightLocal?.let { minOf(it.left * startScaleX, it.right * startScaleX) } ?: (-startWidth * abs(startScaleX) * 0.5f)
+                                    val r0 = startTightLocal?.let { maxOf(it.left * startScaleX, it.right * startScaleX) } ?: (startWidth * abs(startScaleX) * 0.5f)
+                                    val w0 = (r0 - l0).coerceAtLeast(1f)
+                                    val newW = (w0 + localDx).coerceAtLeast(16f)
+                                    val ratio = (newW / w0).coerceAtLeast(0.02f)
+                                    val shiftLocalX = l0 * (1f - ratio)
+                                    val nextX = startLayerX + axisXx * shiftLocalX
+                                    val nextY = startLayerY + axisXy * shiftLocalX
+                                    val nextScaleX = signX * (abs(startScaleX) * ratio).coerceAtLeast(0.02f)
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY; liveScaleX = nextScaleX
+                                    } else {
+                                        onTransformLayer(nextX, nextY, nextScaleX, null, null)
+                                    }
+                                }
+                                ActiveHandle.RESIZE_LEFT -> if (target != null) {
+                                    val deltaCanvas = (curScreen - downScreen) / currentScale
+                                    val localDx = -(deltaCanvas.x * axisXx + deltaCanvas.y * axisXy)
+                                    val signX = if (startScaleX < 0f) -1f else 1f
+                                    val l0 = startTightLocal?.let { minOf(it.left * startScaleX, it.right * startScaleX) } ?: (-startWidth * abs(startScaleX) * 0.5f)
+                                    val r0 = startTightLocal?.let { maxOf(it.left * startScaleX, it.right * startScaleX) } ?: (startWidth * abs(startScaleX) * 0.5f)
+                                    val w0 = (r0 - l0).coerceAtLeast(1f)
+                                    val newW = (w0 + localDx).coerceAtLeast(16f)
+                                    val ratio = (newW / w0).coerceAtLeast(0.02f)
+                                    val shiftLocalX = r0 * (1f - ratio)
+                                    val nextX = startLayerX + axisXx * shiftLocalX
+                                    val nextY = startLayerY + axisXy * shiftLocalX
+                                    val nextScaleX = signX * (abs(startScaleX) * ratio).coerceAtLeast(0.02f)
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY; liveScaleX = nextScaleX
+                                    } else {
+                                        onTransformLayer(nextX, nextY, nextScaleX, null, null)
+                                    }
+                                }
+                                ActiveHandle.RESIZE_BOTTOM -> if (target != null) {
+                                    val deltaCanvas = (curScreen - downScreen) / currentScale
+                                    val localDy = deltaCanvas.x * axisYx + deltaCanvas.y * axisYy
+                                    val signY = if (startScaleY < 0f) -1f else 1f
+                                    val t0 = startTightLocal?.let { minOf(it.top * startScaleY, it.bottom * startScaleY) } ?: (-target.height * abs(startScaleY) * 0.5f)
+                                    val b0 = startTightLocal?.let { maxOf(it.top * startScaleY, it.bottom * startScaleY) } ?: (target.height * abs(startScaleY) * 0.5f)
+                                    val h0 = (b0 - t0).coerceAtLeast(1f)
+                                    val newH = (h0 + localDy).coerceAtLeast(16f)
+                                    val ratio = (newH / h0).coerceAtLeast(0.02f)
+                                    val shiftLocalY = t0 * (1f - ratio)
+                                    val nextX = startLayerX + axisYx * shiftLocalY
+                                    val nextY = startLayerY + axisYy * shiftLocalY
+                                    val nextScaleY = signY * (abs(startScaleY) * ratio).coerceAtLeast(0.02f)
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY; liveScaleY = nextScaleY
+                                    } else {
+                                        onTransformLayer(nextX, nextY, null, nextScaleY, null)
+                                    }
+                                }
+                                ActiveHandle.ROTATE -> if (target != null) {
+                                    val curAngle = Math.toDegrees(
+                                        atan2((curScreen.y - centerScreen.y).toDouble(), (curScreen.x - centerScreen.x).toDouble())
+                                    ).toFloat()
+                                    val deltaDeg = curAngle - startPointerAngle
+                                    var nextRot = (startRot + deltaDeg) % 360f
+                                    val cardinals = floatArrayOf(-180f, -90f, 0f, 90f, 180f, 270f)
+                                    for (c in cardinals) {
+                                        if (abs(nextRot - c) < 2.2f) { nextRot = c; break }
+                                    }
+                                    val effDeltaRad = Math.toRadians((nextRot - startRot).toDouble())
+                                    val dCos = cos(effDeltaRad).toFloat()
+                                    val dSin = sin(effDeltaRad).toFloat()
+                                    val relX = startLayerX - tightCenterCanvas.x
+                                    val relY = startLayerY - tightCenterCanvas.y
+                                    val nextX = tightCenterCanvas.x + relX * dCos - relY * dSin
+                                    val nextY = tightCenterCanvas.y + relX * dSin + relY * dCos
+                                    liveRotationDeg = nextRot
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY; liveRotation = nextRot
+                                    } else {
+                                        onTransformLayer(nextX, nextY, null, null, nextRot)
+                                    }
+                                }
+                                ActiveHandle.PERSPECTIVE_TL,
+                                ActiveHandle.PERSPECTIVE_TR,
+                                ActiveHandle.PERSPECTIVE_BR,
+                                ActiveHandle.PERSPECTIVE_BL,
+                                ActiveHandle.PERSPECTIVE_EDGE_T,
+                                ActiveHandle.PERSPECTIVE_EDGE_R,
+                                ActiveHandle.PERSPECTIVE_EDGE_B,
+                                ActiveHandle.PERSPECTIVE_EDGE_L,
+                                ActiveHandle.PERSPECTIVE_MESH -> if (target != null) {
+                                    val lw = target.width.coerceAtLeast(1f)
+                                    val lh = if (target is TextLayer) {
+                                        maxOf(target.height, CanvasRenderer.measureTextLayerHeight(target))
+                                    } else target.height.coerceAtLeast(1f)
+                                    val sx = if (abs(target.scaleX) > 0.05f) target.scaleX else 1f
+                                    val sy = if (abs(target.scaleY) > 0.05f) target.scaleY else 1f
+                                    val curC = toCanvas(curScreen)
+                                    val relX = curC.x - target.x
+                                    val relY = curC.y - target.y
+                                    val lx = relX * axisXx + relY * axisXy
+                                    val ly = relX * axisYx + relY * axisYy
+                                    val nx = (lx / (lw * sx) + 0.5f).coerceIn(-3.5f, 4.5f)
+                                    val ny = (ly / (lh * sy) + 0.5f).coerceIn(-3.5f, 4.5f)
+
+                                    livePerspDragScreen = curScreen
+                                    livePerspNormPt = Offset(nx, ny)
+
+                                    val base = target.perspective
+                                    when (mode) {
+                                        ActiveHandle.PERSPECTIVE_MESH -> {
+                                            if (activeWarpMeshIdx in 0..15) {
+                                                val mesh = base.resolvedMeshPoints().toMutableList()
+                                                mesh[activeWarpMeshIdx * 2] = nx
+                                                mesh[activeWarpMeshIdx * 2 + 1] = ny
+                                                val updated = base.copy(
+                                                    enabled = true,
+                                                    mode = PerspectiveMode.FREE_WARP,
+                                                    tlX = mesh[0], tlY = mesh[1],
+                                                    trX = mesh[6], trY = mesh[7],
+                                                    blX = mesh[24], blY = mesh[25],
+                                                    brX = mesh[30], brY = mesh[31],
+                                                    meshPoints = mesh
+                                                )
+                                                onUpdatePerspective(updated)
+                                            }
+                                        }
+                                        ActiveHandle.PERSPECTIVE_EDGE_T,
+                                        ActiveHandle.PERSPECTIVE_EDGE_R,
+                                        ActiveHandle.PERSPECTIVE_EDGE_B,
+                                        ActiveHandle.PERSPECTIVE_EDGE_L -> {
+                                            val deltaC = (curScreen - downScreen) / currentScale
+                                            val dlx = (deltaC.x * axisXx + deltaC.y * axisXy) / (lw * sx)
+                                            val dly = (deltaC.x * axisYx + deltaC.y * axisYy) / (lh * sy)
+                                            val edgeIdx = when (mode) {
+                                                ActiveHandle.PERSPECTIVE_EDGE_T -> 0
+                                                ActiveHandle.PERSPECTIVE_EDGE_R -> 1
+                                                ActiveHandle.PERSPECTIVE_EDGE_B -> 2
+                                                else -> 3
+                                            }
+                                            val updated = PerspectiveWarpEngine.applySkewEdgeDrag(perspStartConfig, edgeIdx, dlx, dly)
+                                            if (PerspectiveWarpEngine.isValidQuad(updated)) {
+                                                onUpdatePerspective(updated)
+                                            }
+                                        }
+                                        else -> {
+                                            val cornerIdx = when (mode) {
+                                                ActiveHandle.PERSPECTIVE_TL -> 0
+                                                ActiveHandle.PERSPECTIVE_TR -> 1
+                                                ActiveHandle.PERSPECTIVE_BR -> 2
+                                                else -> 3
+                                            }
+                                            val updated = if (base.mode == PerspectiveMode.PERSPECTIVE) {
+                                                PerspectiveWarpEngine.applySymmetricalPerspectiveDrag(base, cornerIdx, nx, ny)
+                                            } else {
+                                                when (cornerIdx) {
+                                                    0 -> base.copy(enabled = true, tlX = nx, tlY = ny, meshPoints = emptyList())
+                                                    1 -> base.copy(enabled = true, trX = nx, trY = ny, meshPoints = emptyList())
+                                                    2 -> base.copy(enabled = true, brX = nx, brY = ny, meshPoints = emptyList())
+                                                    else -> base.copy(enabled = true, blX = nx, blY = ny, meshPoints = emptyList())
+                                                }
+                                            }
+                                            if (PerspectiveWarpEngine.isValidQuad(updated)) {
+                                                onUpdatePerspective(updated)
+                                            }
+                                        }
+                                    }
+                                }
+                                ActiveHandle.BEZIER_LAYER_ANCHOR -> if (target is BezierLayer && activeBezierLayerNodeIdx in target.nodes.indices) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val layerLeft = target.x - lw / 2f
+                                    val layerTop = target.y - lh / 2f
+                                    val curC = toCanvas(curScreen)
+                                    val nx = ((curC.x - layerLeft) / lw).coerceIn(-0.15f, 1.15f)
+                                    val ny = ((curC.y - layerTop) / lh).coerceIn(-0.15f, 1.15f)
+                                    onUpdateBezierLayer { bl ->
+                                        if (activeBezierLayerNodeIdx !in bl.nodes.indices) return@onUpdateBezierLayer bl
+                                        val old = bl.nodes[activeBezierLayerNodeIdx]
+                                        val dx = nx - old.x
+                                        val dy = ny - old.y
+                                        val next = bl.nodes.toMutableList()
+                                        next[activeBezierLayerNodeIdx] = old.copy(
+                                            x = nx, y = ny,
+                                            c1x = old.c1x + dx, c1y = old.c1y + dy,
+                                            c2x = old.c2x + dx, c2y = old.c2y + dy
+                                        )
+                                        bl.copy(nodes = next)
+                                    }
+                                }
+                                ActiveHandle.BEZIER_PEN_DRAG_NEW,
+                                ActiveHandle.BEZIER_CONVERT_DRAG -> if (target is BezierLayer) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val layerLeft = target.x - lw / 2f
+                                    val layerTop = target.y - lh / 2f
+                                    val curC = toCanvas(curScreen)
+                                    val cx = ((curC.x - layerLeft) / lw).coerceIn(-0.4f, 1.4f)
+                                    val cy = ((curC.y - layerTop) / lh).coerceIn(-0.4f, 1.4f)
+                                    onUpdateBezierLayer { bl ->
+                                        if (activeBezierLayerNodeIdx !in bl.nodes.indices) return@onUpdateBezierLayer bl
+                                        val old = bl.nodes[activeBezierLayerNodeIdx]
+                                        val next = bl.nodes.toMutableList()
+                                        next[activeBezierLayerNodeIdx] = old.copy(
+                                            c2x = cx, c2y = cy,
+                                            c1x = 2f * old.x - cx, c1y = 2f * old.y - cy,
+                                            isSmooth = true
+                                        )
+                                        bl.copy(nodes = next)
+                                    }
+                                }
+                                ActiveHandle.BEZIER_FREEFORM_DRAW -> if (target is BezierLayer) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val layerLeft = target.x - lw / 2f
+                                    val layerTop = target.y - lh / 2f
+                                    val curC = toCanvas(curScreen)
+                                    val nx = ((curC.x - layerLeft) / lw).coerceIn(-0.25f, 1.25f)
+                                    val ny = ((curC.y - layerTop) / lh).coerceIn(-0.25f, 1.25f)
+                                    val last = freeformPenNormPts.lastOrNull()
+                                    if (last == null || hypot(nx - last.x, ny - last.y) > 0.018f) {
+                                        freeformPenNormPts = freeformPenNormPts + Offset(nx, ny)
+                                    }
+                                }
+                                ActiveHandle.BEZIER_LAYER_C1 -> if (target is BezierLayer && activeBezierLayerNodeIdx in target.nodes.indices) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val layerLeft = target.x - lw / 2f
+                                    val layerTop = target.y - lh / 2f
+                                    val curC = toCanvas(curScreen)
+                                    val cx = ((curC.x - layerLeft) / lw).coerceIn(-0.35f, 1.35f)
+                                    val cy = ((curC.y - layerTop) / lh).coerceIn(-0.35f, 1.35f)
+                                    val breakSym = currentBezierEditAction == 5
+                                    onUpdateBezierLayer { bl ->
+                                        if (activeBezierLayerNodeIdx !in bl.nodes.indices) return@onUpdateBezierLayer bl
+                                        val old = bl.nodes[activeBezierLayerNodeIdx]
+                                        val next = bl.nodes.toMutableList()
+                                        next[activeBezierLayerNodeIdx] = if (old.isSmooth && !breakSym) {
+                                            old.copy(c1x = cx, c1y = cy, c2x = 2f * old.x - cx, c2y = 2f * old.y - cy)
+                                        } else {
+                                            old.copy(c1x = cx, c1y = cy, isSmooth = false)
+                                        }
+                                        bl.copy(nodes = next)
+                                    }
+                                }
+                                ActiveHandle.BEZIER_LAYER_C2 -> if (target is BezierLayer && activeBezierLayerNodeIdx in target.nodes.indices) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val layerLeft = target.x - lw / 2f
+                                    val layerTop = target.y - lh / 2f
+                                    val curC = toCanvas(curScreen)
+                                    val cx = ((curC.x - layerLeft) / lw).coerceIn(-0.35f, 1.35f)
+                                    val cy = ((curC.y - layerTop) / lh).coerceIn(-0.35f, 1.35f)
+                                    val breakSym = currentBezierEditAction == 5
+                                    onUpdateBezierLayer { bl ->
+                                        if (activeBezierLayerNodeIdx !in bl.nodes.indices) return@onUpdateBezierLayer bl
+                                        val old = bl.nodes[activeBezierLayerNodeIdx]
+                                        val next = bl.nodes.toMutableList()
+                                        next[activeBezierLayerNodeIdx] = if (old.isSmooth && !breakSym) {
+                                            old.copy(c2x = cx, c2y = cy, c1x = 2f * old.x - cx, c1y = 2f * old.y - cy)
+                                        } else {
+                                            old.copy(c2x = cx, c2y = cy, isSmooth = false)
+                                        }
+                                        bl.copy(nodes = next)
+                                    }
+                                }
+                                ActiveHandle.NONE -> Unit
+                            }
+                        }
+                    }
+
+                    if (mode == ActiveHandle.MASK_BRUSH_STROKE) {
+                        onPaintRasterMaskStroke(lastBrushNorm.x, lastBrushNorm.y, lastBrushNorm.x, lastBrushNorm.y, true)
+                    } else if (mode == ActiveHandle.FILTER_BRUSH_STROKE) {
+                        onPaintFilterBrushStroke(lastBrushNorm.x, lastBrushNorm.y, lastBrushNorm.x, lastBrushNorm.y, true)
+                    } else if (mode == ActiveHandle.BEZIER_CONVERT_DRAG && !moved && target is BezierLayer) {
+                        // Single tap with Convert Point Tool -> reset handles to sharp corner
+                        onUpdateBezierLayer { bl ->
+                            if (activeBezierLayerNodeIdx !in bl.nodes.indices) return@onUpdateBezierLayer bl
+                            val old = bl.nodes[activeBezierLayerNodeIdx]
+                            val next = bl.nodes.toMutableList()
+                            next[activeBezierLayerNodeIdx] = old.copy(c1x = old.x, c1y = old.y, c2x = old.x, c2y = old.y, isSmooth = false)
+                            bl.copy(nodes = next)
+                        }
+                    } else if (mode == ActiveHandle.BEZIER_FREEFORM_DRAW && target is BezierLayer) {
+                        val fitted = fitFreeformPointsToBezierNodes(freeformPenNormPts)
+                        if (fitted.size >= 2) {
+                            onUpdateBezierLayer { bl -> bl.copy(nodes = fitted) }
+                            onSelectBezierNode(fitted.lastIndex)
+                        }
+                        freeformPenNormPts = emptyList()
+                    }
+                    } finally {
+                        isZoomPanGestureActive = false
+                        liveBrushPointerScreen = null
+                        snapVerticalPos = null
+                        snapHorizontalPos = null
+                        liveRotationDeg = null
+                        if (isDirectTransformMode) {
+                            if (moved && target != null && liveGestureLayerId == target.id) {
+                                if (mode == ActiveHandle.TEXT_FONT_SIZE && target is TextLayer) {
+                                    val ratio = (abs(liveScaleX) / abs(startScaleX).coerceAtLeast(0.001f)).coerceAtLeast(0.03f)
+                                    onCommitTextCornerResize(liveX, liveY, ratio)
+                                } else if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer && liveTextWidth > 0f) {
+                                    onTransformLayer(liveX, liveY, null, null, null)
+                                    onUpdateTextBox(liveTextWidth, null)
+                                } else {
+                                    onTransformLayer(liveX, liveY, liveScaleX, liveScaleY, liveRotation)
+                                }
+                                onEndGesture()
+                            } else if (liveGestureLayerId != null) {
+                                onEndGesture()
+                            }
+                            liveGestureLayerId = null
+                            liveTextWidth = 0f
+                            liveTextHeight = 0f
+                            dragCacheBuildJob?.cancel()
+                            dragCache = null
+                            dragCacheUnavailable = false
+                            if (moved) {
+                                preparedDragCache = null
+                                staticCanvasBitmap = null
+                            }
+                        } else if (shouldBatchNonTransform) {
+                            onEndGesture()
+                        }
+                        freeformPenNormPts = emptyList()
+                        activePerspPin = ActiveHandle.NONE
+                        activeWarpMeshIdx = -1
+                        livePerspDragScreen = null
+                        livePerspNormPt = null
+                    }
+
+                    val canDoubleTapText = target is TextLayer || (target is BezierLayer && target.textOnPathEnabled)
+                    val canDoubleTapPen = target is ShapeLayer || target is VectorLayer || (target is BezierLayer && !target.textOnPathEnabled)
+                    if (!moved && (canDoubleTapText || canDoubleTapPen) && mode == ActiveHandle.MOVE) {
+                        val now = System.currentTimeMillis()
+                        if (lastTapLayerId == target!!.id && (now - lastTapTime) < 380L) {
+                            if (canDoubleTapText) {
+                                onEditTextLayer(target.id)
+                            } else {
+                                onEditShapeOrVectorAsPenTool(target.id)
+                            }
+                            lastTapLayerId = null
+                            lastTapTime = 0L
+                        } else {
+                            lastTapLayerId = target.id
+                            lastTapTime = now
+                        }
+                    }
+                }
+            }
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(layerInteractionModifier)
+        ) {
+            // Soft elevation shadow behind active canvas frame
+            val shadowPad = 3.dp.toPx()
+            drawRect(
+                color = Color(0x4D000000),
+                topLeft = Offset(artboardOrigin.x + shadowPad, artboardOrigin.y + shadowPad),
+                size = Size(artboardScreenW, artboardScreenH)
+            )
+
+            // 1. PixelLab Light Checkerboard strictly clipped inside canvas bounds when Transparent (single GPU shader call)
+            if (project.background is CanvasBackground.Transparent) {
+                drawIntoCanvas { composeCanvas ->
+                    val native = composeCanvas.nativeCanvas
+                    native.save()
+                    native.clipRect(
+                        artboardOrigin.x,
+                        artboardOrigin.y,
+                        artboardOrigin.x + artboardScreenW,
+                        artboardOrigin.y + artboardScreenH
+                    )
+                    native.translate(artboardOrigin.x, artboardOrigin.y)
+                    native.drawRect(0f, 0f, artboardScreenW, artboardScreenH, checkerPaint)
+                    native.restore()
+                }
+            } else {
+                drawRect(Color.Black, topLeft = artboardOrigin, size = Size(artboardScreenW, artboardScreenH))
+            }
+
+            // 2. Render composition (observe previewRevision, filterRevision, embossRevision, decodeRevision)
+            @Suppress("UNUSED_EXPRESSION")
+            previewRevision
+            @Suppress("UNUSED_EXPRESSION")
+            filterRevision
+            @Suppress("UNUSED_EXPRESSION")
+            embossRevision
+            @Suppress("UNUSED_EXPRESSION")
+            decodeRevision
+            val activeDragCache = dragCache
+            val activeLiveId = liveGestureLayerId
+            drawIntoCanvas { composeCanvas ->
+                val native = composeCanvas.nativeCanvas
+                native.save()
+                native.translate(artboardOrigin.x, artboardOrigin.y)
+                native.scale(totalScale, totalScale)
+                if (activeLiveId != null && liveTextWidth > 0f) {
+                    val renderProject = project.copy(
+                        layers = project.layers.map { l ->
+                            if (l.id == activeLiveId && l is TextLayer) {
+                                l.copy(x = liveX, y = liveY, width = liveTextWidth, height = liveTextHeight)
+                            } else l
+                        }
+                    )
+                    CanvasRenderer.renderProject(native, renderProject)
+                } else if (activeDragCache != null && activeLiveId != null) {
+                    CanvasRenderer.renderWithDragCache(
+                        canvas = native,
+                        state = project,
+                        cache = activeDragCache,
+                        liveX = liveX,
+                        liveY = liveY,
+                        liveScaleX = liveScaleX,
+                        liveScaleY = liveScaleY,
+                        liveRotation = liveRotation
+                    )
+                } else if (activeLiveId != null) {
+                    val renderProject = project.copy(
+                        layers = project.layers.map { l ->
+                            if (l.id == activeLiveId) l.withTransform(liveX, liveY, liveScaleX, liveScaleY, liveRotation) else l
+                        }
+                    )
+                    CanvasRenderer.renderProject(
+                        canvas = native,
+                        state = renderProject,
+                        bitmapMaxDim = 1080,
+                        synchronous = false
+                    )
+                } else {
+                    @Suppress("UNUSED_EXPRESSION")
+                    refinedZoomRevision
+                    val bmp = staticCanvasBitmap
+                    if (userZoom > 1.25f && !isZoomPanGestureActive && project.layers.size <= 18) {
+                        val renderProj = if (hideTracedId != null) {
+                            project.copy(layers = project.layers.map { if (it.id == hideTracedId) it.withCommon(isVisible = false) else it })
+                        } else project
+                        val cwF = project.canvasWidth.toFloat().coerceAtLeast(1f)
+                        val chF = project.canvasHeight.toFloat().coerceAtLeast(1f)
+                        val invScale = 1f / totalScale.coerceAtLeast(0.01f)
+                        scratchRectF.set(
+                            ((-artboardOrigin.x) * invScale).coerceIn(0f, cwF),
+                            ((-artboardOrigin.y) * invScale).coerceIn(0f, chF),
+                            ((size.width - artboardOrigin.x) * invScale).coerceIn(0f, cwF),
+                            ((size.height - artboardOrigin.y) * invScale).coerceIn(0f, chF)
+                        )
+                        native.clipRect(scratchRectF)
+                        val zoomMaxDim = (maxOf(project.canvasWidth, project.canvasHeight) * userZoom)
+                            .roundToInt().coerceIn(BitmapUtils.MAX_PREVIEW_DIM, GpuTextureLimits.maxTextureSize.coerceAtMost(4096))
+                        CanvasRenderer.renderProject(
+                            canvas = native,
+                            state = renderProj,
+                            bitmapMaxDim = zoomMaxDim,
+                            synchronous = false,
+                            viewportZoom = userZoom,
+                            visibleCanvasRect = scratchRectF
+                        )
+                    } else if (bmp != null && !bmp.isRecycled) {
+                        scratchRectF.set(0f, 0f, project.canvasWidth.toFloat(), project.canvasHeight.toFloat())
+                        GpuTextureLimits.drawTiledBitmap(native, bmp, scratchRectF, staticBlitPaint, scratchRect, scratchTileDstRectF)
+                    } else {
+                        CanvasRenderer.renderProject(
+                            canvas = native,
+                            state = project,
+                            bitmapMaxDim = 1080,
+                            synchronous = false
+                        )
+                    }
+                }
+                native.restore()
+            }
+
+            // 3. Live freehand draw stroke preview
+            if (isDrawMode && activeStrokePoints.isNotEmpty() && !drawIsEraser) {
+                val path = Path()
+                val first = canvasToScreen(Offset(activeStrokePoints[0].x, activeStrokePoints[0].y))
+                path.moveTo(first.x, first.y)
+                for (i in 1 until activeStrokePoints.size) {
+                    val pt = canvasToScreen(Offset(activeStrokePoints[i].x, activeStrokePoints[i].y))
+                    path.lineTo(pt.x, pt.y)
+                }
+                drawPath(
+                    path = path,
+                    color = Color(drawColor),
+                    style = Stroke(width = (drawSize * totalScale).coerceAtLeast(2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+
+            // Crisp 1dp #444444 canvas outline
+            drawRect(
+                color = LumaColors.CanvasOutline,
+                topLeft = artboardOrigin,
+                size = Size(artboardScreenW, artboardScreenH),
+                style = Stroke(width = 1.dp.toPx())
+            )
+
+            // 4. Thin white Grid Guides & Magnet Snap lines
+            if (isGridEnabled) {
+                gridConfig.customHorizontal.forEachIndexed { idx, frac ->
+                    val gy = artboardOrigin.y + frac * artboardScreenH
+                    val isSel = selectedGuideHorizontal == true && selectedGuideIndex == idx
+                    drawLine(
+                        color = if (isSel) Color(0xFF2680EB) else Color(0x99FFFFFF),
+                        start = Offset(artboardOrigin.x, gy),
+                        end = Offset(artboardOrigin.x + artboardScreenW, gy),
+                        strokeWidth = if (isSel) 2.5f else 1.1f
+                    )
+                }
+                gridConfig.customVertical.forEachIndexed { idx, frac ->
+                    val gx = artboardOrigin.x + frac * artboardScreenW
+                    val isSel = selectedGuideHorizontal == false && selectedGuideIndex == idx
+                    drawLine(
+                        color = if (isSel) Color(0xFF2680EB) else Color(0x99FFFFFF),
+                        start = Offset(gx, artboardOrigin.y),
+                        end = Offset(gx, artboardOrigin.y + artboardScreenH),
+                        strokeWidth = if (isSel) 2.5f else 1.1f
+                    )
+                }
+            }
+
+            if (gridConfig.magnetEnabled) {
+                snapVerticalPos?.let { vx ->
+                    val sx = artboardOrigin.x + vx * totalScale
+                    drawLine(Color(0xFF2680EB), Offset(sx, artboardOrigin.y), Offset(sx, artboardOrigin.y + artboardScreenH), 2.5f)
+                }
+                snapHorizontalPos?.let { hy ->
+                    val sy = artboardOrigin.y + hy * totalScale
+                    drawLine(Color(0xFF2680EB), Offset(artboardOrigin.x, sy), Offset(artboardOrigin.x + artboardScreenW, sy), 2.5f)
+                }
+            }
+
+            // 5. Selection Bounding Box & Handles (or Mask / Bezier Interactive Overlay)
+            val rawSelected = project.selectedLayer
+            val selected = if (rawSelected != null && rawSelected.id == activeLiveId) {
+                if (rawSelected is TextLayer && liveTextWidth > 0f) {
+                    rawSelected.copy(x = liveX, y = liveY, width = liveTextWidth, height = liveTextHeight)
+                } else {
+                    rawSelected.withTransform(liveX, liveY, liveScaleX, liveScaleY, liveRotation)
+                }
+            } else rawSelected
+            if (selected != null && selected.isVisible && !isDrawMode && !isLiquifyInteractive) {
+                val drawShapeM = layerShapeMask(selected)
+                val drawBezierM = layerBezierMask(selected)
+                if (isPerspectiveEditMode) {
+                    val p = selected.perspective
+                    val lw = selected.width.coerceAtLeast(1f)
+                    val lh = if (selected is TextLayer) {
+                        maxOf(selected.height, CanvasRenderer.measureTextLayerHeight(selected))
+                    } else selected.height.coerceAtLeast(1f)
+                    val rad = Math.toRadians(selected.rotation.toDouble())
+                    val cs = cos(rad).toFloat(); val sn = sin(rad).toFloat()
+                    fun pinScr(nx: Float, ny: Float): Offset {
+                        val lx = (-0.5f + nx) * lw * selected.scaleX
+                        val ly = (-0.5f + ny) * lh * selected.scaleY
+                        val cx = selected.x + lx * cs - ly * sn
+                        val cy = selected.y + lx * sn + ly * cs
+                        return canvasToScreen(Offset(cx, cy))
+                    }
+                    if (p.mode == PerspectiveMode.FREE_WARP) {
+                        val mesh = p.resolvedMeshPoints()
+                        // Smooth Catmull-Rom 3x3 spline grid wireframe
+                        for (rowStep in 0..3) {
+                            val v = rowStep / 3f
+                            val splineRow = Path()
+                            for (s in 0..24) {
+                                val u = s / 24f
+                                val pt = PerspectiveWarpEngine.evalMeshPoint(mesh, u, v)
+                                val scr = pinScr(pt.x, pt.y)
+                                if (s == 0) splineRow.moveTo(scr.x, scr.y) else splineRow.lineTo(scr.x, scr.y)
+                            }
+                            drawPath(splineRow, Color(0x88222222), style = Stroke(width = 2.dp.toPx()))
+                            drawPath(splineRow, Color(0xCCFFFFFF), style = Stroke(width = 1.dp.toPx()))
+                        }
+                        for (colStep in 0..3) {
+                            val u = colStep / 3f
+                            val splineCol = Path()
+                            for (s in 0..24) {
+                                val v = s / 24f
+                                val pt = PerspectiveWarpEngine.evalMeshPoint(mesh, u, v)
+                                val scr = pinScr(pt.x, pt.y)
+                                if (s == 0) splineCol.moveTo(scr.x, scr.y) else splineCol.lineTo(scr.x, scr.y)
+                            }
+                            drawPath(splineCol, Color(0x88222222), style = Stroke(width = 2.dp.toPx()))
+                            drawPath(splineCol, Color(0xCCFFFFFF), style = Stroke(width = 1.dp.toPx()))
+                        }
+                        for (mIdx in 0 until 16) {
+                            val pt = pinScr(mesh[mIdx * 2], mesh[mIdx * 2 + 1])
+                            val isAct = activePerspPin == ActiveHandle.PERSPECTIVE_MESH && activeWarpMeshIdx == mIdx
+                            val r = if (mIdx in listOf(0, 3, 12, 15)) 9.dp.toPx() else 6.5.dp.toPx()
+                            drawCircle(Color(0x88000000), radius = r + 1.5.dp.toPx(), center = pt)
+                            drawCircle(if (isAct) Color(0xFF2680EB) else Color.White, radius = r, center = pt, style = Stroke(width = 2.2.dp.toPx()))
+                            if (isAct) drawCircle(Color(0xFF38BDF8), radius = 3.5.dp.toPx(), center = pt)
+                        }
+                    } else {
+                        val pTL = pinScr(p.tlX, p.tlY)
+                        val pTR = pinScr(p.trX, p.trY)
+                        val pBR = pinScr(p.brX, p.brY)
+                        val pBL = pinScr(p.blX, p.blY)
+                        val gridMat = android.graphics.Matrix()
+                        val unitRect = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
+                        val dstQuad = floatArrayOf(pTL.x, pTL.y, pTR.x, pTR.y, pBR.x, pBR.y, pBL.x, pBL.y)
+                        if (gridMat.setPolyToPoly(unitRect, 0, dstQuad, 0, 4)) {
+                            val ptBuf = FloatArray(4)
+                            for (step in 1..3) {
+                                val t = step * 0.25f
+                                ptBuf[0] = 0f; ptBuf[1] = t; ptBuf[2] = 1f; ptBuf[3] = t
+                                gridMat.mapPoints(ptBuf)
+                                drawLine(Color(0x88222222), Offset(ptBuf[0], ptBuf[1]), Offset(ptBuf[2], ptBuf[3]), strokeWidth = 2.dp.toPx())
+                                drawLine(Color(0x99FFFFFF), Offset(ptBuf[0], ptBuf[1]), Offset(ptBuf[2], ptBuf[3]), strokeWidth = 1.dp.toPx())
+                                ptBuf[0] = t; ptBuf[1] = 0f; ptBuf[2] = t; ptBuf[3] = 1f
+                                gridMat.mapPoints(ptBuf)
+                                drawLine(Color(0x88222222), Offset(ptBuf[0], ptBuf[1]), Offset(ptBuf[2], ptBuf[3]), strokeWidth = 2.dp.toPx())
+                                drawLine(Color(0x99FFFFFF), Offset(ptBuf[0], ptBuf[1]), Offset(ptBuf[2], ptBuf[3]), strokeWidth = 1.dp.toPx())
+                            }
+                        }
+                        val qPath = Path().apply {
+                            moveTo(pTL.x, pTL.y); lineTo(pTR.x, pTR.y); lineTo(pBR.x, pBR.y); lineTo(pBL.x, pBL.y); close()
+                        }
+                        drawPath(qPath, Color(0x88222222), style = Stroke(width = 2.4.dp.toPx()))
+                        drawPath(qPath, Color(0xCCFFFFFF), style = Stroke(width = 1.2.dp.toPx()))
+                        val ringR = 10.dp.toPx()
+                        listOf(pTL, pTR, pBR, pBL).forEachIndexed { idx, pt ->
+                            val isActivePin = (idx == 0 && activePerspPin == ActiveHandle.PERSPECTIVE_TL) ||
+                                (idx == 1 && activePerspPin == ActiveHandle.PERSPECTIVE_TR) ||
+                                (idx == 2 && activePerspPin == ActiveHandle.PERSPECTIVE_BR) ||
+                                (idx == 3 && activePerspPin == ActiveHandle.PERSPECTIVE_BL)
+                            drawCircle(Color(0x66000000), radius = ringR + 2.dp.toPx(), center = pt, style = Stroke(width = 2.dp.toPx()))
+                            drawCircle(
+                                color = if (isActivePin) Color(0xFF2680EB) else Color(0xDDFFFFFF),
+                                radius = ringR,
+                                center = pt,
+                                style = Stroke(width = 2.4.dp.toPx())
+                            )
+                        }
+                        if (p.mode == PerspectiveMode.SKEW) {
+                            val midPts = listOf(
+                                ActiveHandle.PERSPECTIVE_EDGE_T to Offset((pTL.x + pTR.x) / 2f, (pTL.y + pTR.y) / 2f),
+                                ActiveHandle.PERSPECTIVE_EDGE_R to Offset((pTR.x + pBR.x) / 2f, (pTR.y + pBR.y) / 2f),
+                                ActiveHandle.PERSPECTIVE_EDGE_B to Offset((pBL.x + pBR.x) / 2f, (pBL.y + pBR.y) / 2f),
+                                ActiveHandle.PERSPECTIVE_EDGE_L to Offset((pTL.x + pBL.x) / 2f, (pTL.y + pBL.y) / 2f)
+                            )
+                            val dr = 7.dp.toPx()
+                            midPts.forEach { (hEnum, mp) ->
+                                val isActEdge = activePerspPin == hEnum
+                                val diamond = Path().apply {
+                                    moveTo(mp.x, mp.y - dr); lineTo(mp.x + dr, mp.y); lineTo(mp.x, mp.y + dr); lineTo(mp.x - dr, mp.y); close()
+                                }
+                                drawPath(diamond, if (isActEdge) Color(0xFF2680EB) else Color(0xFF38BDF8))
+                                drawPath(diamond, Color.White, style = Stroke(width = 1.6.dp.toPx()))
+                            }
+                        }
+                    }
+
+                    // Offset Loupe / Precision Crosshair Reticle above active finger during corner/warp drag
+                    val dragScr = livePerspDragScreen
+                    if (dragScr != null) {
+                        val loupeR = 26.dp.toPx()
+                        val loupeCenter = Offset(dragScr.x, (dragScr.y - 68.dp.toPx()).coerceAtLeast(loupeR + 8.dp.toPx()))
+                        drawLine(Color(0x6638BDF8), dragScr, Offset(loupeCenter.x, loupeCenter.y + loupeR), strokeWidth = 1.4.dp.toPx())
+                        drawCircle(Color(0xD90A0A0A), radius = loupeR, center = loupeCenter)
+                        drawCircle(Color(0xFF38BDF8), radius = loupeR, center = loupeCenter, style = Stroke(width = 2.dp.toPx()))
+                        val ch = 9.dp.toPx()
+                        drawLine(Color.White, Offset(loupeCenter.x - ch, loupeCenter.y), Offset(loupeCenter.x + ch, loupeCenter.y), strokeWidth = 1.4.dp.toPx())
+                        drawLine(Color.White, Offset(loupeCenter.x, loupeCenter.y - ch), Offset(loupeCenter.x, loupeCenter.y + ch), strokeWidth = 1.4.dp.toPx())
+                        livePerspNormPt?.let { np ->
+                            drawIntoCanvas { c ->
+                                val lp = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                    color = android.graphics.Color.WHITE
+                                    textSize = 9.5.sp.toPx()
+                                    textAlign = AndroidPaint.Align.CENTER
+                                }
+                                c.nativeCanvas.drawText("${(np.x * 100).roundToInt()},${(np.y * 100).roundToInt()}%", loupeCenter.x, loupeCenter.y - 12.dp.toPx(), lp)
+                            }
+                        }
+                    }
+                } else if (isBezierLayerEditMode && selected is BezierLayer) {
+                    val lw = selected.width * abs(selected.scaleX)
+                    val lh = selected.height * abs(selected.scaleY)
+                    val layerLeft = selected.x - lw / 2f
+                    val layerTop = selected.y - lh / 2f
+
+                    // Live Freeform Pen preview stroke
+                    if (freeformPenNormPts.size >= 2) {
+                        val fPath = Path()
+                        freeformPenNormPts.forEachIndexed { i, pt ->
+                            val s = canvasToScreen(Offset(layerLeft + pt.x * lw, layerTop + pt.y * lh))
+                            if (i == 0) fPath.moveTo(s.x, s.y) else fPath.lineTo(s.x, s.y)
+                        }
+                        drawPath(fPath, Color(0xFF38BDF8), style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+
+                    // Photoshop-style crisp blue Bezier wireframe + tangent handles + square anchor nodes
+                    if (selected.nodes.size >= 2) {
+                        val wirePath = Path()
+                        selected.nodes.forEachIndexed { i, n ->
+                            val a = canvasToScreen(Offset(layerLeft + n.x * lw, layerTop + n.y * lh))
+                            if (i == 0) {
+                                wirePath.moveTo(a.x, a.y)
+                            } else {
+                                val p = selected.nodes[i - 1]
+                                val pc2 = canvasToScreen(Offset(layerLeft + p.c2x * lw, layerTop + p.c2y * lh))
+                                val nc1 = canvasToScreen(Offset(layerLeft + n.c1x * lw, layerTop + n.c1y * lh))
+                                wirePath.cubicTo(pc2.x, pc2.y, nc1.x, nc1.y, a.x, a.y)
+                            }
+                        }
+                        drawPath(wirePath, Color(0xCC2680EB), style = Stroke(width = 1.6.dp.toPx()))
+                    }
+
+                    val sqHalf = 5.5.dp.toPx()
+                    val hRad = 4.5.dp.toPx()
+                    selected.nodes.forEachIndexed { idx, n ->
+                        val anchor = canvasToScreen(Offset(layerLeft + n.x * lw, layerTop + n.y * lh))
+                        val c1 = canvasToScreen(Offset(layerLeft + n.c1x * lw, layerTop + n.c1y * lh))
+                        val c2 = canvasToScreen(Offset(layerLeft + n.c2x * lw, layerTop + n.c2y * lh))
+                        val isSel = idx == selectedBezierNodeIdx
+
+                        if (hypot(c1.x - anchor.x, c1.y - anchor.y) > 4f) {
+                            drawLine(Color(0xDD38BDF8), anchor, c1, strokeWidth = 1.4.dp.toPx())
+                            drawCircle(Color(0xFF2680EB), radius = hRad, center = c1)
+                            drawCircle(Color.White, radius = hRad, center = c1, style = Stroke(1.4.dp.toPx()))
+                        }
+                        if (hypot(c2.x - anchor.x, c2.y - anchor.y) > 4f) {
+                            drawLine(Color(0xDD38BDF8), anchor, c2, strokeWidth = 1.4.dp.toPx())
+                            drawCircle(Color(0xFF2680EB), radius = hRad, center = c2)
+                            drawCircle(Color.White, radius = hRad, center = c2, style = Stroke(1.4.dp.toPx()))
+                        }
+
+                        drawRect(
+                            color = if (isSel) Color(0xFF2680EB) else Color.White,
+                            topLeft = Offset(anchor.x - sqHalf, anchor.y - sqHalf),
+                            size = Size(sqHalf * 2f, sqHalf * 2f)
+                        )
+                        drawRect(
+                            color = if (isSel) Color.White else Color(0xFF2680EB),
+                            topLeft = Offset(anchor.x - sqHalf, anchor.y - sqHalf),
+                            size = Size(sqHalf * 2f, sqHalf * 2f),
+                            style = Stroke(width = 1.6.dp.toPx())
+                        )
+                    }
+                } else if (isMaskEditMode && drawShapeM != null && drawBezierM != null) {
+                    val lw = (selected.width * abs(selected.scaleX)).coerceAtLeast(1f)
+                    val lh = ((if (selected is TextLayer) maxOf(selected.height, CanvasRenderer.measureTextLayerHeight(selected)) else selected.height) * abs(selected.scaleY)).coerceAtLeast(1f)
+                    val mRad = Math.toRadians(selected.rotation.toDouble())
+                    val mCos = cos(mRad).toFloat(); val mSin = sin(mRad).toFloat()
+                    fun maskNormScr(nx: Float, ny: Float): Offset {
+                        val lx = (nx - 0.5f) * lw
+                        val ly = (ny - 0.5f) * lh
+                        return canvasToScreen(Offset(selected.x + lx * mCos - ly * mSin, selected.y + lx * mSin + ly * mCos))
+                    }
+
+                    if (maskEditMode == 2) {
+                        // Brush Mask outline box around layer
+                        val corners = computeLayerScreenCorners(selected) { canvasToScreen(it) }
+                        val boxPath = Path().apply {
+                            moveTo(corners[0].x, corners[0].y); lineTo(corners[1].x, corners[1].y)
+                            lineTo(corners[2].x, corners[2].y); lineTo(corners[3].x, corners[3].y); close()
+                        }
+                        drawPath(boxPath, Color(0x8838BDF8), style = Stroke(width = 1.5.dp.toPx()))
+                    } else if (maskEditTabIsBezier || maskEditMode == 1) {
+                        val pts = drawBezierM.points
+                        if (pts.size >= 2) {
+                            val n = pts.size
+                            val bPath = Path()
+                            if (n == 2 || !drawBezierM.isClosed) {
+                                val p0 = maskNormScr(pts[0].x, pts[0].y)
+                                bPath.moveTo(p0.x, p0.y)
+                                for (i in 1 until n) {
+                                    val prev = maskNormScr(pts[i - 1].x, pts[i - 1].y)
+                                    val curr = maskNormScr(pts[i].x, pts[i].y)
+                                    bPath.quadraticTo(prev.x, prev.y, (prev.x + curr.x) * 0.5f, (prev.y + curr.y) * 0.5f)
+                                }
+                                val pLast = maskNormScr(pts.last().x, pts.last().y)
+                                bPath.lineTo(pLast.x, pLast.y)
+                                if (drawBezierM.isClosed) bPath.close()
+                            } else {
+                                val s0 = maskNormScr(pts[n - 1].x, pts[n - 1].y)
+                                val s1 = maskNormScr(pts[0].x, pts[0].y)
+                                bPath.moveTo((s0.x + s1.x) * 0.5f, (s0.y + s1.y) * 0.5f)
+                                for (i in 0 until n) {
+                                    val c = maskNormScr(pts[i].x, pts[i].y)
+                                    val nxPt = maskNormScr(pts[(i + 1) % n].x, pts[(i + 1) % n].y)
+                                    bPath.quadraticTo(c.x, c.y, (c.x + nxPt.x) * 0.5f, (c.y + nxPt.y) * 0.5f)
+                                }
+                                bPath.close()
+                            }
+                            drawPath(bPath, LumaColors.NeonCyan, style = Stroke(2.4f))
+                        }
+                        pts.forEachIndexed { idx, pt ->
+                            val scr = maskNormScr(pt.x, pt.y)
+                            val sel = idx == selectedBezierIndex
+                            drawCircle(if (sel) LumaColors.NeonCyan else Color.White, radius = 12f, center = scr)
+                            drawCircle(LumaColors.ElectricBlue, radius = 7f, center = scr)
+                        }
+                    } else if (drawShapeM.type != ShapeMaskType.NONE) {
+                        val m = drawShapeM
+                        val mCenter = maskNormScr(m.centerX, m.centerY)
+                        val mResize = maskNormScr(m.centerX + m.width / 2f, m.centerY + m.height / 2f)
+                        val mRotate = maskNormScr(m.centerX + m.width / 2f, m.centerY - m.height / 2f)
+                        val mFeather = maskNormScr(m.centerX, m.centerY - m.height / 2f - m.feather * 0.35f)
+                        val mTop = maskNormScr(m.centerX, m.centerY - m.height / 2f)
+                        val mTl = maskNormScr(m.centerX - m.width / 2f, m.centerY - m.height / 2f)
+                        val mTr = maskNormScr(m.centerX + m.width / 2f, m.centerY - m.height / 2f)
+                        val mBr = maskNormScr(m.centerX + m.width / 2f, m.centerY + m.height / 2f)
+                        val mBl = maskNormScr(m.centerX - m.width / 2f, m.centerY + m.height / 2f)
+                        val mRectPath = Path().apply {
+                            moveTo(mTl.x, mTl.y); lineTo(mTr.x, mTr.y); lineTo(mBr.x, mBr.y); lineTo(mBl.x, mBl.y); close()
+                        }
+                        drawPath(mRectPath, LumaColors.NeonCyan, style = Stroke(width = 2.2f))
+                        drawLine(Color(0xFFFDE047), mTop, mFeather, strokeWidth = 2.5f)
+                        drawCircle(Color(0xFFFDE047), radius = 12f, center = mFeather)
+                        drawCircle(Color.White, radius = 10f, center = mCenter)
+                        drawCircle(LumaColors.ElectricBlue, radius = 6f, center = mCenter)
+                        drawCircle(LumaColors.NeonCyan, radius = 11f, center = mResize)
+                        drawCircle(LumaColors.ElectricBlue, radius = 11f, center = mRotate)
+                    }
+                } else {
+                    val corners = computeLayerScreenCorners(selected) { canvasToScreen(it) }
+                    selectionBoxPath.reset()
+                    selectionBoxPath.moveTo(corners[0].x, corners[0].y)
+                    selectionBoxPath.lineTo(corners[1].x, corners[1].y)
+                    selectionBoxPath.lineTo(corners[2].x, corners[2].y)
+                    selectionBoxPath.lineTo(corners[3].x, corners[3].y)
+                    selectionBoxPath.close()
+                    val boxPath = selectionBoxPath
+                    val borderStroke = 1.5.dp.toPx()
+                    val borderColor = if (selected.isLocked) Color(0xFFF59E0B) else Color(0xFFE0E0E0)
+                    // Subtle dark outer stroke + crisp 1.5dp light-grey/white border
+                    drawPath(path = boxPath, color = Color(0x88000000), style = Stroke(width = borderStroke + 1.4.dp.toPx()))
+                    drawPath(path = boxPath, color = borderColor, style = Stroke(width = borderStroke))
+
+                    if (!selected.isLocked) {
+                        val topMid = Offset((corners[0].x + corners[1].x) / 2f, (corners[0].y + corners[1].y) / 2f)
+                        val rightMid = Offset((corners[1].x + corners[2].x) / 2f, (corners[1].y + corners[2].y) / 2f)
+                        val leftMid = Offset((corners[3].x + corners[0].x) / 2f, (corners[3].y + corners[0].y) / 2f)
+                        val bottomMid = Offset((corners[2].x + corners[3].x) / 2f, (corners[2].y + corners[3].y) / 2f)
+                        val wScreen = hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y)
+                        val hScreen = hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y)
+                        val circleR = 6.5.dp.toPx() // 13dp solid white circle handle
+
+                        if (selected is TextLayer) {
+                            // Exact PixelLab Text Selection: Bottom-Left white circle (Scale) + Right vertical white pill (Wrap Width)
+                            drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = corners[3])
+                            drawCircle(Color.White, radius = circleR, center = corners[3])
+
+                            if (hScreen >= 20.dp.toPx()) {
+                                val vEdge = corners[2] - corners[1]
+                                val vLen = hypot(vEdge.x, vEdge.y).coerceAtLeast(1f)
+                                val pillDir = Offset(vEdge.x / vLen, vEdge.y / vLen)
+                                val pillHalf = (minOf(10.dp.toPx(), vLen * 0.30f)).coerceAtLeast(4.dp.toPx())
+                                val pStart = rightMid - pillDir * pillHalf
+                                val pEnd = rightMid + pillDir * pillHalf
+                                drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
+                                drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
+                            }
+                        } else {
+                            // Exact PixelLab Image/Shape Selection: Bottom-Right white circle (Scale) + Right & Bottom pills (Stretch)
+                            drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = corners[2])
+                            drawCircle(Color.White, radius = circleR, center = corners[2])
+
+                            val edgeMin = 44.dp.toPx()
+                            val crossMin = 24.dp.toPx()
+                            if (hScreen >= edgeMin && wScreen >= crossMin) {
+                                val vEdge = corners[2] - corners[1]
+                                val vLen = hypot(vEdge.x, vEdge.y).coerceAtLeast(1f)
+                                val pillDir = Offset(vEdge.x / vLen, vEdge.y / vLen)
+                                val pillHalf = (minOf(10.dp.toPx(), vLen * 0.25f)).coerceAtLeast(4.dp.toPx())
+                                val pStart = rightMid - pillDir * pillHalf
+                                val pEnd = rightMid + pillDir * pillHalf
+                                drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
+                                drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
+                            }
+                            if (wScreen >= edgeMin && hScreen >= crossMin) {
+                                val hEdge = corners[2] - corners[3]
+                                val hLen = hypot(hEdge.x, hEdge.y).coerceAtLeast(1f)
+                                val pillDir = Offset(hEdge.x / hLen, hEdge.y / hLen)
+                                val pillHalf = (minOf(10.dp.toPx(), hLen * 0.25f)).coerceAtLeast(4.dp.toPx())
+                                val pStart = bottomMid - pillDir * pillHalf
+                                val pEnd = bottomMid + pillDir * pillHalf
+                                drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
+                                drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
+                            }
+                        }
+
+                        // 3. Bottom-center curved rotate arc (◡) neatly anchored outward from bottom edge
+                        val (rotCenter, outAngleDeg) = computeBottomCenterRotateHandle(corners, topMid, bottomMid, rotateArcOffsetPx)
+                        val arcR = 9.5.dp.toPx()
+                        val arcRect = Rect(rotCenter.x - arcR, rotCenter.y - arcR, rotCenter.x + arcR, rotCenter.y + arcR)
+                        val arcStart = outAngleDeg - 70f
+                        drawArc(
+                            color = Color(0x99000000),
+                            startAngle = arcStart,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = arcRect.topLeft,
+                            size = arcRect.size,
+                            style = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = Color.White,
+                            startAngle = arcStart,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = arcRect.topLeft,
+                            size = arcRect.size,
+                            style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                }
+            }
+
+            // 5b. Live circular brush outline indicator when painting Mask Brush or Filter Brush
+            val vPrev = vectorizePreview
+            if (vPrev != null && vPrev.paths.isNotEmpty() && selected is ImageLayer) {
+                val vl = VectorLayer(
+                    x = selected.x,
+                    y = selected.y,
+                    width = selected.width,
+                    height = selected.height,
+                    scaleX = selected.scaleX,
+                    scaleY = selected.scaleY,
+                    rotation = selected.rotation,
+                    opacity = selected.opacity,
+                    perspective = selected.perspective,
+                    paths = vPrev.paths,
+                    sourceWidth = vPrev.width,
+                    sourceHeight = vPrev.height
+                )
+                drawIntoCanvas { c ->
+                    val nc = c.nativeCanvas
+                    nc.save()
+                    nc.translate(artboardOrigin.x, artboardOrigin.y)
+                    nc.scale(totalScale, totalScale)
+                    CanvasRenderer.drawLayer(nc, vl, 1080, synchronous = true)
+                    nc.restore()
+                }
+            }
+            val showMaskBrushRing = isMaskEditMode && maskEditMode == 2 && selected != null
+            val showFilterBrushRing = isFilterBrushInteractive
+            if (showMaskBrushRing || showFilterBrushRing) {
+                val activeSizeCanvas = if (showFilterBrushRing) {
+                    if (isFilterBrushGlobal) filterBrushSize else filterBrushSize * abs(selected?.scaleX ?: 1f)
+                } else {
+                    maskBrushSize * abs(selected?.scaleX ?: 1f)
+                }
+                val ringRadiusPx = ((activeSizeCanvas * 0.5f) * totalScale).coerceIn(6f, 260f)
+                val ringCenter = liveBrushPointerScreen ?: if (selected != null && !(showFilterBrushRing && isFilterBrushGlobal)) {
+                    canvasToScreen(Offset(selected.x, selected.y))
+                } else {
+                    canvasToScreen(Offset(project.canvasWidth / 2f, project.canvasHeight / 2f))
+                }
+                drawCircle(Color(0x88000000), radius = ringRadiusPx + 1.5.dp.toPx(), center = ringCenter, style = Stroke(width = 2.dp.toPx()))
+                drawCircle(
+                    color = if (showFilterBrushRing) Color(0xFF38BDF8) else Color.White,
+                    radius = ringRadiusPx,
+                    center = ringCenter,
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+            }
+
+            // 6. Photoshop Graduated Rulers along top & left edges
+            if (isRulerEnabled) {
+                drawPhotoshopRulers(
+                    rulerThickPx = rulerThickPx,
+                    artboardOrigin = artboardOrigin,
+                    totalScale = totalScale,
+                    canvasWidth = project.canvasWidth,
+                    canvasHeight = project.canvasHeight,
+                    unit = rulerUnit,
+                    selectedLayer = project.selectedLayer
+                )
+            }
+        }
+
+        // Fluid Zoom Mode overlay placed ABOVE all layer handlers when isZoomMode == true
+        // Uses centroid-anchored zero-slop gesture handling + double-tap toggle + compact zoom bar
+        if (isZoomMode) {
+            var lastZoomTapMs by remember { mutableLongStateOf(0L) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(project.projectId) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            zoomAnimJob?.cancel()
+                            var totalMove = 0f
+                            var multi = false
+                            var prevPressed = 1
+                            try {
+                                isZoomPanGestureActive = true
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.count { it.pressed }
+                                    if (pressed == 0) break
+                                    if (pressed >= 2) multi = true
+                                    val sameFingerCount = (pressed == prevPressed)
+                                    prevPressed = pressed
+                                    val zoomFactor = if (pressed >= 2 && sameFingerCount) event.calculateZoom() else 1f
+                                    val panDelta = if (sameFingerCount) event.calculatePan() else Offset.Zero
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    totalMove += panDelta.getDistance()
+                                    if (sameFingerCount && centroid != Offset.Unspecified && (abs(zoomFactor - 1f) > 0.0005f || panDelta.getDistance() > 0.2f)) {
+                                        applyPinchZoomAndPan(zoomFactor, panDelta, centroid)
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } finally {
+                                isZoomPanGestureActive = false
+                            }
+                            if (!multi && totalMove < 10f) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastZoomTapMs < 320L) {
+                                    lastZoomTapMs = 0L
+                                    if (userZoom > 1.05f || userZoom < 0.95f) {
+                                        animateZoomTo(1f, null)
+                                    } else {
+                                        animateZoomTo(2f, down.position)
+                                    }
+                                } else {
+                                    lastZoomTapMs = now
+                                }
+                            }
+                        }
+                    }
+            )
+        }
+
+        // Thin PixelLab-style scroll indicators along right & bottom edges when zoomed in
+        if (userZoom > 1.01f && viewportSize.width > 0 && viewportSize.height > 0) {
+            val vpW = viewportSize.width.toFloat()
+            val vpH = viewportSize.height.toFloat()
+            val contentW = maxOf(vpW, artboardScreenW)
+            val contentH = maxOf(vpH, artboardScreenH)
+            if (contentW > vpW + 2f) {
+                val hThumbFrac = (vpW / contentW).coerceIn(0.12f, 0.92f)
+                val hScrollRange = (contentW - vpW)
+                val hPosFrac = ((-artboardOrigin.x) / hScrollRange).coerceIn(0f, 1f)
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .height(3.dp)
+                ) {
+                    val thumbW = size.width * hThumbFrac
+                    val thumbX = (size.width - thumbW) * hPosFrac
+                    drawRoundRect(
+                        color = Color(0x88FFFFFF),
+                        topLeft = Offset(thumbX, 0f),
+                        size = Size(thumbW, size.height),
+                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                    )
+                }
+            }
+            if (contentH > vpH + 2f) {
+                val vThumbFrac = (vpH / contentH).coerceIn(0.12f, 0.92f)
+                val vScrollRange = (contentH - vpH)
+                val vPosFrac = ((-artboardOrigin.y) / vScrollRange).coerceIn(0f, 1f)
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(vertical = 8.dp, horizontal = 3.dp)
+                        .width(3.dp)
+                ) {
+                    val thumbH = size.height * vThumbFrac
+                    val thumbY = (size.height - thumbH) * vPosFrac
+                    drawRoundRect(
+                        color = Color(0x88FFFFFF),
+                        topLeft = Offset(0f, thumbY),
+                        size = Size(size.width, thumbH),
+                        cornerRadius = CornerRadius(size.width / 2f, size.width / 2f)
+                    )
+                }
+            }
+        }
+
+        // Top-left clickable Ruler Unit corner box
+        if (isRulerEnabled) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .size(20.dp)
+                    .background(Color(0xFF222222))
+                    .border(0.5.dp, Color(0xFF444444))
+                    .clickable { showRulerUnitMenu = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = rulerUnit.shortLabel,
+                    color = Color(0xFFCCCCCC),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                DropdownMenu(
+                    expanded = showRulerUnitMenu,
+                    onDismissRequest = { showRulerUnitMenu = false },
+                    containerColor = Color(0xFF222222)
+                ) {
+                    RulerUnit.entries.forEach { u ->
+                        val active = u == rulerUnit
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "${u.label} (${u.shortLabel})",
+                                    color = if (active) Color(0xFF2680EB) else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = LumaLabIcons.Ruler,
+                                    contentDescription = null,
+                                    tint = if (active) Color(0xFF2680EB) else Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            trailingIcon = if (active) {
+                                {
+                                    Icon(
+                                        imageVector = LumaLabIcons.Check,
+                                        contentDescription = "Active",
+                                        tint = Color(0xFF2680EB),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                showRulerUnitMenu = false
+                                onSelectRulerUnit(u)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        liveRotationDeg?.let { deg ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .background(Color(0xCC000000))
+                    .border(1.dp, LumaColors.Divider)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text("${deg.roundToInt()}°", color = LumaColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawRotatedPill(
+    center: Offset,
+    w: Float,
+    h: Float,
+    rotationDeg: Float
+) {
+    rotate(degrees = rotationDeg, pivot = center) {
+        val r = minOf(w, h) / 2f
+        val pad = 1.dp.toPx()
+        drawRoundRect(
+            color = Color(0x88000000),
+            topLeft = Offset(center.x - w / 2f - pad, center.y - h / 2f - pad),
+            size = Size(w + pad * 2f, h + pad * 2f),
+            cornerRadius = CornerRadius(r + pad, r + pad)
+        )
+        drawRoundRect(
+            color = Color.White,
+            topLeft = Offset(center.x - w / 2f, center.y - h / 2f),
+            size = Size(w, h),
+            cornerRadius = CornerRadius(r, r)
+        )
+    }
+}
+
+private fun computeBottomCenterRotateHandle(
+    corners: List<Offset>,
+    topMid: Offset,
+    bottomMid: Offset,
+    offsetPx: Float
+): Pair<Offset, Float> {
+    val outVec = bottomMid - topMid
+    val outLen = hypot(outVec.x, outVec.y)
+    val (nx, ny) = if (outLen > 0.5f) {
+        outVec.x / outLen to outVec.y / outLen
+    } else {
+        val edge = corners[2] - corners[3]
+        val eLen = hypot(edge.x, edge.y).coerceAtLeast(1f)
+        (-edge.y / eLen) to (edge.x / eLen)
+    }
+    val pt = Offset(bottomMid.x + nx * offsetPx, bottomMid.y + ny * offsetPx)
+    val angleDeg = Math.toDegrees(atan2(ny.toDouble(), nx.toDouble())).toFloat()
+    return pt to angleDeg
+}
+
+private fun DrawScope.drawPhotoshopRulers(
+    rulerThickPx: Float,
+    artboardOrigin: Offset,
+    totalScale: Float,
+    canvasWidth: Int,
+    canvasHeight: Int,
+    unit: RulerUnit,
+    selectedLayer: CanvasLayer?
+) {
+    val bg = Color(0xFF1A1A1A)
+    val tickCol = Color(0xFFCCCCCC)
+    val borderCol = Color(0xFF333333)
+    val guideBlue = Color(0xFF2680EB)
+    val labelPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFCCCCCC.toInt()
+        textSize = 8.5.dp.toPx()
+    }
+
+    fun pxToUnit(px: Float, canvasDim: Int): Float = when (unit) {
+        RulerUnit.PIXELS -> px
+        RulerUnit.INCHES -> px / 300f
+        RulerUnit.CENTIMETERS -> (px / 300f) * 2.54f
+        RulerUnit.MILLIMETERS -> (px / 300f) * 25.4f
+        RulerUnit.POINTS -> (px / 300f) * 72f
+        RulerUnit.PICAS -> (px / 300f) * 6f
+        RulerUnit.PERCENT -> (px / canvasDim.coerceAtLeast(1).toFloat()) * 100f
+    }
+
+    fun unitToPx(uVal: Float, canvasDim: Int): Float = when (unit) {
+        RulerUnit.PIXELS -> uVal
+        RulerUnit.INCHES -> uVal * 300f
+        RulerUnit.CENTIMETERS -> (uVal / 2.54f) * 300f
+        RulerUnit.MILLIMETERS -> (uVal / 25.4f) * 300f
+        RulerUnit.POINTS -> (uVal / 72f) * 300f
+        RulerUnit.PICAS -> (uVal / 6f) * 300f
+        RulerUnit.PERCENT -> (uVal / 100f) * canvasDim.coerceAtLeast(1).toFloat()
+    }
+
+    fun pickMajorStep(pxPerScreenTarget: Float, canvasDim: Int): Float {
+        val rawUnitSpan = pxToUnit(pxPerScreenTarget / totalScale.coerceAtLeast(0.05f), canvasDim).coerceAtLeast(0.01f)
+        val candidates = floatArrayOf(0.1f, 0.25f, 0.5f, 1f, 2f, 5f, 10f, 20f, 25f, 50f, 100f, 200f, 250f, 500f, 1000f, 2000f)
+        return candidates.firstOrNull { it >= rawUnitSpan } ?: 2000f
+    }
+
+    fun fmtLabel(v: Float): String = if (abs(v - v.roundToInt()) < 0.05f) {
+        v.roundToInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", v)
+    }
+
+    // 1. Top Horizontal Ruler
+    drawRect(bg, Offset(rulerThickPx, 0f), Size((size.width - rulerThickPx).coerceAtLeast(0f), rulerThickPx))
+    drawLine(borderCol, Offset(rulerThickPx, rulerThickPx), Offset(size.width, rulerThickPx), 1.dp.toPx())
+
+    selectedLayer?.let { l ->
+        val hw = (l.width * abs(l.scaleX)) / 2f
+        val x1 = (artboardOrigin.x + (l.x - hw) * totalScale).coerceIn(rulerThickPx, size.width)
+        val x2 = (artboardOrigin.x + (l.x + hw) * totalScale).coerceIn(rulerThickPx, size.width)
+        if (x2 > x1) {
+            drawRect(guideBlue.copy(alpha = 0.26f), Offset(x1, 0f), Size(x2 - x1, rulerThickPx))
+        }
+        drawLine(guideBlue, Offset(x1, 0f), Offset(x1, rulerThickPx), 1.5.dp.toPx())
+        drawLine(guideBlue, Offset(x2, 0f), Offset(x2, rulerThickPx), 1.5.dp.toPx())
+    }
+
+    val targetPxSpacing = 62.dp.toPx()
+    val hMajor = pickMajorStep(targetPxSpacing, canvasWidth)
+    val hMinor = hMajor / 5f
+    val minUnitX = floor(pxToUnit((rulerThickPx - artboardOrigin.x) / totalScale, canvasWidth) / hMajor) * hMajor
+    val maxUnitX = ceil(pxToUnit((size.width - artboardOrigin.x) / totalScale, canvasWidth) / hMajor) * hMajor
+    var ux = minUnitX
+    var safety = 0
+    while (ux <= maxUnitX + hMinor * 0.5f && safety < 600) {
+        safety++
+        val sx = artboardOrigin.x + unitToPx(ux, canvasWidth) * totalScale
+        if (sx >= rulerThickPx && sx <= size.width) {
+            val isMajor = abs((ux / hMajor) - (ux / hMajor).roundToInt()) < 0.08f
+            val tickLen = if (isMajor) rulerThickPx * 0.52f else rulerThickPx * 0.26f
+            drawLine(tickCol, Offset(sx, rulerThickPx - tickLen), Offset(sx, rulerThickPx), 1f)
+            if (isMajor) {
+                drawIntoCanvas { c ->
+                    c.nativeCanvas.drawText(fmtLabel(ux), sx + 2.dp.toPx(), rulerThickPx * 0.42f, labelPaint)
+                }
+            }
+        }
+        ux += hMinor
+    }
+
+    // 2. Left Vertical Ruler
+    drawRect(bg, Offset(0f, rulerThickPx), Size(rulerThickPx, (size.height - rulerThickPx).coerceAtLeast(0f)))
+    drawLine(borderCol, Offset(rulerThickPx, rulerThickPx), Offset(rulerThickPx, size.height), 1.dp.toPx())
+
+    selectedLayer?.let { l ->
+        val hh = (l.height * abs(l.scaleY)) / 2f
+        val y1 = (artboardOrigin.y + (l.y - hh) * totalScale).coerceIn(rulerThickPx, size.height)
+        val y2 = (artboardOrigin.y + (l.y + hh) * totalScale).coerceIn(rulerThickPx, size.height)
+        if (y2 > y1) {
+            drawRect(guideBlue.copy(alpha = 0.26f), Offset(0f, y1), Size(rulerThickPx, y2 - y1))
+        }
+        drawLine(guideBlue, Offset(0f, y1), Offset(rulerThickPx, y1), 1.5.dp.toPx())
+        drawLine(guideBlue, Offset(0f, y2), Offset(rulerThickPx, y2), 1.5.dp.toPx())
+    }
+
+    val vMajor = pickMajorStep(targetPxSpacing, canvasHeight)
+    val vMinor = vMajor / 5f
+    val minUnitY = floor(pxToUnit((rulerThickPx - artboardOrigin.y) / totalScale, canvasHeight) / vMajor) * vMajor
+    val maxUnitY = ceil(pxToUnit((size.height - artboardOrigin.y) / totalScale, canvasHeight) / vMajor) * vMajor
+    var uy = minUnitY
+    safety = 0
+    while (uy <= maxUnitY + vMinor * 0.5f && safety < 600) {
+        safety++
+        val sy = artboardOrigin.y + unitToPx(uy, canvasHeight) * totalScale
+        if (sy >= rulerThickPx && sy <= size.height) {
+            val isMajor = abs((uy / vMajor) - (uy / vMajor).roundToInt()) < 0.08f
+            val tickLen = if (isMajor) rulerThickPx * 0.52f else rulerThickPx * 0.26f
+            drawLine(tickCol, Offset(rulerThickPx - tickLen, sy), Offset(rulerThickPx, sy), 1f)
+            if (isMajor) {
+                drawIntoCanvas { c ->
+                    val nc = c.nativeCanvas
+                    nc.save()
+                    nc.rotate(-90f, rulerThickPx * 0.44f, sy - 2.dp.toPx())
+                    nc.drawText(fmtLabel(uy), rulerThickPx * 0.44f, sy - 2.dp.toPx(), labelPaint)
+                    nc.restore()
+                }
+            }
+        }
+        uy += vMinor
+    }
+}
+
+private fun computePixelLabLayerCanvasCorners(layer: CanvasLayer): List<Offset> {
+    if (layer is TextLayer) {
+        val tight = CanvasRenderer.computeLocalTightBounds(layer)
+        val padX = (layer.fontSize * 0.14f).coerceIn(8f, 20f)
+        val padY = (layer.fontSize * 0.10f).coerceIn(6f, 16f)
+        val x1 = (tight.left - padX) * layer.scaleX
+        val x2 = (tight.right + padX) * layer.scaleX
+        val y1 = (tight.top - padY) * layer.scaleY
+        val y2 = (tight.bottom + padY) * layer.scaleY
+        val l = minOf(x1, x2)
+        val r = maxOf(x1, x2)
+        val t = minOf(y1, y2)
+        val b = maxOf(y1, y2)
+        val rad = Math.toRadians(layer.rotation.toDouble())
+        val cs = cos(rad).toFloat()
+        val sn = sin(rad).toFloat()
+        fun rotPt(lx: Float, ly: Float) = Offset(
+            layer.x + lx * cs - ly * sn,
+            layer.y + lx * sn + ly * cs
+        )
+        return listOf(
+            rotPt(l, t),
+            rotPt(r, t),
+            rotPt(r, b),
+            rotPt(l, b)
+        )
+    }
+    return CanvasRenderer.computeWorldTightCorners(layer).map { pt -> Offset(pt.x, pt.y) }
+}
+
+private fun computeLayerScreenCorners(
+    layer: CanvasLayer,
+    canvasToScreen: (Offset) -> Offset
+): List<Offset> {
+    return computePixelLabLayerCanvasCorners(layer).map(canvasToScreen)
+}
+
+private fun layerShapeMask(layer: CanvasLayer?): ShapeMaskConfig? = when (layer) {
+    is ImageLayer -> layer.shapeMask
+    is TextLayer -> layer.shapeMask
+    is ShapeLayer -> layer.shapeMask
+    is VectorLayer -> layer.shapeMask
+    else -> null
+}
+
+private fun layerBezierMask(layer: CanvasLayer?): BezierMaskConfig? = when (layer) {
+    is ImageLayer -> layer.bezierMask
+    is TextLayer -> layer.bezierMask
+    is ShapeLayer -> layer.bezierMask
+    is VectorLayer -> layer.bezierMask
+    else -> null
+}
+
+private fun distPointToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+    val dx = bx - ax
+    val dy = by - ay
+    val lenSq = dx * dx + dy * dy
+    if (lenSq < 1e-6f) return hypot(px - ax, py - ay)
+    val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f)
+    return hypot(px - (ax + t * dx), py - (ay + t * dy))
+}
+
+private fun rdpSimplify(pts: List<Offset>, eps: Float): List<Offset> {
+    if (pts.size <= 2) return pts
+    var maxD = 0f
+    var idx = 0
+    val a = pts.first()
+    val b = pts.last()
+    for (i in 1 until pts.lastIndex) {
+        val d = distPointToSegment(pts[i].x, pts[i].y, a.x, a.y, b.x, b.y)
+        if (d > maxD) { maxD = d; idx = i }
+    }
+    return if (maxD > eps) {
+        val left = rdpSimplify(pts.subList(0, idx + 1), eps)
+        val right = rdpSimplify(pts.subList(idx, pts.size), eps)
+        left.dropLast(1) + right
+    } else {
+        listOf(a, b)
+    }
+}
+
+private fun fitFreeformPointsToBezierNodes(rawPts: List<Offset>): List<BezierNode> {
+    if (rawPts.size < 2) return emptyList()
+    val simp = rdpSimplify(rawPts, eps = 0.022f)
+    if (simp.size < 2) return emptyList()
+    return simp.mapIndexed { i, p ->
+        val prev = simp[(i - 1).coerceAtLeast(0)]
+        val next = simp[(i + 1).coerceAtMost(simp.lastIndex)]
+        val tx = (next.x - prev.x) * 0.18f
+        val ty = (next.y - prev.y) * 0.18f
+        BezierNode(
+            x = p.x, y = p.y,
+            c1x = if (i == 0) p.x else p.x - tx,
+            c1y = if (i == 0) p.y else p.y - ty,
+            c2x = if (i == simp.lastIndex) p.x else p.x + tx,
+            c2y = if (i == simp.lastIndex) p.y else p.y + ty,
+            isSmooth = true
+        )
+    }
+}

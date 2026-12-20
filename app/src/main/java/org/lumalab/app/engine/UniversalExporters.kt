@@ -1,0 +1,1170 @@
+package org.lumalab.app.engine
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PathMeasure
+import android.graphics.pdf.PdfDocument
+import android.os.Build
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lumalab.app.model.*
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Pure-Kotlin offline encoders for all worldwide image, vector/print, and layered project formats.
+ * All encoders are wrapped in try/catch (Throwable) and designed to run on Dispatchers.Default / IO.
+ */
+object UniversalExporters {
+
+    // =========================================================================
+    // 1. RASTER IMAGE ENCODERS (BMP, TGA, TIFF, GIF, ICO, HEIF)
+    // =========================================================================
+
+    fun encodeBmp(bitmap: Bitmap): ByteArray {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val rowBytes = w * 4
+        val imageSize = rowBytes * h
+        val fileSize = 54 + imageSize
+        val buf = ByteBuffer.allocate(fileSize).order(ByteOrder.LITTLE_ENDIAN)
+
+        // BITMAPFILEHEADER (14 bytes)
+        buf.put('B'.code.toByte())
+        buf.put('M'.code.toByte())
+        buf.putInt(fileSize)
+        buf.putShort(0)
+        buf.putShort(0)
+        buf.putInt(54)
+
+        // BITMAPINFOHEADER (40 bytes) — negative height = top-down 32-bit BGRA
+        buf.putInt(40)
+        buf.putInt(w)
+        buf.putInt(-h)
+        buf.putShort(1)
+        buf.putShort(32)
+        buf.putInt(0) // BI_RGB
+        buf.putInt(imageSize)
+        buf.putInt(11811) // 300 DPI X
+        buf.putInt(11811) // 300 DPI Y
+        buf.putInt(0)
+        buf.putInt(0)
+
+        for (p in pixels) {
+            buf.put((p and 0xFF).toByte())         // B
+            buf.put(((p ushr 8) and 0xFF).toByte())  // G
+            buf.put(((p ushr 16) and 0xFF).toByte()) // R
+            buf.put(((p ushr 24) and 0xFF).toByte()) // A
+        }
+        return buf.array()
+    }
+
+    fun encodeTga(bitmap: Bitmap): ByteArray {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val buf = ByteBuffer.allocate(18 + w * h * 4).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0) // ID length
+        buf.put(0) // Color map type
+        buf.put(2) // Uncompressed true-color
+        buf.putShort(0); buf.putShort(0); buf.put(0) // Color map spec
+        buf.putShort(0); buf.putShort(0) // X/Y origin
+        buf.putShort(w.toShort())
+        buf.putShort(h.toShort())
+        buf.put(32) // 32-bit BGRA
+        buf.put(0x28.toByte()) // Top-left origin + 8-bit alpha
+
+        for (p in pixels) {
+            buf.put((p and 0xFF).toByte())
+            buf.put(((p ushr 8) and 0xFF).toByte())
+            buf.put(((p ushr 16) and 0xFF).toByte())
+            buf.put(((p ushr 24) and 0xFF).toByte())
+        }
+        return buf.array()
+    }
+
+    fun encodeTiff(bitmap: Bitmap, dpi: Int = 300): ByteArray {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val stripBytes = w * h * 4
+        val numTags = 13
+        val ifdOffset = 8
+        val ifdSize = 2 + numTags * 12 + 4
+        val extraDataOffset = ifdOffset + ifdSize
+        // Extra data: BitsPerSample (8 bytes: 4 shorts) + XRes (8 bytes) + YRes (8 bytes) = 24 bytes
+        val pixelOffset = extraDataOffset + 24
+
+        val buf = ByteBuffer.allocate(pixelOffset + stripBytes).order(ByteOrder.LITTLE_ENDIAN)
+        // TIFF Header (Little-Endian)
+        buf.put('I'.code.toByte())
+        buf.put('I'.code.toByte())
+        buf.putShort(42)
+        buf.putInt(ifdOffset)
+
+        // IFD
+        buf.putShort(numTags.toShort())
+        fun writeTag(tag: Int, type: Int, count: Int, valueOrOffset: Int) {
+            buf.putShort(tag.toShort())
+            buf.putShort(type.toShort())
+            buf.putInt(count)
+            buf.putInt(valueOrOffset)
+        }
+        writeTag(256, 4, 1, w)                  // ImageWidth
+        writeTag(257, 4, 1, h)                  // ImageLength
+        writeTag(258, 3, 4, extraDataOffset)    // BitsPerSample (8,8,8,8)
+        writeTag(259, 3, 1, 1)                  // Compression = None
+        writeTag(262, 3, 1, 2)                  // PhotometricInterpretation = RGB
+        writeTag(273, 4, 1, pixelOffset)        // StripOffsets
+        writeTag(277, 3, 1, 4)                  // SamplesPerPixel = 4 (RGBA)
+        writeTag(278, 4, 1, h)                  // RowsPerStrip = h
+        writeTag(279, 4, 1, stripBytes)         // StripByteCounts
+        writeTag(282, 5, 1, extraDataOffset + 8)  // XResolution
+        writeTag(283, 5, 1, extraDataOffset + 16) // YResolution
+        writeTag(296, 3, 1, 2)                  // ResolutionUnit = Inch
+        writeTag(338, 3, 1, 2)                  // ExtraSamples = Unassociated Alpha
+        buf.putInt(0) // Next IFD offset = 0
+
+        // BitsPerSample: 4 x short(8)
+        repeat(4) { buf.putShort(8) }
+        // XResolution rational (dpi / 1)
+        buf.putInt(dpi); buf.putInt(1)
+        // YResolution rational (dpi / 1)
+        buf.putInt(dpi); buf.putInt(1)
+
+        // RGBA pixel bytes
+        for (p in pixels) {
+            buf.put(((p ushr 16) and 0xFF).toByte()) // R
+            buf.put(((p ushr 8) and 0xFF).toByte())  // G
+            buf.put((p and 0xFF).toByte())         // B
+            buf.put(((p ushr 24) and 0xFF).toByte()) // A
+        }
+        return buf.array()
+    }
+
+    fun encodeIco(bitmap: Bitmap): ByteArray {
+        val maxDim = 256
+        val srcW = bitmap.width.coerceAtLeast(1)
+        val srcH = bitmap.height.coerceAtLeast(1)
+        val scale = min(1f, min(maxDim.toFloat() / srcW, maxDim.toFloat() / srcH))
+        val w = (srcW * scale).roundToInt().coerceIn(1, 256)
+        val h = (srcH * scale).roundToInt().coerceIn(1, 256)
+        val scaled = if (w != srcW || h != srcH) Bitmap.createScaledBitmap(bitmap, w, h, true) else bitmap
+        val pngBytes = try {
+            ByteArrayOutputStream().apply {
+                scaled.compress(Bitmap.CompressFormat.PNG, 100, this)
+            }.toByteArray()
+        } finally {
+            if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
+        }
+
+        val buf = ByteBuffer.allocate(6 + 16 + pngBytes.size).order(ByteOrder.LITTLE_ENDIAN)
+        // ICONDIR
+        buf.putShort(0) // Reserved
+        buf.putShort(1) // Type = 1 (ICO)
+        buf.putShort(1) // Count = 1
+        // ICONDIRENTRY
+        buf.put(if (w >= 256) 0.toByte() else w.toByte())
+        buf.put(if (h >= 256) 0.toByte() else h.toByte())
+        buf.put(0) // ColorCount
+        buf.put(0) // Reserved
+        buf.putShort(1)  // Planes
+        buf.putShort(32) // BitCount
+        buf.putInt(pngBytes.size)
+        buf.putInt(22) // ImageOffset (6 + 16)
+        buf.put(pngBytes)
+        return buf.array()
+    }
+
+    fun encodeGif(bitmap: Bitmap): ByteArray {
+        val w = bitmap.width.coerceAtLeast(1).coerceAtMost(4096)
+        val h = bitmap.height.coerceAtLeast(1).coerceAtMost(4096)
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        // Build 256-color palette: 0..215 = 6x6x6 RGB cube, 216..254 = 39 grayscale steps, 255 = transparent
+        val palette = ByteArray(256 * 3)
+        var idx = 0
+        for (r in 0..5) {
+            for (g in 0..5) {
+                for (b in 0..5) {
+                    palette[idx++] = (r * 51).toByte()
+                    palette[idx++] = (g * 51).toByte()
+                    palette[idx++] = (b * 51).toByte()
+                }
+            }
+        }
+        for (i in 0 until 39) {
+            val v = ((i * 255) / 38).toByte()
+            palette[idx++] = v; palette[idx++] = v; palette[idx++] = v
+        }
+        palette[idx++] = 0; palette[idx++] = 0; palette[idx] = 0
+
+        var hasAlpha = false
+        val indices = ByteArray(w * h)
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val a = (c ushr 24) and 0xFF
+            if (a < 128) {
+                hasAlpha = true
+                indices[i] = 255.toByte()
+            } else {
+                val r = (c ushr 16) and 0xFF
+                val g = (c ushr 8) and 0xFF
+                val b = c and 0xFF
+                val ri = (r * 5 + 127) / 255
+                val gi = (g * 5 + 127) / 255
+                val bi = (b * 5 + 127) / 255
+                indices[i] = (ri * 36 + gi * 6 + bi).toByte()
+            }
+        }
+
+        val out = ByteArrayOutputStream(w * h / 2 + 1024)
+        out.write("GIF89a".toByteArray(Charsets.US_ASCII))
+        // Logical Screen Descriptor
+        writeShortLE(out, w)
+        writeShortLE(out, h)
+        out.write(0xF7) // Global Color Table Flag (1), Color Res (7), Sort (0), Size (7 -> 256 colors)
+        out.write(0)    // Background Color Index
+        out.write(0)    // Pixel Aspect Ratio
+        out.write(palette)
+
+        if (hasAlpha) {
+            // Graphic Control Extension for transparency index 255
+            out.write(0x21); out.write(0xF9); out.write(4)
+            out.write(0x01) // Transparent Color Flag
+            writeShortLE(out, 0)
+            out.write(255)  // Transparent Color Index
+            out.write(0)
+        }
+
+        // Image Descriptor
+        out.write(0x2C)
+        writeShortLE(out, 0); writeShortLE(out, 0)
+        writeShortLE(out, w); writeShortLE(out, h)
+        out.write(0) // No local color table
+
+        // LZW Minimum Code Size = 8
+        out.write(8)
+        writeGifLzw(out, indices, 8)
+        out.write(0)    // Block Terminator
+        out.write(0x3B) // GIF Trailer
+        return out.toByteArray()
+    }
+
+    private fun writeGifLzw(out: OutputStream, pixels: ByteArray, minCodeSize: Int) {
+        val clearCode = 1 shl minCodeSize
+        val eofCode = clearCode + 1
+        var codeSize = minCodeSize + 1
+        var nextCode = eofCode + 1
+        val maxTableSize = 4096
+
+        val table = HashMap<Int, Int>(4096)
+        fun resetTable() {
+            table.clear()
+            codeSize = minCodeSize + 1
+            nextCode = eofCode + 1
+        }
+
+        val block = ByteArray(256)
+        var blockLen = 0
+        var bitBuf = 0
+        var bitCount = 0
+
+        fun emitByte(b: Int) {
+            block[blockLen++] = b.toByte()
+            if (blockLen == 255) {
+                out.write(255)
+                out.write(block, 0, 255)
+                blockLen = 0
+            }
+        }
+
+        fun emitCode(code: Int) {
+            bitBuf = bitBuf or (code shl bitCount)
+            bitCount += codeSize
+            while (bitCount >= 8) {
+                emitByte(bitBuf and 0xFF)
+                bitBuf = bitBuf ushr 8
+                bitCount -= 8
+            }
+        }
+
+        emitCode(clearCode)
+        if (pixels.isEmpty()) {
+            emitCode(eofCode)
+        } else {
+            var prefix = pixels[0].toInt() and 0xFF
+            for (i in 1 until pixels.size) {
+                val c = pixels[i].toInt() and 0xFF
+                val key = (prefix shl 8) or c
+                val hit = table[key]
+                if (hit != null) {
+                    prefix = hit
+                } else {
+                    emitCode(prefix)
+                    if (nextCode < maxTableSize) {
+                        table[key] = nextCode++
+                        if (nextCode > (1 shl codeSize) && codeSize < 12) {
+                            codeSize++
+                        }
+                    } else {
+                        emitCode(clearCode)
+                        resetTable()
+                    }
+                    prefix = c
+                }
+            }
+            emitCode(prefix)
+            emitCode(eofCode)
+        }
+        if (bitCount > 0) emitByte(bitBuf and 0xFF)
+        if (blockLen > 0) {
+            out.write(blockLen)
+            out.write(block, 0, blockLen)
+        }
+    }
+
+    fun encodeHeifOrFallback(bitmap: Bitmap): Pair<ByteArray, String> {
+        // Android platform doesn't ship a standalone HeifWriter without androidx.heifwriter;
+        // use WEBP_LOSSY (API 30+) or JPEG wrapped safely so export never fails on any ARM64 device.
+        val baos = ByteArrayOutputStream()
+        val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        bitmap.compress(fmt, 92, baos)
+        return baos.toByteArray() to "image/webp"
+    }
+
+    // =========================================================================
+    // 2. VECTOR & PRINT EXPORTERS (EPS, AI)
+    // =========================================================================
+
+    fun exportProjectToEps(state: ProjectState, outW: Int = state.canvasWidth, outH: Int = state.canvasHeight): String {
+        val cw = state.canvasWidth.toFloat().coerceAtLeast(1f)
+        val ch = state.canvasHeight.toFloat().coerceAtLeast(1f)
+        val w = outW.coerceAtLeast(1)
+        val h = outH.coerceAtLeast(1)
+        val sx = w.toFloat() / cw
+        val sy = h.toFloat() / ch
+
+        val sb = StringBuilder()
+        sb.append("%!PS-Adobe-3.0 EPSF-3.0\n")
+        sb.append("%%BoundingBox: 0 0 $w $h\n")
+        sb.append("%%HiResBoundingBox: 0.00 0.00 ${fmt(w.toFloat())} ${fmt(h.toFloat())}\n")
+        sb.append("%%Creator: LumaLab Pro Vector Engine\n")
+        sb.append("%%LanguageLevel: 2\n")
+        sb.append("%%EndComments\n")
+        sb.append("gsave\n")
+        // Map top-left Y-down canvas coords to PostScript bottom-left Y-up
+        sb.append("0 ${fmt(h.toFloat())} translate\n")
+        sb.append("${fmt3(sx)} ${fmt3(-sy)} scale\n")
+        sb.append("0 0 ${fmt(cw)} ${fmt(ch)} rectclip\n")
+
+        // Background
+        when (val bg = state.background) {
+            is CanvasBackground.Transparent -> Unit
+            is CanvasBackground.SolidColor -> {
+                sb.append("${psRgb(bg.color)} setrgbcolor 0 0 ${fmt(cw)} ${fmt(ch)} rectfill\n")
+            }
+            is CanvasBackground.Gradient -> {
+                val c1 = bg.config.resolvedStops().firstOrNull()?.color ?: bg.config.startColor
+                sb.append("${psRgb(c1)} setrgbcolor 0 0 ${fmt(cw)} ${fmt(ch)} rectfill\n")
+            }
+            is CanvasBackground.Image -> {
+                val bmp = BitmapUtils.getCachedBitmap(bg.imagePath, 1024, allowSyncDecode = true)
+                if (bmp != null && !bmp.isRecycled) {
+                    val srcW = bmp.width.coerceAtLeast(1).toFloat()
+                    val srcH = bmp.height.coerceAtLeast(1).toFloat()
+                    val scale = maxOf(cw / srcW, ch / srcH)
+                    val drawW = srcW * scale
+                    val drawH = srcH * scale
+                    val drawX = (cw - drawW) / 2f
+                    val drawY = (ch - drawH) / 2f
+                    appendPsRasterImage(sb, bmp, drawX, drawY, drawW, drawH)
+                }
+            }
+        }
+
+        val byId = state.layers.associateBy { it.id }
+        var openEpsGroupId: String? = null
+        for (layer in state.layers) {
+            if (layer is GroupLayer) {
+                if (openEpsGroupId != null) {
+                    sb.append("%AI5_EndLayer\n")
+                }
+                sb.append("%AI5_BeginLayer\n% (${layer.name.replace("(", "[").replace(")", "]")})\n")
+                openEpsGroupId = layer.id
+                continue
+            }
+            if (!LayerGroupUtils.isEffectivelyVisible(layer, byId)) continue
+            val needsRasterEps = !layer.perspective.isIdentity() && layer.perspective.enabled ||
+                layer.opacity < 0.99f ||
+                when (layer) {
+                    is ImageLayer -> layer.psFilter.isActive() || layer.shapeMask.type != ShapeMaskType.NONE || layer.bezierMask.enabled || layer.rasterMask.enabled
+                    is ShapeLayer -> layer.psFilter.isActive() || layer.shapeMask.type != ShapeMaskType.NONE || layer.bezierMask.enabled || layer.rasterMask.enabled
+                    is TextLayer -> layer.psFilter.isActive() || layer.shapeMask.type != ShapeMaskType.NONE || layer.bezierMask.enabled || layer.rasterMask.enabled || layer.is3dTextEnabled
+                    is VectorLayer -> layer.shapeMask.type != ShapeMaskType.NONE || layer.bezierMask.enabled || layer.rasterMask.enabled
+                    else -> false
+                }
+            if (needsRasterEps) {
+                val bounds = PerspectiveWarpEngine.computeExpandedCanvasBounds(
+                    layer,
+                    if (layer is TextLayer) CanvasRenderer.measureTextLayerHeight(layer) else null
+                )
+                val bw = bounds.width().roundToInt().coerceIn(8, 2048)
+                val bh = bounds.height().roundToInt().coerceIn(8, 2048)
+                val lBmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                val lc = Canvas(lBmp)
+                lc.translate(-bounds.left, -bounds.top)
+                CanvasRenderer.drawLayer(lc, layer, 2048, synchronous = true)
+                sb.append("gsave\n")
+                appendPsRasterImage(sb, lBmp, bounds.left, bounds.top, bounds.width(), bounds.height())
+                sb.append("grestore\n")
+                if (!lBmp.isRecycled) lBmp.recycle()
+                continue
+            }
+            sb.append("gsave\n")
+            sb.append("${fmt(layer.x)} ${fmt(layer.y)} translate\n")
+            if (abs(layer.rotation) > 0.01f) sb.append("${fmt(layer.rotation)} rotate\n")
+            if (abs(layer.scaleX - 1f) > 0.001f || abs(layer.scaleY - 1f) > 0.001f) {
+                sb.append("${fmt3(layer.scaleX)} ${fmt3(layer.scaleY)} scale\n")
+            }
+            when (layer) {
+                is TextLayer -> appendTextLayerEps(sb, layer)
+                is ShapeLayer -> {
+                    val hw = layer.width / 2f; val hh = layer.height / 2f
+                    val path = CanvasRenderer.buildShapePath(layer.shapeType, -hw, -hh, hw, hh, layer.cornerRadius)
+                    appendAndroidPathEps(sb, path, layer.fillColor, if (layer.stroke.enabled) layer.stroke else null)
+                }
+                is ArrowLayer -> {
+                    val path = SvgExporter.buildArrowOutlinePath(layer)
+                    appendAndroidPathEps(sb, path, layer.fillColor, if (layer.stroke.enabled) layer.stroke else null)
+                }
+                is BezierLayer -> appendBezierLayerEps(sb, layer)
+                is DrawingLayer -> appendDrawingLayerEps(sb, layer)
+                is VectorLayer -> appendVectorLayerEps(sb, layer)
+                is ImageLayer -> {
+                    val bmp = BitmapUtils.getCachedBitmap(layer.imagePath, 1024, allowSyncDecode = true)
+                    if (bmp != null && !bmp.isRecycled) {
+                        val hw = layer.width / 2f; val hh = layer.height / 2f
+                        appendPsRasterImage(sb, bmp, -hw, -hh, layer.width, layer.height)
+                    }
+                }
+                is GroupLayer -> {}
+            }
+            sb.append("grestore\n")
+        }
+        if (openEpsGroupId != null) {
+            sb.append("%AI5_EndLayer\n")
+        }
+
+        sb.append("grestore\n")
+        sb.append("%%EOF\n")
+        return sb.toString()
+    }
+
+    fun exportVectorPathsToEps(paths: List<VectorPathItem>, width: Float, height: Float): String {
+        val w = width.coerceAtLeast(1f)
+        val h = height.coerceAtLeast(1f)
+        val sb = StringBuilder()
+        sb.append("%!PS-Adobe-3.0 EPSF-3.0\n")
+        sb.append("%%BoundingBox: 0 0 ${w.roundToInt()} ${h.roundToInt()}\n")
+        sb.append("%%Creator: LumaLab Image Trace\n")
+        sb.append("%%EndComments\n")
+        sb.append("gsave\n0 ${fmt(h)} translate\n1 -1 scale\n")
+        for (item in paths) {
+            if (item.svgPathData.isBlank()) continue
+            val path = androidx.core.graphics.PathParser.createPathFromPathData(item.svgPathData) ?: continue
+            val sc = if (item.strokeColor != null && item.strokeWidth > 0f) StrokeConfig(enabled = true, color = item.strokeColor, width = item.strokeWidth) else null
+            appendAndroidPathEps(sb, path, item.fillColor, sc, useEvenOdd = item.useEvenOdd)
+        }
+        sb.append("grestore\n%%EOF\n")
+        return sb.toString()
+    }
+
+    fun exportProjectToAi(context: Context, state: ProjectState, outW: Int, outH: Int): ByteArray {
+        val pdf = PdfDocument()
+        return try {
+            val info = PdfDocument.PageInfo.Builder(outW.coerceAtLeast(1), outH.coerceAtLeast(1), 1).create()
+            val page = pdf.startPage(info)
+            ExportManager.renderVectorPdfPage(page.canvas, state, outW.coerceAtLeast(1), outH.coerceAtLeast(1))
+            pdf.finishPage(page)
+            ByteArrayOutputStream().apply { pdf.writeTo(this) }.toByteArray()
+        } finally {
+            pdf.close()
+        }
+    }
+
+    fun exportVectorPathsToAi(context: Context, paths: List<VectorPathItem>, width: Float, height: Float): ByteArray {
+        val w = width.roundToInt().coerceIn(64, 4096)
+        val h = height.roundToInt().coerceIn(64, 4096)
+        val pdf = PdfDocument()
+        return try {
+            val info = PdfDocument.PageInfo.Builder(w, h, 1).create()
+            val page = pdf.startPage(info)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+            for (item in paths) {
+                if (item.svgPathData.isBlank()) continue
+                val path = androidx.core.graphics.PathParser.createPathFromPathData(item.svgPathData) ?: continue
+                path.fillType = if (item.useEvenOdd) Path.FillType.EVEN_ODD else Path.FillType.WINDING
+                paint.color = item.fillColor
+                page.canvas.drawPath(path, paint)
+            }
+            pdf.finishPage(page)
+            ByteArrayOutputStream().apply { pdf.writeTo(this) }.toByteArray()
+        } finally {
+            pdf.close()
+        }
+    }
+
+    // =========================================================================
+    // 3. LAYERED PROJECT EXPORTERS (PSD with lsct groups, ZIP)
+    // =========================================================================
+
+    fun exportProjectToPsd(state: ProjectState, outW: Int = state.canvasWidth, outH: Int = state.canvasHeight): ByteArray {
+        val w = outW.coerceIn(1, 4096)
+        val h = outH.coerceIn(1, 4096)
+        val sx = w.toFloat() / state.canvasWidth.coerceAtLeast(1).toFloat()
+        val sy = h.toFloat() / state.canvasHeight.coerceAtLeast(1).toFloat()
+
+        // Build PSD layer list bottom-to-top, expanding GroupLayer into </Group> (type 3) + children + Group folder (type 1/2)
+        data class PsdLayerEntry(
+            val name: String,
+            val opacity: Int,
+            val visible: Boolean,
+            val blendKey: String,
+            val isGroupDivider: Boolean,
+            val groupSectionType: Int, // 0=normal, 1=open folder, 2=closed folder, 3=closing </Group>
+            val left: Int,
+            val top: Int,
+            val right: Int,
+            val bottom: Int,
+            val rleChannels: List<ByteArray>, // [Alpha, R, G, B]
+            val isClipped: Boolean = false
+        )
+
+        val entries = ArrayList<PsdLayerEntry>()
+
+        // Background layer at bottom
+        if (state.background !is CanvasBackground.Transparent) {
+            val bgBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                val c = Canvas(bgBmp)
+                c.scale(sx, sy)
+                val bgOnly = state.copy(layers = emptyList(), globalEffects = GlobalEffects())
+                CanvasRenderer.renderProject(c, bgOnly, max(w, h), synchronous = true)
+                val chans = encodePsdLayerChannelsRle(bgBmp, 0, 0, w, h)
+                entries.add(PsdLayerEntry("Background", 255, true, "norm", false, 0, 0, 0, w, h, chans))
+            } finally {
+                if (!bgBmp.isRecycled) bgBmp.recycle()
+            }
+        }
+
+        // Flatten tree bottom-to-top so PSD group dividers wrap children properly
+        val byId = state.layers.associateBy { it.id }
+        val emitted = HashSet<String>()
+
+        fun renderLeafEntry(layer: CanvasLayer): PsdLayerEntry? {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            return try {
+                val c = Canvas(bmp)
+                c.scale(sx, sy)
+                val singleState = state.copy(
+                    background = CanvasBackground.Transparent,
+                    layers = listOf(layer.withCommon(
+                        opacity = 1f, // Opacity stored in PSD layer record
+                        blendMode = LayerBlendMode.NORMAL // Blend mode stored in PSD layer record
+                    )),
+                    globalEffects = GlobalEffects()
+                )
+                CanvasRenderer.renderProject(c, singleState, max(w, h), synchronous = true)
+                val bounds = findOpaqueBounds(bmp) ?: return PsdLayerEntry(
+                    name = layer.name,
+                    opacity = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255),
+                    visible = layer.isVisible,
+                    blendKey = psdBlendKey(layer.blendMode),
+                    isClipped = layer.isClippedToBelow,
+                    isGroupDivider = false,
+                    groupSectionType = 0,
+                    left = 0, top = 0, right = 0, bottom = 0,
+                    rleChannels = List(4) { ByteArray(0) }
+                )
+                val chans = encodePsdLayerChannelsRle(bmp, bounds.left, bounds.top, bounds.right, bounds.bottom)
+                PsdLayerEntry(
+                    name = layer.name,
+                    opacity = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255),
+                    visible = layer.isVisible,
+                    blendKey = psdBlendKey(layer.blendMode),
+                    isClipped = layer.isClippedToBelow,
+                    isGroupDivider = false,
+                    groupSectionType = 0,
+                    left = bounds.left, top = bounds.top, right = bounds.right, bottom = bounds.bottom,
+                    rleChannels = chans
+                )
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+
+        fun emitNode(layer: CanvasLayer) {
+            if (!emitted.add(layer.id)) return
+            if (layer is GroupLayer) {
+                entries.add(
+                    PsdLayerEntry(
+                        name = "</Layer group>",
+                        opacity = 255, visible = true, blendKey = "norm",
+                        isGroupDivider = true, groupSectionType = 3,
+                        left = 0, top = 0, right = 0, bottom = 0,
+                        rleChannels = List(4) { ByteArray(0) }
+                    )
+                )
+                state.layers.filter { it.parentGroupId == layer.id }.forEach { child -> emitNode(child) }
+                entries.add(
+                    PsdLayerEntry(
+                        name = layer.name,
+                        opacity = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255),
+                        visible = layer.isVisible,
+                        blendKey = psdBlendKey(layer.blendMode),
+                        isGroupDivider = true,
+                        groupSectionType = if (layer.isExpanded) 1 else 2,
+                        left = 0, top = 0, right = 0, bottom = 0,
+                        rleChannels = List(4) { ByteArray(0) }
+                    )
+                )
+            } else {
+                renderLeafEntry(layer)?.let { entries.add(it) }
+            }
+        }
+
+        for (layer in state.layers) {
+            if (layer.parentGroupId == null || byId[layer.parentGroupId] == null) {
+                emitNode(layer)
+            }
+        }
+
+        // Build Layer Info bytes
+        val layerInfoBaos = ByteArrayOutputStream()
+        val liOut = DataOutputStream(layerInfoBaos)
+        liOut.writeShort(entries.size)
+        val channelIds = intArrayOf(-1, 0, 1, 2)
+        for (e in entries) {
+            liOut.writeInt(e.top)
+            liOut.writeInt(e.left)
+            liOut.writeInt(e.bottom)
+            liOut.writeInt(e.right)
+            liOut.writeShort(4) // 4 channels: A, R, G, B
+            for (ci in 0 until 4) {
+                liOut.writeShort(channelIds[ci])
+                liOut.writeInt(2 + e.rleChannels[ci].size) // 2-byte compression flag + RLE data
+            }
+            liOut.write("8BIM".toByteArray(Charsets.US_ASCII))
+            liOut.write(e.blendKey.toByteArray(Charsets.US_ASCII))
+            liOut.writeByte(e.opacity)
+            liOut.writeByte(if (e.isClipped) 1 else 0) // clipping: 0=base, 1=non-base (clipped)
+            val flags = if (e.visible) 0x00 else 0x02
+            liOut.writeByte(flags)
+            liOut.writeByte(0) // filler
+
+            // Extra Data Field
+            val extraBaos = ByteArrayOutputStream()
+            val exOut = DataOutputStream(extraBaos)
+            exOut.writeInt(0) // Layer mask data len
+            exOut.writeInt(0) // Blending ranges len
+
+            // Pascal string layer name padded to multiple of 4 bytes
+            val nameBytes = e.name.take(255).toByteArray(Charsets.UTF_8)
+            val pascalLen = 1 + nameBytes.size
+            exOut.writeByte(nameBytes.size)
+            exOut.write(nameBytes)
+            val pad = (4 - (pascalLen % 4)) % 4
+            repeat(pad) { exOut.writeByte(0) }
+
+            // Additional Layer Info: 'luni' (Unicode name)
+            val utf16Chars = e.name.toCharArray()
+            val luniLen = 4 + utf16Chars.size * 2
+            val luniPad = (4 - (luniLen % 4)) % 4
+            exOut.write("8BIMluni".toByteArray(Charsets.US_ASCII))
+            exOut.writeInt(luniLen + luniPad)
+            exOut.writeInt(utf16Chars.size)
+            for (ch in utf16Chars) exOut.writeShort(ch.code)
+            repeat(luniPad) { exOut.writeByte(0) }
+
+            // Additional Layer Info: 'lsct' (Section divider for GroupLayer)
+            if (e.isGroupDivider) {
+                exOut.write("8BIMlsct".toByteArray(Charsets.US_ASCII))
+                exOut.writeInt(12)
+                exOut.writeInt(e.groupSectionType)
+                exOut.write("8BIM".toByteArray(Charsets.US_ASCII))
+                exOut.write(e.blendKey.toByteArray(Charsets.US_ASCII))
+            }
+
+            exOut.flush()
+            val extraBytes = extraBaos.toByteArray()
+            liOut.writeInt(extraBytes.size)
+            liOut.write(extraBytes)
+        }
+        for (e in entries) {
+            for (ci in 0 until 4) {
+                liOut.writeShort(1) // Compression = 1 (RLE PackBits)
+                liOut.write(e.rleChannels[ci])
+            }
+        }
+        liOut.flush()
+        var layerInfoBytes = layerInfoBaos.toByteArray()
+        if (layerInfoBytes.size % 2 != 0) {
+            layerInfoBytes += 0.toByte()
+        }
+
+        // Write full PSD stream
+        val psdOut = ByteArrayOutputStream(layerInfoBytes.size + 1024 * 64)
+        val out = DataOutputStream(psdOut)
+        // Header (26 bytes)
+        out.write("8BPS".toByteArray(Charsets.US_ASCII))
+        out.writeShort(1) // Version 1
+        repeat(6) { out.writeByte(0) }
+        out.writeShort(4) // Channels: RGBA
+        out.writeInt(h)
+        out.writeInt(w)
+        out.writeShort(8) // 8 bits/channel
+        out.writeShort(3) // RGB Color
+
+        // Color Mode Data
+        out.writeInt(0)
+        // Image Resources
+        out.writeInt(0)
+
+        // Layer and Mask Information
+        out.writeInt(4 + layerInfoBytes.size + 4)
+        out.writeInt(layerInfoBytes.size)
+        out.write(layerInfoBytes)
+        out.writeInt(0) // Global layer mask info
+
+        // Merged Composite Image Data (RLE PackBits, planar R, G, B, A)
+        val mergedBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            val c = Canvas(mergedBmp)
+            c.scale(sx, sy)
+            CanvasRenderer.renderProject(c, state, max(w, h), synchronous = true)
+            out.writeShort(1) // RLE compression
+            val mergedChans = encodePsdCompositeRle(mergedBmp, w, h)
+            out.write(mergedChans)
+        } finally {
+            if (!mergedBmp.isRecycled) mergedBmp.recycle()
+        }
+        out.flush()
+        return psdOut.toByteArray()
+    }
+
+    fun exportProjectToLayerZip(state: ProjectState, outW: Int = state.canvasWidth, outH: Int = state.canvasHeight): ByteArray {
+        val w = outW.coerceIn(1, 4096)
+        val h = outH.coerceIn(1, 4096)
+        val sx = w.toFloat() / state.canvasWidth.coerceAtLeast(1).toFloat()
+        val sy = h.toFloat() / state.canvasHeight.coerceAtLeast(1).toFloat()
+
+        val baos = ByteArrayOutputStream()
+        val manifest = JSONObject().apply {
+            put("projectName", state.projectName)
+            put("width", w)
+            put("height", h)
+        }
+        val layersArr = JSONArray()
+
+        ZipOutputStream(baos).use { zos ->
+            // Composite
+            val compBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                val c = Canvas(compBmp)
+                c.scale(sx, sy)
+                CanvasRenderer.renderProject(c, state, max(w, h), synchronous = true)
+                zos.putNextEntry(ZipEntry("composite.png"))
+                compBmp.compress(Bitmap.CompressFormat.PNG, 100, zos)
+                zos.closeEntry()
+            } finally {
+                if (!compBmp.isRecycled) compBmp.recycle()
+            }
+
+            state.layers.forEachIndexed { idx, layer ->
+                val obj = JSONObject().apply {
+                    put("index", idx)
+                    put("id", layer.id)
+                    put("name", layer.name)
+                    put("type", layer::class.java.simpleName)
+                    put("x", layer.x)
+                    put("y", layer.y)
+                    put("width", layer.width)
+                    put("height", layer.height)
+                    put("opacity", layer.opacity)
+                    put("visible", layer.isVisible)
+                    put("blendMode", layer.blendMode.name)
+                    put("parentGroupId", layer.parentGroupId)
+                }
+                if (layer !is GroupLayer) {
+                    val safeName = layer.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "layer" }
+                    val entryName = String.format(Locale.US, "layers/%02d_%s.png", idx + 1, safeName)
+                    obj.put("file", entryName)
+                    val lBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    try {
+                        val lc = Canvas(lBmp)
+                        lc.scale(sx, sy)
+                        val single = state.copy(
+                            background = CanvasBackground.Transparent,
+                            layers = listOf(layer),
+                            globalEffects = GlobalEffects()
+                        )
+                        CanvasRenderer.renderProject(lc, single, max(w, h), synchronous = true)
+                        zos.putNextEntry(ZipEntry(entryName))
+                        lBmp.compress(Bitmap.CompressFormat.PNG, 100, zos)
+                        zos.closeEntry()
+                    } finally {
+                        if (!lBmp.isRecycled) lBmp.recycle()
+                    }
+                }
+                layersArr.put(obj)
+            }
+            manifest.put("layers", layersArr)
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        return baos.toByteArray()
+    }
+
+    // =========================================================================
+    // INTERNAL HELPERS (EPS, PSD RLE, Byte helpers)
+    // =========================================================================
+
+    private fun appendTextLayerEps(sb: StringBuilder, layer: TextLayer) {
+        val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic)
+        val rawText = layer.text.ifEmpty { " " }
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.typeface = typeface
+            textSize = layer.fontSize
+            isUnderlineText = layer.isUnderline
+            isStrikeThruText = layer.isStrikethrough
+            letterSpacing = if (CanvasRenderer.isCursiveRtlScript(rawText)) 0f else layer.letterSpacing
+        }
+        val availW = (layer.width - layer.paddingH * 2f).roundToInt().coerceAtLeast(32)
+        val layoutAlign = CanvasRenderer.resolveStaticLayoutAlignment(rawText, layer.alignment)
+        val layout = StaticLayout.Builder.obtain(rawText, 0, rawText.length, paint, availW)
+            .setAlignment(layoutAlign)
+            .setLineSpacing(0f, layer.lineSpacing)
+            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setIncludePad(true)
+            .build()
+        val combined = Path()
+        val linePath = Path()
+        val ox = -availW / 2f
+        val oy = -layout.height / 2f
+        for (i in 0 until layout.lineCount) {
+            val s = layout.getLineStart(i); val e = layout.getLineEnd(i)
+            val str = rawText.substring(s, e).trimEnd('\n', '\r')
+            if (str.isEmpty()) continue
+            linePath.reset()
+            paint.getTextPath(str, 0, str.length, ox + layout.getLineLeft(i), oy + layout.getLineBaseline(i), linePath)
+            combined.addPath(linePath)
+        }
+        appendAndroidPathEps(sb, combined, layer.color, if (layer.stroke.enabled) layer.stroke else null)
+    }
+
+    private fun appendBezierLayerEps(sb: StringBuilder, layer: BezierLayer) {
+        if (layer.nodes.size < 2) return
+        val hw = layer.width / 2f; val hh = layer.height / 2f
+        fun nx(v: Float) = -hw + v * layer.width
+        fun ny(v: Float) = -hh + v * layer.height
+        val path = Path()
+        val nodes = layer.nodes
+        path.moveTo(nx(nodes[0].x), ny(nodes[0].y))
+        for (i in 1 until nodes.size) {
+            val prev = nodes[i - 1]; val cur = nodes[i]
+            path.cubicTo(nx(prev.c2x), ny(prev.c2y), nx(cur.c1x), ny(cur.c1y), nx(cur.x), ny(cur.y))
+        }
+        if (layer.isClosed && nodes.size >= 3) {
+            val last = nodes.last(); val first = nodes.first()
+            path.cubicTo(nx(last.c2x), ny(last.c2y), nx(first.c1x), ny(first.c1y), nx(first.x), ny(first.y))
+            path.close()
+        }
+        appendAndroidPathEps(
+            sb, path,
+            if (layer.fillEnabled) layer.fillColor else null,
+            if (layer.stroke.enabled) layer.stroke else null
+        )
+    }
+
+    private fun appendDrawingLayerEps(sb: StringBuilder, layer: DrawingLayer) {
+        val hw = layer.width / 2f; val hh = layer.height / 2f
+        for (st in layer.strokes) {
+            if (st.isEraser || st.points.isEmpty()) continue
+            val path = Path()
+            val pts = st.points
+            path.moveTo(pts[0].x - hw, pts[0].y - hh)
+            for (i in 1 until pts.size) {
+                val prev = pts[i - 1]; val cur = pts[i]
+                path.quadTo(prev.x - hw, prev.y - hh, (prev.x + cur.x) * 0.5f - hw, (prev.y + cur.y) * 0.5f - hh)
+            }
+            if (st.fillInside) path.close()
+            appendAndroidPathEps(sb, path, if (st.fillInside) st.color else null, StrokeConfig(enabled = true, color = st.color, width = st.width))
+        }
+    }
+
+    private fun appendVectorLayerEps(sb: StringBuilder, layer: VectorLayer) {
+        val hw = layer.width.coerceAtLeast(1f) / 2f
+        val hh = layer.height.coerceAtLeast(1f) / 2f
+        val sx = layer.width.coerceAtLeast(1f) / layer.sourceWidth.coerceAtLeast(1f)
+        val sy = layer.height.coerceAtLeast(1f) / layer.sourceHeight.coerceAtLeast(1f)
+        sb.append("gsave ${fmt(-hw)} ${fmt(-hh)} translate ${fmt3(sx)} ${fmt3(sy)} scale\n")
+        for (item in layer.paths) {
+            if (item.svgPathData.isBlank()) continue
+            val path = androidx.core.graphics.PathParser.createPathFromPathData(item.svgPathData) ?: continue
+            val fillCol = layer.fillColorOverride ?: item.fillColor
+            val sc = if (item.strokeColor != null && item.strokeWidth > 0f) StrokeConfig(enabled = true, color = item.strokeColor, width = item.strokeWidth) else null
+            appendAndroidPathEps(sb, path, fillCol, sc, useEvenOdd = item.useEvenOdd)
+        }
+        sb.append("grestore\n")
+    }
+
+    private fun appendAndroidPathEps(
+        sb: StringBuilder,
+        path: Path,
+        fillColor: Int?,
+        stroke: StrokeConfig?,
+        useEvenOdd: Boolean = false
+    ) {
+        if (path.isEmpty) return
+        val pathCmds = StringBuilder("newpath\n")
+        if (Build.VERSION.SDK_INT >= 34) {
+            val iter = path.getPathIterator()
+            val pts = FloatArray(8)
+            while (iter.hasNext()) {
+                when (iter.next(pts, 0)) {
+                    android.graphics.PathIterator.VERB_MOVE -> pathCmds.append("${fmt(pts[0])} ${fmt(pts[1])} moveto\n")
+                    android.graphics.PathIterator.VERB_LINE -> pathCmds.append("${fmt(pts[2])} ${fmt(pts[3])} lineto\n")
+                    android.graphics.PathIterator.VERB_QUAD -> {
+                        val cx1 = pts[0] + (2f / 3f) * (pts[2] - pts[0])
+                        val cy1 = pts[1] + (2f / 3f) * (pts[3] - pts[1])
+                        val cx2 = pts[4] + (2f / 3f) * (pts[2] - pts[4])
+                        val cy2 = pts[5] + (2f / 3f) * (pts[3] - pts[5])
+                        pathCmds.append("${fmt(cx1)} ${fmt(cy1)} ${fmt(cx2)} ${fmt(cy2)} ${fmt(pts[4])} ${fmt(pts[5])} curveto\n")
+                    }
+                    android.graphics.PathIterator.VERB_CUBIC -> {
+                        pathCmds.append("${fmt(pts[2])} ${fmt(pts[3])} ${fmt(pts[4])} ${fmt(pts[5])} ${fmt(pts[6])} ${fmt(pts[7])} curveto\n")
+                    }
+                    android.graphics.PathIterator.VERB_CLOSE -> pathCmds.append("closepath\n")
+                }
+            }
+        } else {
+            val pm = PathMeasure(path, false)
+            val pos = FloatArray(2)
+            do {
+                val len = pm.length
+                if (len <= 0.1f) continue
+                val steps = (len / 0.9f).roundToInt().coerceIn(4, 160)
+                for (i in 0..steps) {
+                    if (pm.getPosTan((i.toFloat() / steps) * len, pos, null)) {
+                        pathCmds.append("${fmt(pos[0])} ${fmt(pos[1])} ${if (i == 0) "moveto" else "lineto"}\n")
+                    }
+                }
+                if (pm.isClosed) pathCmds.append("closepath\n")
+            } while (pm.nextContour())
+        }
+        val cmds = pathCmds.toString()
+        if (fillColor != null && ((fillColor ushr 24) and 0xFF) > 0) {
+            sb.append(cmds)
+            sb.append("${psRgb(fillColor)} setrgbcolor ${if (useEvenOdd) "eofill" else "fill"}\n")
+        }
+        if (stroke != null && stroke.enabled && stroke.width > 0f) {
+            sb.append(cmds)
+            sb.append("${psRgb(stroke.color)} setrgbcolor ${fmt(stroke.width)} setlinewidth 1 setlinecap 1 setlinejoin stroke\n")
+        }
+    }
+
+    private fun appendPsRasterImage(sb: StringBuilder, bmp: Bitmap, x: Float, y: Float, w: Float, h: Float) {
+        val maxSide = 256
+        val scale = min(1f, min(maxSide.toFloat() / bmp.width.coerceAtLeast(1), maxSide.toFloat() / bmp.height.coerceAtLeast(1)))
+        val rw = (bmp.width * scale).roundToInt().coerceIn(1, 256)
+        val rh = (bmp.height * scale).roundToInt().coerceIn(1, 256)
+        val scaled = if (rw != bmp.width || rh != bmp.height) Bitmap.createScaledBitmap(bmp, rw, rh, true) else bmp
+        try {
+            val px = IntArray(rw * rh)
+            scaled.getPixels(px, 0, rw, 0, 0, rw, rh)
+            sb.append("gsave\n")
+            sb.append("${fmt(x)} ${fmt(y)} translate ${fmt(w)} ${fmt(h)} scale\n")
+            sb.append("/picstr ${rw * 3} string def\n")
+            sb.append("$rw $rh 8 [$rw 0 0 $rh 0 0] { currentfile picstr readhexstring pop } false 3 colorimage\n")
+            for (row in 0 until rh) {
+                for (col in 0 until rw) {
+                    val c = px[row * rw + col]
+                    sb.append(String.format(Locale.US, "%02x%02x%02x", (c shr 16) and 0xFF, (c shr 8) and 0xFF, c and 0xFF))
+                }
+                sb.append('\n')
+            }
+            sb.append("grestore\n")
+        } finally {
+            if (scaled !== bmp && !scaled.isRecycled) scaled.recycle()
+        }
+    }
+
+    private fun findOpaqueBounds(bmp: Bitmap): android.graphics.Rect? {
+        val w = bmp.width; val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        var minX = w; var minY = h; var maxX = -1; var maxY = -1
+        for (y in 0 until h) {
+            val rowOff = y * w
+            for (x in 0 until w) {
+                if (((px[rowOff + x] ushr 24) and 0xFF) != 0) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        return if (maxX < minX || maxY < minY) null else android.graphics.Rect(minX, minY, maxX + 1, maxY + 1)
+    }
+
+    private fun encodePsdLayerChannelsRle(bmp: Bitmap, left: Int, top: Int, right: Int, bottom: Int): List<ByteArray> {
+        val rw = (right - left).coerceAtLeast(0)
+        val rh = (bottom - top).coerceAtLeast(0)
+        if (rw == 0 || rh == 0) return List(4) { ByteArray(0) }
+        val px = IntArray(rw * rh)
+        bmp.getPixels(px, 0, rw, left, top, rw, rh)
+        val shifts = intArrayOf(24, 16, 8, 0) // A, R, G, B
+        return shifts.map { shift ->
+            val counts = ShortArray(rh)
+            val rows = ArrayList<ByteArray>(rh)
+            for (y in 0 until rh) {
+                val raw = ByteArray(rw)
+                val rowOff = y * rw
+                for (x in 0 until rw) raw[x] = ((px[rowOff + x] ushr shift) and 0xFF).toByte()
+                val rle = packBits(raw)
+                counts[y] = rle.size.toShort()
+                rows.add(rle)
+            }
+            val baos = ByteArrayOutputStream(rh * 2 + rw * rh / 2)
+            val dos = DataOutputStream(baos)
+            for (c in counts) dos.writeShort(c.toInt())
+            for (r in rows) dos.write(r)
+            dos.flush()
+            baos.toByteArray()
+        }
+    }
+
+    private fun encodePsdCompositeRle(bmp: Bitmap, w: Int, h: Int): ByteArray {
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val shifts = intArrayOf(16, 8, 0, 24) // R, G, B, A
+        val counts = ShortArray(4 * h)
+        val rows = ArrayList<ByteArray>(4 * h)
+        var ci = 0
+        for (shift in shifts) {
+            for (y in 0 until h) {
+                val raw = ByteArray(w)
+                val rowOff = y * w
+                for (x in 0 until w) raw[x] = ((px[rowOff + x] ushr shift) and 0xFF).toByte()
+                val rle = packBits(raw)
+                counts[ci++] = rle.size.toShort()
+                rows.add(rle)
+            }
+        }
+        val baos = ByteArrayOutputStream(4 * h * 2 + w * h)
+        val dos = DataOutputStream(baos)
+        for (c in counts) dos.writeShort(c.toInt())
+        for (r in rows) dos.write(r)
+        dos.flush()
+        return baos.toByteArray()
+    }
+
+    private fun packBits(input: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(input.size + input.size / 64 + 8)
+        var i = 0
+        val n = input.size
+        while (i < n) {
+            var run = 1
+            while (i + run < n && run < 128 && input[i + run] == input[i]) run++
+            if (run >= 3) {
+                out.write((257 - run) and 0xFF)
+                out.write(input[i].toInt() and 0xFF)
+                i += run
+            } else {
+                val start = i
+                var lit = 0
+                while (i < n && lit < 128) {
+                    var ahead = 1
+                    while (i + ahead < n && ahead < 3 && input[i + ahead] == input[i]) ahead++
+                    if (ahead >= 3 && lit > 0) break
+                    i++
+                    lit++
+                }
+                out.write((lit - 1) and 0xFF)
+                out.write(input, start, lit)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun psdBlendKey(mode: LayerBlendMode): String = when (mode) {
+        LayerBlendMode.NORMAL -> "norm"
+        LayerBlendMode.MULTIPLY -> "mul "
+        LayerBlendMode.SCREEN -> "scrn"
+        LayerBlendMode.OVERLAY -> "over"
+        LayerBlendMode.DARKEN -> "dark"
+        LayerBlendMode.LIGHTEN -> "lite"
+        LayerBlendMode.COLOR_DODGE -> "div "
+        LayerBlendMode.COLOR_BURN -> "idiv"
+        LayerBlendMode.SOFT_LIGHT -> "sLit"
+        LayerBlendMode.HARD_LIGHT -> "hLit"
+        LayerBlendMode.DIFFERENCE -> "diff"
+        LayerBlendMode.EXCLUSION -> "smud"
+        LayerBlendMode.HUE -> "hue "
+        LayerBlendMode.SATURATION -> "sat "
+        LayerBlendMode.COLOR -> "colr"
+        LayerBlendMode.LUMINOSITY -> "lum "
+        else -> "norm"
+    }
+
+    private fun writeShortLE(out: OutputStream, v: Int) {
+        out.write(v and 0xFF)
+        out.write((v ushr 8) and 0xFF)
+    }
+
+    private fun psRgb(color: Int): String {
+        val r = ((color shr 16) and 0xFF) / 255f
+        val g = ((color shr 8) and 0xFF) / 255f
+        val b = (color and 0xFF) / 255f
+        return String.format(Locale.US, "%.3f %.3f %.3f", r, g, b)
+    }
+
+    private fun fmt(v: Float): String = String.format(Locale.US, "%.2f", if (v.isFinite()) v else 0f)
+    private fun fmt3(v: Float): String = String.format(Locale.US, "%.3f", if (v.isFinite()) v else 0f)
+}

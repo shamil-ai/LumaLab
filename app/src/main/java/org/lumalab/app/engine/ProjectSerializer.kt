@@ -1,0 +1,2488 @@
+package org.lumalab.app.engine
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lumalab.app.model.*
+import java.io.File
+import kotlin.math.roundToInt
+
+object ProjectSerializer {
+    private const val PROJECTS_DIR = "projects"
+    private const val EXT = ".lb"
+
+    internal fun writeTextAtomic(target: File, text: String) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(parent, "${target.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            target.writeText(text)
+            tmp.delete()
+        }
+    }
+
+    internal fun saveInternalFallback(context: Context, state: ProjectState, rawName: String): String {
+        val dir = File(context.filesDir, PROJECTS_DIR).apply { mkdirs() }
+        val baseName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "LumaLab_Project" }
+        val fileName = if (baseName.endsWith(EXT)) baseName else "$baseName$EXT"
+        val outFile = File(dir, fileName)
+        writeTextAtomic(outFile, toJson(state).toString(2))
+        renderProjectThumb(state, File(dir, "${outFile.nameWithoutExtension}.thumb.png"))
+        return fileName
+    }
+
+    internal fun loadInternalFallback(context: Context, fileName: String): ProjectState? {
+        val file = getInternalFallbackFile(context, fileName)
+        if (!file.exists()) return null
+        return runCatching { fromJson(JSONObject(file.readText())) }.getOrNull()
+    }
+
+    internal fun getInternalFallbackFile(context: Context, fileName: String): File =
+        File(File(context.filesDir, PROJECTS_DIR), fileName)
+
+    suspend fun saveProjectInPlace(context: Context, state: ProjectState, sourceKey: String): Boolean =
+        MyProjectsRepository.savePresetInPlace(context, state, sourceKey) != null
+
+    suspend fun saveProject(context: Context, state: ProjectState, customFileName: String? = null): String? =
+        MyProjectsRepository.convertAndSaveAsPreset(context, state, customFileName)
+
+    private const val MAX_AUTOSAVE_ENTRIES = 10
+
+    suspend fun saveAutosave(context: Context, state: ProjectState) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val jsonText = toJson(state).toString()
+                File(context.filesDir, "autosave.lb").writeText(jsonText)
+                if (PixelLabStorage.ensureLumaLabDirs(context)) {
+                    val stamp = System.currentTimeMillis().toString()
+                    val autoDir = File(PixelLabStorage.LUMALAB_AUTOSAVE_DIR, stamp).apply { mkdirs() }
+                    val resDir = File(autoDir, "res").apply { mkdirs() }
+                    writeTextAtomic(File(autoDir, "data.plab"), stateToPlabJson(state, resDir).toString())
+                    writeTextAtomic(File(autoDir, "lumalab_ext.json"), jsonText)
+                    File(autoDir, "valid").writeText("")
+
+                    // Prune old autosave entries so only the latest 10 remain
+                    val allAutoDirs = PixelLabStorage.LUMALAB_AUTOSAVE_DIR.listFiles()
+                        ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                        ?.sortedByDescending { it.lastModified() }
+                        .orEmpty()
+                    if (allAutoDirs.size > MAX_AUTOSAVE_ENTRIES) {
+                        allAutoDirs.drop(MAX_AUTOSAVE_ENTRIES).forEach { oldDir ->
+                            runCatching { oldDir.deleteRecursively() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun loadAutosave(context: Context): ProjectState? = withContext(Dispatchers.IO) {
+        runCatching {
+            val internalFile = File(context.filesDir, "autosave.lb").takeIf { it.exists() } ?: File(context.filesDir, "autosave.lumalab")
+            var latestExt: Pair<Long, File>? = null
+            if (PixelLabStorage.hasAllFilesAccess(context) && PixelLabStorage.AUTOSAVE_DIR.exists()) {
+                PixelLabStorage.AUTOSAVE_DIR.listFiles()?.forEach { dir ->
+                    if (!dir.isDirectory) return@forEach
+                    val validFile = File(dir, "valid")
+                    val extFile = File(dir, "lumalab_ext.json")
+                    val plabFile = File(dir, "data.plab")
+                    if (validFile.exists() && (extFile.exists() || plabFile.exists())) {
+                        val ts = maxOf(dir.lastModified(), extFile.lastModified(), plabFile.lastModified())
+                        if (latestExt == null || ts > (latestExt?.first ?: Long.MIN_VALUE)) {
+                            latestExt = ts to dir
+                        }
+                    }
+                }
+            }
+            val internalTs = if (internalFile.exists()) internalFile.lastModified() else -1L
+            val extEntry = latestExt
+            if (extEntry != null && extEntry.first > internalTs) {
+                val extJson = File(extEntry.second, "lumalab_ext.json")
+                if (extJson.exists()) {
+                    return@runCatching fromJson(JSONObject(extJson.readText()))
+                }
+                val plab = File(extEntry.second, "data.plab")
+                if (plab.exists()) {
+                    return@runCatching BundledAssetManager.plabPresetToProjectState(
+                        context,
+                        PlabPreset("autosave", "Recovered Autosave", null, plab.readText()),
+                        extEntry.second
+                    )
+                }
+            }
+            if (!internalFile.exists()) null else fromJson(JSONObject(internalFile.readText()))
+        }.getOrNull()
+    }
+
+    suspend fun loadProject(context: Context, fileName: String): ProjectState? =
+        MyProjectsRepository.loadPreset(context, fileName)
+
+    private fun queryUriDisplayName(context: Context, uri: Uri): String? {
+        if (uri.scheme == "file") return uri.lastPathSegment
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+    }
+
+    suspend fun deleteProject(context: Context, fileName: String): Boolean =
+        MyProjectsRepository.deletePreset(fileName)
+
+    fun getProjectFile(context: Context, fileName: String): File =
+        MyProjectsRepository.resolveSourceFile(context, fileName)
+            ?: getInternalFallbackFile(context, fileName)
+
+    suspend fun renameProject(context: Context, oldFileName: String, newTitle: String): String? =
+        MyProjectsRepository.renamePreset(context, oldFileName, newTitle)
+
+    fun writePlpZipFromState(state: ProjectState, outZip: File, context: Context): Boolean {
+        val tmpResDir = File(context.cacheDir, "plp_res_${System.currentTimeMillis()}").apply { mkdirs() }
+        val thumbTmp = File(context.cacheDir, "plp_thumb_${System.currentTimeMillis()}.jpg")
+        return try {
+            val plabJson = stateToPlabJson(state, tmpResDir)
+            renderProjectThumb(state, thumbTmp)
+
+            java.util.zip.ZipOutputStream(outZip.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("data.plab"))
+                zos.write(plabJson.toString().toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                if (thumbTmp.exists()) {
+                    zos.putNextEntry(java.util.zip.ZipEntry("thumb"))
+                    thumbTmp.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+
+                zos.putNextEntry(java.util.zip.ZipEntry("lumalab.json"))
+                zos.write(toJson(state).toString(2).toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                tmpResDir.listFiles()?.forEach { rf ->
+                    if (rf.isFile) {
+                        zos.putNextEntry(java.util.zip.ZipEntry("res/${rf.name}"))
+                        rf.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            outZip.delete()
+            false
+        } finally {
+            tmpResDir.deleteRecursively()
+            thumbTmp.delete()
+        }
+    }
+
+    fun writePstZipFromState(state: ProjectState, outZip: File, context: Context): Boolean {
+        val tmpResDir = File(context.cacheDir, "pst_res_${System.currentTimeMillis()}").apply { mkdirs() }
+        val thumbTmp = File(context.cacheDir, "pst_thumb_${System.currentTimeMillis()}.jpg")
+        return try {
+            val targetText = (state.selectedLayer as? TextLayer)
+                ?: state.layers.filterIsInstance<TextLayer>().firstOrNull()
+                ?: TextLayer(text = state.projectName.ifBlank { "Sample Text" }, fontSize = 96f)
+            val pstJson = textLayerToPlabObject(targetText, state.canvasWidth, state.canvasHeight, tmpResDir)
+            renderProjectThumb(state, thumbTmp)
+
+            java.util.zip.ZipOutputStream(outZip.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("data.plab"))
+                zos.write(pstJson.toString().toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                if (thumbTmp.exists()) {
+                    zos.putNextEntry(java.util.zip.ZipEntry("thumb"))
+                    thumbTmp.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+
+                tmpResDir.listFiles()?.forEach { rf ->
+                    if (rf.isFile) {
+                        zos.putNextEntry(java.util.zip.ZipEntry("res/${rf.name}"))
+                        rf.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            outZip.delete()
+            false
+        } finally {
+            tmpResDir.deleteRecursively()
+            thumbTmp.delete()
+        }
+    }
+
+    suspend fun exportProjectAsPlpZip(context: Context, fileName: String): File? = withContext(Dispatchers.IO) {
+        val state = loadProject(context, fileName) ?: return@withContext null
+        val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safeBase = state.projectName.trim().ifBlank { "LumaLab_Project" }.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val outZip = File(exportsDir, "$safeBase.plp")
+        if (!writePlpZipFromState(state, outZip, context)) return@withContext null
+        if (PixelLabStorage.ensureLumaLabDirs(context)) {
+            val plpDir = PixelLabStorage.LUMALAB_PLP_DIR.apply { mkdirs() }
+            val sharedPlp = File(plpDir, "$safeBase.plp")
+            outZip.copyTo(sharedPlp, overwrite = true)
+            PixelLabStorage.scanFile(context, sharedPlp)
+            return@withContext sharedPlp
+        }
+        outZip
+    }
+
+    suspend fun parseProjectFromFile(context: Context, file: File): ProjectState? =
+        withContext(Dispatchers.IO) {
+            try {
+                if (!file.exists()) return@withContext null
+                if (file.isDirectory) {
+                    val extFile = File(file, "lumalab_ext.json")
+                    if (extFile.exists()) {
+                        val st = runCatching { fromJson(JSONObject(extFile.readText())) }.getOrNull()
+                        if (st != null) return@withContext st.copy(projectName = st.projectName.ifBlank { file.name })
+                    }
+                    val lumalabChild = file.listFiles { f -> f.isFile && f.name.endsWith(EXT, true) }?.firstOrNull()
+                    if (lumalabChild != null) {
+                        val st = runCatching { fromJson(JSONObject(lumalabChild.readText())) }.getOrNull()
+                        if (st != null) return@withContext st.copy(projectName = st.projectName.ifBlank { file.name })
+                    }
+                    val plabFile = File(file, "data.plab")
+                    if (plabFile.exists()) {
+                        val st = BundledAssetManager.plabPresetToProjectState(
+                            context,
+                            PlabPreset(file.name, file.name, File(file, "thumb").takeIf { it.exists() }?.absolutePath, plabFile.readText()),
+                            file
+                        )
+                        return@withContext st.copy(projectName = st.projectName.ifBlank { file.name })
+                    }
+                    return@withContext null
+                }
+                val lower = file.name.lowercase()
+                if (lower == "data.plab" || lower == "lumalab_ext.json") {
+                    val presetDir = file.parentFile
+                    val state = parsePlpBytesToState(context, file.readBytes(), presetDir?.name ?: file.nameWithoutExtension, presetDir)
+                        ?: return@withContext null
+                    val name = state.projectName.ifBlank { presetDir?.name ?: "Imported" }
+                    return@withContext state.copy(projectName = name)
+                }
+                val importerParsed = PsdAiImporter.importFromFile(context, file, file.name)
+                if (importerParsed != null) {
+                    val name = importerParsed.projectName.ifBlank { file.nameWithoutExtension.ifBlank { "Imported Project" } }
+                    return@withContext importerParsed.copy(projectName = name)
+                }
+                if (file.length() > 64L * 1024L * 1024L) {
+                    PsdAiImporter.lastImportDiagnostic = "File too large to load into memory (${file.length() / (1024 * 1024)} MB)"
+                    return@withContext null
+                }
+                val parsedPlp = parsePlpBytesToState(context, file.readBytes(), file.name, file.parentFile) ?: return@withContext null
+                val cleanName = file.nameWithoutExtension.ifBlank { parsedPlp.projectName }
+                parsedPlp.copy(projectName = cleanName)
+            } catch (t: Throwable) {
+                PsdAiImporter.lastImportDiagnostic = t.message ?: t::class.java.simpleName
+                null
+            }
+        }
+
+    suspend fun parseProjectFromUri(context: Context, uri: android.net.Uri, displayName: String?): ProjectState? =
+        withContext(Dispatchers.IO) {
+            val rawLower = (displayName ?: uri.lastPathSegment ?: "").lowercase()
+            val guessedExt = when {
+                rawLower.endsWith(".psb") -> "psb"
+                rawLower.endsWith(".psd") -> "psd"
+                rawLower.endsWith(".ai") -> "ai"
+                rawLower.endsWith(".svg") -> "svg"
+                rawLower.endsWith(".eps") -> "eps"
+                rawLower.endsWith(".plp") -> "plp"
+                rawLower.endsWith(".pst") -> "pst"
+                rawLower.endsWith(".lb") || rawLower.endsWith(".lumalab") -> "lumalab"
+                else -> "tmp"
+            }
+            val tempFile = File(context.cacheDir, "uri_import_${java.util.UUID.randomUUID()}.$guessedExt")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tempFile.outputStream().use { output -> input.copyTo(output) }
+                } ?: return@withContext null
+                if (!tempFile.exists() || tempFile.length() <= 0L) return@withContext null
+
+                val effectiveName = displayName?.takeIf { it.isNotBlank() }
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: "Imported_Project"
+
+                val parsedMulti = PsdAiImporter.importFromFile(context, tempFile, effectiveName)
+                if (parsedMulti != null) {
+                    val finalName = parsedMulti.projectName.ifBlank { effectiveName.substringBeforeLast('.') }
+                    return@withContext parsedMulti.copy(projectName = finalName)
+                }
+                val parsedPlp = parsePlpBytesToState(context, tempFile.readBytes(), effectiveName, null) ?: return@withContext null
+                val cleanName = effectiveName.substringBeforeLast('.').ifBlank { parsedPlp.projectName }
+                parsedPlp.copy(projectName = cleanName)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                tempFile.delete()
+            }
+        }
+
+    suspend fun importProjectFromFile(context: Context, file: File): String? =
+        withContext(Dispatchers.IO) {
+            val parsed = parseProjectFromFile(context, file) ?: return@withContext null
+            val name = parsed.projectName.ifBlank { file.nameWithoutExtension.ifBlank { "Imported Project" } }
+            saveProject(context, parsed.copy(projectName = name), name)
+        }
+
+    suspend fun importProjectFromUri(context: Context, uri: android.net.Uri, displayName: String?): String? =
+        withContext(Dispatchers.IO) {
+            val parsed = parseProjectFromUri(context, uri, displayName) ?: return@withContext null
+            val name = parsed.projectName.ifBlank { "Imported_Project" }
+            saveProject(context, parsed.copy(projectName = name), name)
+        }
+
+    suspend fun parsePlpBytesToState(
+        context: Context,
+        rawBytes: ByteArray,
+        displayName: String?,
+        presetRootDir: File? = null
+    ): ProjectState? {
+        return try {
+            val rawText = rawBytes.toString(Charsets.UTF_8).trim().removePrefix("\uFEFF")
+            runCatching {
+                val json = JSONObject(rawText)
+                if (json.has("layers") || json.has("canvasWidth") || json.has("pages")) {
+                    fromJson(json)
+                } else if (json.has("bgWidth") || json.has("objectsBundle") || json.has("objectsIds") ||
+                    json.has("objects") || json.has("bgType") || json.has("bgColor") || json.has("textTextString")
+                ) {
+                    val normJson = if (json.has("textTextString") && !json.has("objectsBundle")) {
+                        JSONObject().apply {
+                            put("bgWidth", 1080)
+                            put("bgHeight", 1080)
+                            put("bgType", 2)
+                            put("objectsIds", JSONArray().put("text0"))
+                            put("objectsBundle", JSONObject().put("text0", json))
+                        }.toString()
+                    } else rawText
+                    BundledAssetManager.plabPresetToProjectState(
+                        context,
+                        PlabPreset(
+                            id = java.util.UUID.randomUUID().toString(),
+                            name = (displayName ?: "Imported PLP").substringBeforeLast('.'),
+                            thumbAssetPath = null,
+                            rawJson = normJson
+                        ),
+                        presetRootDir
+                    )
+                } else null
+            }.getOrNull() ?: runCatching {
+                // .plp ZIP archive containing data.plab / preset.plp / text.plp / lumalab.json + embedded /res/<id>
+                val imagesDir = File(context.filesDir, "images").apply { mkdirs() }
+                val fontsDir = File(context.filesDir, "fonts").apply { mkdirs() }
+                val resTempDir = File(context.cacheDir, "plp_unpack_${System.currentTimeMillis()}").apply { mkdirs() }
+                val extractedImages = HashMap<String, String>()
+                val extractedFonts = HashMap<String, String>()
+                var jsonCandidate: ProjectState? = null
+                var plabCandidate: String? = null
+
+                val tmpZipFile = File(context.cacheDir, "plp_zip_${System.currentTimeMillis()}.plp")
+                try {
+                    fun processZipEntry(rawEntryName: String, data: ByteArray) {
+                        val eName = rawEntryName.trimStart('/')
+                        val base = eName.substringAfterLast('/')
+                        when {
+                            eName.equals("lumalab.json", true) || eName.equals("lumalab_ext.json", true) || (eName.endsWith(".lb", true) || eName.endsWith(".lumalab", true)) -> {
+                                val clean = data.toString(Charsets.UTF_8).trim().removePrefix("\uFEFF")
+                                val j = runCatching { JSONObject(clean) }.getOrNull()
+                                if (j != null && (j.has("layers") || j.has("pages"))) {
+                                    jsonCandidate = fromJson(j)
+                                }
+                            }
+                            eName.endsWith(".plab", true) || eName.endsWith(".plp", true) || eName.endsWith(".json", true) -> {
+                                val txt = data.toString(Charsets.UTF_8).trim().removePrefix("\uFEFF")
+                                val j = runCatching { JSONObject(txt) }.getOrNull()
+                                if (j != null && (j.has("bgWidth") || j.has("objectsBundle") || j.has("objectsIds") || j.has("bgType"))) {
+                                    plabCandidate = txt
+                                } else if (j != null && j.has("textTextString")) {
+                                    plabCandidate = JSONObject().apply {
+                                        put("bgWidth", 1080)
+                                        put("bgHeight", 1080)
+                                        put("bgType", 2)
+                                        put("objectsIds", JSONArray().put("text0"))
+                                        put("objectsBundle", JSONObject().put("text0", j))
+                                    }.toString()
+                                } else if (j != null && (j.has("layers") || j.has("pages")) && jsonCandidate == null) {
+                                    jsonCandidate = fromJson(j)
+                                }
+                            }
+                            base.equals("thumb", true) -> { /* skip thumb */ }
+                            else -> {
+                                val magicExt = PixelLabStorage.detectResourceExtension(data)
+                                val isFont = base.endsWith(".ttf", true) || base.endsWith(".otf", true) ||
+                                    magicExt == "ttf" || magicExt == "otf"
+                                val isImg = base.endsWith(".png", true) || base.endsWith(".jpg", true) ||
+                                    base.endsWith(".jpeg", true) || base.endsWith(".webp", true) ||
+                                    base.endsWith(".img", true) ||
+                                    magicExt == "png" || magicExt == "jpg" || magicExt == "webp" || magicExt == "heic" ||
+                                    (!isFont && run {
+                                        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+                                        opts.outWidth > 0 && opts.outHeight > 0
+                                    })
+
+                                if (isFont) {
+                                    val ext = if (base.contains('.')) base.substringAfterLast('.') else magicExt.ifBlank { "ttf" }
+                                    val outFont = File(fontsDir, "${base.substringBeforeLast('.')}.$ext")
+                                    outFont.writeBytes(data)
+                                    extractedFonts[base] = "file:${outFont.absolutePath}"
+                                    extractedFonts[eName] = "file:${outFont.absolutePath}"
+                                    val resSub = File(resTempDir, "res").apply { mkdirs() }
+                                    File(resSub, base).writeBytes(data)
+                                } else if (isImg) {
+                                    val ext = if (base.contains('.')) base.substringAfterLast('.') else magicExt.ifBlank { "png" }
+                                    val outImg = File(imagesDir, "plp_${java.util.UUID.randomUUID()}_${base.substringBeforeLast('.')}.$ext")
+                                    outImg.writeBytes(data)
+                                    extractedImages[base] = outImg.absolutePath
+                                    extractedImages[eName] = outImg.absolutePath
+                                    val resSub = File(resTempDir, "res").apply { mkdirs() }
+                                    File(resSub, base).writeBytes(data)
+                                }
+                            }
+                        }
+                    }
+
+                    // Prefer ZipFile (reads Central Directory cleanly even when Data Descriptor flag 0x808 is set)
+                    var readViaZipFile = false
+                    runCatching {
+                        tmpZipFile.writeBytes(rawBytes)
+                        java.util.zip.ZipFile(tmpZipFile).use { zf ->
+                            val entries = zf.entries()
+                            while (entries.hasMoreElements()) {
+                                val entry = entries.nextElement()
+                                if (entry.isDirectory) continue
+                                val data = zf.getInputStream(entry).use { it.readBytes() }
+                                if (data.size <= 32 * 1024 * 1024) {
+                                    processZipEntry(entry.name, data)
+                                }
+                            }
+                        }
+                        readViaZipFile = true
+                    }
+                    if (!readViaZipFile) {
+                        java.util.zip.ZipInputStream(rawBytes.inputStream()).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                if (!entry.isDirectory) {
+                                    val data = readZipEntryBounded(zis, 32 * 1024 * 1024)
+                                    if (data != null) processZipEntry(entry.name, data)
+                                }
+                                entry = zis.nextEntry
+                            }
+                        }
+                    }
+
+                    val baseState = jsonCandidate ?: plabCandidate?.let { raw ->
+                        BundledAssetManager.plabPresetToProjectState(
+                            context,
+                            PlabPreset(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = (displayName ?: "Imported PLP").substringBeforeLast('.'),
+                                thumbAssetPath = null,
+                                rawJson = raw
+                            ),
+                            resTempDir
+                        )
+                    }
+                    if (baseState == null) {
+                        PsdAiImporter.lastImportDiagnostic = "No valid data.plab or lumalab.json inside ${displayName ?: "PLP"}"
+                    }
+                    baseState?.let { remapExtractedPaths(it, extractedImages, extractedFonts) }
+                } finally {
+                    tmpZipFile.delete()
+                    resTempDir.deleteRecursively()
+                }
+            }.getOrNull()
+        } catch (t: Throwable) {
+            PsdAiImporter.lastImportDiagnostic = t.message ?: t::class.java.simpleName
+            null
+        }
+    }
+
+    private fun readZipEntryBounded(zis: java.util.zip.ZipInputStream, maxBytes: Int): ByteArray? {
+        return try {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16384)
+            var total = 0
+            while (true) {
+                val n = zis.read(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun remapExtractedPaths(
+        state: ProjectState,
+        images: Map<String, String>,
+        fonts: Map<String, String>
+    ): ProjectState {
+        if (images.isEmpty() && fonts.isEmpty()) return state
+        fun remapBg(bg: CanvasBackground): CanvasBackground = if (bg is CanvasBackground.Image) {
+            val base = bg.imagePath.substringAfterLast('/')
+            images[base]?.let { CanvasBackground.Image(it) } ?: bg
+        } else bg
+
+        fun remapLayers(layers: List<CanvasLayer>): List<CanvasLayer> = layers.map { l ->
+            when (l) {
+                is ImageLayer -> {
+                    val base = l.imagePath.substringAfterLast('/')
+                    val tBase = l.texturePath?.substringAfterLast('/')
+                    l.copy(
+                        imagePath = images[base] ?: l.imagePath,
+                        texturePath = tBase?.let { images[it] } ?: l.texturePath
+                    )
+                }
+                is TextLayer -> {
+                    val fBase = l.fontKey.removePrefix("file:").substringAfterLast('/')
+                    val tBase = l.texturePath?.substringAfterLast('/')
+                    val remappedSpans = if (l.fontSpans.isEmpty()) l.fontSpans else l.fontSpans.map { sp ->
+                        val spBase = sp.fontKey.removePrefix("file:").substringAfterLast('/')
+                        fonts[spBase]?.let { sp.copy(fontKey = it) } ?: sp
+                    }
+                    l.copy(
+                        fontKey = fonts[fBase] ?: l.fontKey,
+                        texturePath = tBase?.let { images[it] } ?: l.texturePath,
+                        fontSpans = remappedSpans
+                    )
+                }
+                is ShapeLayer -> {
+                    val tBase = l.texturePath?.substringAfterLast('/')
+                    l.copy(texturePath = tBase?.let { images[it] } ?: l.texturePath)
+                }
+                is BezierLayer -> {
+                    val fBase = l.pathFontKey.removePrefix("file:").substringAfterLast('/')
+                    l.copy(pathFontKey = fonts[fBase] ?: l.pathFontKey)
+                }
+                else -> l
+            }
+        }
+
+        val remappedPages = state.pages.map { p ->
+            p.copy(background = remapBg(p.background), layers = remapLayers(p.layers))
+        }
+        return state.copy(
+            background = remapBg(state.background),
+            layers = remapLayers(state.layers),
+            pages = remappedPages
+        )
+    }
+
+    fun toJson(state: ProjectState): JSONObject {
+        val pages = state.resolvedPages()
+        return JSONObject().apply {
+            put("version", 3)
+            put("projectId", state.projectId)
+            put("projectName", state.projectName)
+            put("canvasWidth", state.canvasWidth)
+            put("canvasHeight", state.canvasHeight)
+            put("background", backgroundToJson(state.background))
+            put("globalEffects", effectsToJson(state.globalEffects))
+            put("layers", JSONArray().apply {
+                state.layers.forEach { put(layerToJson(it)) }
+            })
+            put("currentPageIndex", state.currentPageIndex)
+            put("pages", JSONArray().apply {
+                pages.forEach { p ->
+                    put(JSONObject().apply {
+                        put("id", p.id)
+                        put("name", p.name)
+                        put("canvasWidth", p.canvasWidth)
+                        put("canvasHeight", p.canvasHeight)
+                        put("background", backgroundToJson(p.background))
+                        put("globalEffects", effectsToJson(p.globalEffects))
+                        put("layers", JSONArray().apply { p.layers.forEach { put(layerToJson(it)) } })
+                    })
+                }
+            })
+        }
+    }
+
+    fun fromJson(json: JSONObject): ProjectState {
+        fun parseLayers(arr: JSONArray?): List<CanvasLayer> {
+            if (arr == null) return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { layerObj ->
+                        jsonToLayer(layerObj)?.let { add(it) }
+                    }
+                }
+            }
+        }
+
+        val pagesArr = json.optJSONArray("pages")
+        val parsedPages = if (pagesArr != null && pagesArr.length() > 0) {
+            buildList {
+                for (i in 0 until pagesArr.length()) {
+                    val po = pagesArr.optJSONObject(i) ?: continue
+                    add(
+                        PageState(
+                            id = po.optString("id", java.util.UUID.randomUUID().toString()),
+                            name = po.optString("name", "Page ${i + 1}"),
+                            canvasWidth = po.optInt("canvasWidth", 1080).coerceIn(100, 4096),
+                            canvasHeight = po.optInt("canvasHeight", 1080).coerceIn(100, 4096),
+                            background = po.optJSONObject("background")?.let { jsonToBackground(it) }
+                                ?: CanvasBackground.SolidColor(0xFF0D0E12.toInt()),
+                            layers = parseLayers(po.optJSONArray("layers")),
+                            globalEffects = po.optJSONObject("globalEffects")?.let { jsonToEffects(it) } ?: GlobalEffects()
+                        )
+                    )
+                }
+            }
+        } else emptyList()
+
+        val curIdx = json.optInt("currentPageIndex", 0).coerceIn(0, (parsedPages.size - 1).coerceAtLeast(0))
+        val activePage = parsedPages.getOrNull(curIdx)
+
+        return ProjectState(
+            projectId = json.optString("projectId", java.util.UUID.randomUUID().toString()),
+            projectName = json.optString("projectName", "Untitled LumaLab"),
+            canvasWidth = activePage?.canvasWidth ?: json.optInt("canvasWidth", 1080).coerceIn(100, 4096),
+            canvasHeight = activePage?.canvasHeight ?: json.optInt("canvasHeight", 1080).coerceIn(100, 4096),
+            background = activePage?.background ?: json.optJSONObject("background")?.let { jsonToBackground(it) }
+                ?: CanvasBackground.SolidColor(0xFF0D0E12.toInt()),
+            layers = activePage?.layers ?: parseLayers(json.optJSONArray("layers")),
+            selectedLayerId = null,
+            globalEffects = activePage?.globalEffects ?: json.optJSONObject("globalEffects")?.let { jsonToEffects(it) }
+                ?: GlobalEffects(),
+            pages = parsedPages,
+            currentPageIndex = curIdx
+        )
+    }
+
+    private fun backgroundToJson(bg: CanvasBackground): JSONObject = JSONObject().apply {
+        when (bg) {
+            is CanvasBackground.SolidColor -> {
+                put("type", "solid"); put("color", bg.color)
+            }
+            is CanvasBackground.Gradient -> {
+                put("type", "gradient"); put("gradient", gradientToJson(bg.config))
+            }
+            is CanvasBackground.Transparent -> put("type", "transparent")
+            is CanvasBackground.Image -> {
+                put("type", "image"); put("imagePath", bg.imagePath)
+            }
+        }
+    }
+
+    private fun jsonToBackground(json: JSONObject): CanvasBackground = when (json.optString("type")) {
+        "solid" -> CanvasBackground.SolidColor(json.optInt("color", 0xFF0D0E12.toInt()))
+        "gradient" -> CanvasBackground.Gradient(
+            json.optJSONObject("gradient")?.let { jsonToGradient(it) }
+                ?: GradientConfig(0xFF101522.toInt(), 0xFF0A0C12.toInt())
+        )
+        "transparent" -> CanvasBackground.Transparent
+        "image" -> CanvasBackground.Image(json.optString("imagePath", ""))
+        else -> CanvasBackground.SolidColor(0xFF0D0E12.toInt())
+    }
+
+    private fun gradientToJson(g: GradientConfig): JSONObject = JSONObject().apply {
+        put("startColor", g.startColor)
+        put("endColor", g.endColor)
+        put("type", g.type.name)
+        put("angleDegrees", g.angleDegrees.toDouble())
+        g.startX?.let { put("startX", it.toDouble()) }
+        g.startY?.let { put("startY", it.toDouble()) }
+        g.endX?.let { put("endX", it.toDouble()) }
+        g.endY?.let { put("endY", it.toDouble()) }
+        put("stops", JSONArray().apply {
+            g.resolvedStops().forEach { s ->
+                put(JSONObject().apply {
+                    put("pos", s.position.toDouble())
+                    put("color", s.color)
+                })
+            }
+        })
+    }
+
+    private fun jsonToGradient(json: JSONObject): GradientConfig {
+        val startCol = json.optInt("startColor", 0xFF2680EB.toInt())
+        val endCol = json.optInt("endColor", 0xFF38BDF8.toInt())
+        val stopsArr = json.optJSONArray("stops")
+        val stops = if (stopsArr != null && stopsArr.length() >= 2) {
+            buildList {
+                for (i in 0 until stopsArr.length()) {
+                    val o = stopsArr.optJSONObject(i) ?: continue
+                    add(GradientStop(o.optDouble("pos", 0.0).toFloat().coerceIn(0f, 1f), o.optInt("color", startCol)))
+                }
+            }
+        } else {
+            listOf(GradientStop(0f, startCol), GradientStop(1f, endCol))
+        }
+        return GradientConfig(
+            startColor = stops.firstOrNull()?.color ?: startCol,
+            endColor = stops.lastOrNull()?.color ?: endCol,
+            type = runCatching { GradientType.valueOf(json.optString("type", "LINEAR")) }.getOrDefault(GradientType.LINEAR),
+            angleDegrees = json.optDouble("angleDegrees", 135.0).toFloat(),
+            stops = stops,
+            startX = if (json.has("startX")) json.optDouble("startX").toFloat() else null,
+            startY = if (json.has("startY")) json.optDouble("startY").toFloat() else null,
+            endX = if (json.has("endX")) json.optDouble("endX").toFloat() else null,
+            endY = if (json.has("endY")) json.optDouble("endY").toFloat() else null
+        )
+    }
+
+    private fun shadowToJson(s: ShadowConfig): JSONObject = JSONObject().apply {
+        put("enabled", s.enabled); put("color", s.color)
+        put("blurRadius", s.blurRadius.toDouble())
+        put("offsetX", s.offsetX.toDouble()); put("offsetY", s.offsetY.toDouble())
+    }
+
+    private fun jsonToShadow(json: JSONObject?): ShadowConfig {
+        if (json == null) return ShadowConfig()
+        return ShadowConfig(
+            enabled = json.optBoolean("enabled", false),
+            color = json.optInt("color", 0xAA000000.toInt()),
+            blurRadius = json.optDouble("blurRadius", 12.0).toFloat(),
+            offsetX = json.optDouble("offsetX", 4.0).toFloat(),
+            offsetY = json.optDouble("offsetY", 6.0).toFloat()
+        )
+    }
+
+    private fun strokeToJson(s: StrokeConfig): JSONObject = JSONObject().apply {
+        put("enabled", s.enabled); put("color", s.color); put("width", s.width.toDouble())
+    }
+
+    private fun jsonToStroke(json: JSONObject?): StrokeConfig {
+        if (json == null) return StrokeConfig()
+        return StrokeConfig(
+            enabled = json.optBoolean("enabled", false),
+            color = json.optInt("color", 0xFF000000.toInt()),
+            width = json.optDouble("width", 4.0).toFloat()
+        )
+    }
+
+    private fun proAdjToJson(a: ProAdjustments): JSONObject = JSONObject().apply {
+        put("exposure", a.exposure.toDouble())
+        put("contrast", a.contrast.toDouble())
+        put("highlights", a.highlights.toDouble())
+        put("shadows", a.shadows.toDouble())
+        put("whites", a.whites.toDouble())
+        put("blacks", a.blacks.toDouble())
+        put("hdrMode", a.hdrMode)
+        put("isBnW", a.isBnW)
+        put("temperature", a.temperature.toDouble())
+        put("tint", a.tint.toDouble())
+        put("vibrance", a.vibrance.toDouble())
+        put("saturation", a.saturation.toDouble())
+        put("hue", a.hue.toDouble())
+        put("blurAmount", a.blurAmount.toDouble())
+        put("blurFocusX", a.blurFocusX.toDouble())
+        put("blurFocusY", a.blurFocusY.toDouble())
+        put("blurFocusRange", a.blurFocusRange.toDouble())
+        put("texture", a.texture.toDouble())
+        put("clarity", a.clarity.toDouble())
+        put("dehaze", a.dehaze.toDouble())
+        put("vignette", a.vignette.toDouble())
+        put("grain", a.grain.toDouble())
+        put("sharpening", a.sharpening.toDouble())
+        put("noiseReduction", a.noiseReduction.toDouble())
+        put("profileId", a.profileId)
+        put("profileAmount", a.profileAmount.toDouble())
+        if (!a.toneCurve.isIdentity()) {
+            fun ptsToJson(pts: List<CurvePoint>) = JSONArray().apply {
+                pts.forEach { pt -> put(JSONObject().apply { put("x", pt.x.toDouble()); put("y", pt.y.toDouble()) }) }
+            }
+            put("toneCurve", JSONObject().apply {
+                put("luma", ptsToJson(a.toneCurve.luma))
+                put("red", ptsToJson(a.toneCurve.red))
+                put("green", ptsToJson(a.toneCurve.green))
+                put("blue", ptsToJson(a.toneCurve.blue))
+            })
+        }
+    }
+
+    private fun jsonToProAdj(json: JSONObject?): ProAdjustments {
+        if (json == null) return ProAdjustments()
+        return ProAdjustments(
+            exposure = json.optDouble("exposure", 0.0).toFloat(),
+            contrast = json.optDouble("contrast", 0.0).toFloat(),
+            highlights = json.optDouble("highlights", 0.0).toFloat(),
+            shadows = json.optDouble("shadows", 0.0).toFloat(),
+            whites = json.optDouble("whites", 0.0).toFloat(),
+            blacks = json.optDouble("blacks", 0.0).toFloat(),
+            hdrMode = json.optBoolean("hdrMode", false),
+            isBnW = json.optBoolean("isBnW", false),
+            temperature = json.optDouble("temperature", 0.0).toFloat(),
+            tint = json.optDouble("tint", 0.0).toFloat(),
+            vibrance = json.optDouble("vibrance", 0.0).toFloat(),
+            saturation = json.optDouble("saturation", 0.0).toFloat(),
+            hue = json.optDouble("hue", 0.0).toFloat(),
+            blurAmount = json.optDouble("blurAmount", 0.0).toFloat(),
+            blurFocusX = json.optDouble("blurFocusX", 0.5).toFloat(),
+            blurFocusY = json.optDouble("blurFocusY", 0.5).toFloat(),
+            blurFocusRange = json.optDouble("blurFocusRange", 35.0).toFloat(),
+            texture = json.optDouble("texture", 0.0).toFloat(),
+            clarity = json.optDouble("clarity", 0.0).toFloat(),
+            dehaze = json.optDouble("dehaze", 0.0).toFloat(),
+            vignette = json.optDouble("vignette", 0.0).toFloat(),
+            grain = json.optDouble("grain", 0.0).toFloat(),
+            sharpening = json.optDouble("sharpening", 0.0).toFloat(),
+            noiseReduction = json.optDouble("noiseReduction", 0.0).toFloat(),
+            profileId = json.optString("profileId", "none"),
+            profileAmount = json.optDouble("profileAmount", 100.0).toFloat(),
+            toneCurve = json.optJSONObject("toneCurve")?.let { tc ->
+                fun parsePts(key: String): List<CurvePoint> {
+                    val arr = tc.optJSONArray(key) ?: return ToneCurveConfig.defaultCurve()
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            add(CurvePoint(o.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f), o.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f)))
+                        }
+                    }
+                    return if (list.size >= 2) list else ToneCurveConfig.defaultCurve()
+                }
+                ToneCurveConfig(
+                    luma = parsePts("luma"),
+                    red = parsePts("red"),
+                    green = parsePts("green"),
+                    blue = parsePts("blue")
+                )
+            } ?: ToneCurveConfig()
+        )
+    }
+
+    private fun shapeMaskToJson(m: ShapeMaskConfig): JSONObject = JSONObject().apply {
+        put("type", m.type.name)
+        put("centerX", m.centerX.toDouble())
+        put("centerY", m.centerY.toDouble())
+        put("width", m.width.toDouble())
+        put("height", m.height.toDouble())
+        put("rotation", m.rotation.toDouble())
+        put("feather", m.feather.toDouble())
+        put("cornerRadius", m.cornerRadius.toDouble())
+        put("invert", m.invert)
+    }
+
+    private fun jsonToShapeMask(json: JSONObject?): ShapeMaskConfig {
+        if (json == null) return ShapeMaskConfig()
+        return ShapeMaskConfig(
+            type = runCatching { ShapeMaskType.valueOf(json.optString("type", "NONE")) }.getOrDefault(ShapeMaskType.NONE),
+            centerX = json.optDouble("centerX", 0.5).toFloat(),
+            centerY = json.optDouble("centerY", 0.5).toFloat(),
+            width = json.optDouble("width", 0.76).toFloat(),
+            height = json.optDouble("height", 0.76).toFloat(),
+            rotation = json.optDouble("rotation", 0.0).toFloat(),
+            feather = json.optDouble("feather", 0.14).toFloat(),
+            cornerRadius = json.optDouble("cornerRadius", 0.15).toFloat(),
+            invert = json.optBoolean("invert", false)
+        )
+    }
+
+    private fun bezierMaskToJson(m: BezierMaskConfig): JSONObject = JSONObject().apply {
+        put("enabled", m.enabled)
+        put("isClosed", m.isClosed)
+        put("invert", m.invert)
+        put("feather", m.feather.toDouble())
+        put("points", JSONArray().apply {
+            m.points.forEach { pt ->
+                put(JSONObject().apply { put("x", pt.x.toDouble()); put("y", pt.y.toDouble()) })
+            }
+        })
+    }
+
+    private fun jsonToBezierMask(json: JSONObject?): BezierMaskConfig {
+        if (json == null) return BezierMaskConfig()
+        val ptsArr = json.optJSONArray("points")
+        val pts = if (ptsArr != null && ptsArr.length() >= 3) {
+            buildList {
+                for (i in 0 until ptsArr.length()) {
+                    val o = ptsArr.optJSONObject(i) ?: continue
+                    add(StrokePoint(o.optDouble("x", 0.5).toFloat(), o.optDouble("y", 0.5).toFloat()))
+                }
+            }
+        } else BezierMaskConfig().points
+        return BezierMaskConfig(
+            enabled = json.optBoolean("enabled", false),
+            points = pts.ifEmpty { BezierMaskConfig().points },
+            isClosed = json.optBoolean("isClosed", true),
+            invert = json.optBoolean("invert", false),
+            feather = json.optDouble("feather", 0.04).toFloat()
+        )
+    }
+
+    private fun rasterMaskToJson(m: RasterMaskConfig): JSONObject = JSONObject().apply {
+        put("enabled", m.enabled)
+        m.maskPath?.let { put("maskPath", it) }
+        put("invert", m.invert)
+        put("version", m.version)
+    }
+
+    private fun jsonToRasterMask(json: JSONObject?): RasterMaskConfig {
+        if (json == null) return RasterMaskConfig()
+        return RasterMaskConfig(
+            enabled = json.optBoolean("enabled", false),
+            maskPath = if (json.has("maskPath")) json.optString("maskPath").takeIf { it.isNotBlank() } else null,
+            invert = json.optBoolean("invert", false),
+            version = json.optInt("version", 0)
+        )
+    }
+
+    private fun effectsToJson(e: GlobalEffects): JSONObject = JSONObject().apply {
+        put("proAdjustments", proAdjToJson(e.proAdjustments))
+        put("vignetteEnabled", e.vignetteEnabled)
+        put("vignetteIntensity", e.vignetteIntensity.toDouble())
+        put("vignetteRadius", e.vignetteRadius.toDouble())
+        put("vignetteFeather", e.vignetteFeather.toDouble())
+        put("noiseEnabled", e.noiseEnabled)
+        put("noiseIntensity", e.noiseIntensity.toDouble())
+        put("noiseSize", e.noiseSize.toDouble())
+        put("stripesEnabled", e.stripesEnabled)
+        put("stripesIntensity", e.stripesIntensity.toDouble())
+        put("stripesSpacing", e.stripesSpacing.toDouble())
+        put("stripesAngle", e.stripesAngle.toDouble())
+        put("canvasRotation", e.canvasRotation.toDouble())
+        put("blurEnabled", e.blurEnabled)
+        put("blurType", e.blurType.name)
+        put("blurRadius", e.blurRadius.toDouble())
+        put("blurSecondary", e.blurSecondary.toDouble())
+        put("blurAngle", e.blurAngle.toDouble())
+        put("blurCenterX", e.blurCenterX.toDouble())
+        put("blurCenterY", e.blurCenterY.toDouble())
+        put("blurRadialZoom", e.blurRadialZoom)
+        put("glassEnabled", e.glassEnabled)
+        put("glassType", e.glassType.name)
+        put("glassRefraction", e.glassRefraction.toDouble())
+        put("glassFrost", e.glassFrost.toDouble())
+        put("glassGloss", e.glassGloss.toDouble())
+        put("glassDispersion", e.glassDispersion.toDouble())
+        put("glassTintColor", e.glassTintColor)
+        put("glassTintOpacity", e.glassTintOpacity.toDouble())
+        put("glassScale", e.glassScale.toDouble())
+        put("glassAngle", e.glassAngle.toDouble())
+        put("glowEnabled", e.glowEnabled)
+        put("glowRadius", e.glowRadius.toDouble())
+        put("glowIntensity", e.glowIntensity.toDouble())
+        put("chromaticEnabled", e.chromaticEnabled)
+        put("chromaticShift", e.chromaticShift.toDouble())
+        put("chromaticAngle", e.chromaticAngle.toDouble())
+        put("filterBrushEnabled", e.filterBrushEnabled)
+        e.filterBrushMaskPath?.let { put("filterBrushMaskPath", it) }
+        put("filterBrushMaskVersion", e.filterBrushMaskVersion)
+    }
+
+    private fun jsonToEffects(json: JSONObject): GlobalEffects = GlobalEffects(
+        proAdjustments = jsonToProAdj(json.optJSONObject("proAdjustments")),
+        vignetteEnabled = json.optBoolean("vignetteEnabled", false),
+        vignetteIntensity = json.optDouble("vignetteIntensity", 0.45).toFloat(),
+        vignetteRadius = json.optDouble("vignetteRadius", 0.72).toFloat(),
+        vignetteFeather = json.optDouble("vignetteFeather", 50.0).toFloat(),
+        noiseEnabled = json.optBoolean("noiseEnabled", false),
+        noiseIntensity = json.optDouble("noiseIntensity", 0.18).toFloat(),
+        noiseSize = json.optDouble("noiseSize", 25.0).toFloat(),
+        stripesEnabled = json.optBoolean("stripesEnabled", false),
+        stripesIntensity = json.optDouble("stripesIntensity", 0.20).toFloat(),
+        stripesSpacing = json.optDouble("stripesSpacing", 14.0).toFloat(),
+        stripesAngle = json.optDouble("stripesAngle", 0.0).toFloat(),
+        canvasRotation = json.optDouble("canvasRotation", 0.0).toFloat(),
+        blurEnabled = json.optBoolean("blurEnabled", false),
+        blurType = runCatching { PhotoshopFilterType.valueOf(json.optString("blurType", "GAUSSIAN_BLUR")) }
+            .getOrDefault(PhotoshopFilterType.GAUSSIAN_BLUR),
+        blurRadius = json.optDouble("blurRadius", 24.0).toFloat(),
+        blurSecondary = json.optDouble("blurSecondary", 100.0).toFloat(),
+        blurAngle = json.optDouble("blurAngle", 0.0).toFloat(),
+        blurCenterX = json.optDouble("blurCenterX", 50.0).toFloat(),
+        blurCenterY = json.optDouble("blurCenterY", 50.0).toFloat(),
+        blurRadialZoom = json.optBoolean("blurRadialZoom", true),
+        glassEnabled = json.optBoolean("glassEnabled", false),
+        glassType = runCatching { PhotoshopFilterType.valueOf(json.optString("glassType", "LIQUID_GLASS")) }
+            .getOrDefault(PhotoshopFilterType.LIQUID_GLASS),
+        glassRefraction = json.optDouble("glassRefraction", 58.0).toFloat(),
+        glassFrost = json.optDouble("glassFrost", 18.0).toFloat(),
+        glassGloss = json.optDouble("glassGloss", 58.0).toFloat(),
+        glassDispersion = json.optDouble("glassDispersion", 28.0).toFloat(),
+        glassTintColor = json.optInt("glassTintColor", 0xFFFFFFFF.toInt()),
+        glassTintOpacity = json.optDouble("glassTintOpacity", 16.0).toFloat(),
+        glassScale = json.optDouble("glassScale", 36.0).toFloat(),
+        glassAngle = json.optDouble("glassAngle", 0.0).toFloat(),
+        glowEnabled = json.optBoolean("glowEnabled", false),
+        glowRadius = json.optDouble("glowRadius", 32.0).toFloat(),
+        glowIntensity = json.optDouble("glowIntensity", 55.0).toFloat(),
+        chromaticEnabled = json.optBoolean("chromaticEnabled", false),
+        chromaticShift = json.optDouble("chromaticShift", 18.0).toFloat(),
+        chromaticAngle = json.optDouble("chromaticAngle", 15.0).toFloat(),
+        filterBrushEnabled = json.optBoolean("filterBrushEnabled", false),
+        filterBrushMaskPath = if (json.has("filterBrushMaskPath")) json.optString("filterBrushMaskPath").takeIf { it.isNotBlank() } else null,
+        filterBrushMaskVersion = json.optInt("filterBrushMaskVersion", 0)
+    )
+
+    private fun layerToJson(layer: CanvasLayer): JSONObject = JSONObject().apply {
+        put("id", layer.id)
+        put("name", layer.name)
+        put("x", layer.x.toDouble()); put("y", layer.y.toDouble())
+        put("width", layer.width.toDouble()); put("height", layer.height.toDouble())
+        put("scaleX", layer.scaleX.toDouble()); put("scaleY", layer.scaleY.toDouble())
+        put("rotation", layer.rotation.toDouble())
+        put("opacity", layer.opacity.toDouble())
+        put("isVisible", layer.isVisible); put("isLocked", layer.isLocked)
+        put("rotateX", layer.rotateX.toDouble()); put("rotateY", layer.rotateY.toDouble())
+        put("perspectiveX", layer.perspectiveX.toDouble()); put("perspectiveY", layer.perspectiveY.toDouble())
+        put("perspective", JSONObject().apply {
+            put("enabled", layer.perspective.enabled)
+            put("tlX", layer.perspective.tlX.toDouble()); put("tlY", layer.perspective.tlY.toDouble())
+            put("trX", layer.perspective.trX.toDouble()); put("trY", layer.perspective.trY.toDouble())
+            put("brX", layer.perspective.brX.toDouble()); put("brY", layer.perspective.brY.toDouble())
+            put("blX", layer.perspective.blX.toDouble()); put("blY", layer.perspective.blY.toDouble())
+            put("mode", layer.perspective.mode.name)
+            if (layer.perspective.meshPoints.size == 32) {
+                put("meshPoints", JSONArray().apply { layer.perspective.meshPoints.forEach { put(it.toDouble()) } })
+            }
+        })
+        put("shadow", shadowToJson(layer.shadow))
+        put("stroke", strokeToJson(layer.stroke))
+        put("emboss", JSONObject().apply {
+            put("enabled", layer.emboss.enabled)
+            put("lightAngle", layer.emboss.lightAngle.toDouble())
+            put("intensity", layer.emboss.intensity.toDouble())
+            put("ambient", layer.emboss.ambient.toDouble())
+            put("specular", layer.emboss.specular.toDouble())
+            put("bevel", layer.emboss.bevel.toDouble())
+        })
+        put("isClippedToBelow", layer.isClippedToBelow)
+        put("blendMode", layer.blendMode.name)
+        layer.parentGroupId?.let { put("parentGroupId", it) }
+
+        when (layer) {
+            is TextLayer -> {
+                put("type", "text")
+                put("text", layer.text)
+                put("fontKey", layer.fontKey)
+                put("fontSize", layer.fontSize.toDouble())
+                put("color", layer.color)
+                layer.gradient?.let { put("gradient", gradientToJson(it)) }
+                put("isBold", layer.isBold); put("isItalic", layer.isItalic)
+                put("isUnderline", layer.isUnderline); put("isStrikethrough", layer.isStrikethrough)
+                put("alignment", layer.alignment.name)
+                put("verticalAlignment", layer.verticalAlignment.name)
+                put("isVerticalText", layer.isVerticalText)
+                put("kerningMode", layer.kerningMode.name)
+                put("kerningValue", layer.kerningValue.toDouble())
+                put("autoLeading", layer.autoLeading)
+                put("horizontalScale", layer.horizontalScale.toDouble())
+                put("verticalScale", layer.verticalScale.toDouble())
+                put("baselineShift", layer.baselineShift.toDouble())
+                put("allCaps", layer.allCaps)
+                put("smallCaps", layer.smallCaps)
+                put("isSuperscript", layer.isSuperscript)
+                put("isSubscript", layer.isSubscript)
+                put("ligaturesEnabled", layer.ligaturesEnabled)
+                put("stylisticAlternates", layer.stylisticAlternates)
+                put("ordinalsEnabled", layer.ordinalsEnabled)
+                put("fractionsEnabled", layer.fractionsEnabled)
+                put("contextualAlternates", layer.contextualAlternates)
+                put("discretionaryLigatures", layer.discretionaryLigatures)
+                put("swashEnabled", layer.swashEnabled)
+                put("titlingAlternates", layer.titlingAlternates)
+                put("fauxBold", layer.fauxBold)
+                put("fauxItalic", layer.fauxItalic)
+                put("paddingH", layer.paddingH.toDouble())
+                put("paddingV", layer.paddingV.toDouble())
+                put("antiAliasMode", layer.antiAliasMode.name)
+                put("lineSpacing", layer.lineSpacing.toDouble())
+                put("letterSpacing", layer.letterSpacing.toDouble())
+                put("indentLeft", layer.indentLeft.toDouble())
+                put("indentRight", layer.indentRight.toDouble())
+                put("indentFirstLine", layer.indentFirstLine.toDouble())
+                put("spaceBefore", layer.spaceBefore.toDouble())
+                put("spaceAfter", layer.spaceAfter.toDouble())
+                put("hyphenate", layer.hyphenate)
+                put("hangingIndent", layer.hangingIndent.toDouble())
+                put("listStyle", layer.listStyle.name)
+                put("dropCapEnabled", layer.dropCapEnabled)
+                put("dropCapLines", layer.dropCapLines)
+                put("dropCapChars", layer.dropCapChars)
+                put("dropCapGap", layer.dropCapGap.toDouble())
+                layer.dropCapColor?.let { put("dropCapColor", it) }
+                layer.dropCapFontKey?.let { put("dropCapFontKey", it) }
+                put("textWrapOptIn", layer.textWrapOptIn)
+                put("innerShadow", shadowToJson(layer.innerShadow))
+                put("curveAngle", layer.curveAngle.toDouble())
+                put("depth3d", layer.depth3d.toDouble())
+                put("is3dTextEnabled", layer.is3dTextEnabled)
+                put("is3dOblique", layer.is3dOblique)
+                put("obliqueAngle3d", layer.obliqueAngle3d.toDouble())
+                put("darken3d", layer.darken3d.toDouble())
+                put("color3dMode", layer.color3dMode)
+                put("color3d", layer.color3d)
+                layer.gradient3d?.let { put("gradient3d", gradientToJson(it)) }
+                put("rotate3dX", layer.rotate3dX.toDouble())
+                put("rotate3dY", layer.rotate3dY.toDouble())
+                put("rotate3dZ", layer.rotate3dZ.toDouble())
+                put("light3dEnabled", layer.light3dEnabled)
+                put("light3dAngle", layer.light3dAngle.toDouble())
+                put("light3dIntensity", layer.light3dIntensity.toDouble())
+                put("light3dShadow", layer.light3dShadow.toDouble())
+                put("light3dSpecular", layer.light3dSpecular.toDouble())
+                put("shadow3dEnabled", layer.shadow3dEnabled)
+                put("shadow3dColor", layer.shadow3dColor)
+                put("shadow3dOpacity", layer.shadow3dOpacity.toDouble())
+                put("shadow3dBlur", layer.shadow3dBlur.toDouble())
+                put("shadow3dExpand", layer.shadow3dExpand.toDouble())
+                put("reflectionEnabled", layer.reflectionEnabled)
+                put("reflectionOpacity", layer.reflectionOpacity.toDouble())
+                put("reflectionOffsetY", layer.reflectionOffsetY.toDouble())
+                put("shapeMask", shapeMaskToJson(layer.shapeMask))
+                put("bezierMask", bezierMaskToJson(layer.bezierMask))
+                put("rasterMask", rasterMaskToJson(layer.rasterMask))
+                put("paddingLeft", layer.paddingLeft.toDouble())
+                put("paddingRight", layer.paddingRight.toDouble())
+                put("paddingTop", layer.paddingTop.toDouble())
+                put("paddingBottom", layer.paddingBottom.toDouble())
+                layer.textBgColor?.let { put("textBgColor", it) }
+                layer.textBgGradient?.let { put("textBgGradient", gradientToJson(it)) }
+                put("textBgRadius", layer.textBgRadius.toDouble())
+                layer.texturePath?.let { put("texturePath", it) }
+                put("textureScale", layer.textureScale.toDouble())
+                put("textureMaintainRatio", layer.textureMaintainRatio)
+                if (layer.psFilter.isActive()) put("psFilter", psFilterToJson(layer.psFilter))
+                if (layer.colorSpans.isNotEmpty()) {
+                    put("colorSpans", JSONArray().apply {
+                        layer.colorSpans.forEach { sp ->
+                            put(JSONObject().apply {
+                                put("start", sp.start); put("end", sp.end)
+                                sp.color?.let { put("color", it) }
+                                sp.gradient?.let { put("gradient", gradientToJson(it)) }
+                            })
+                        }
+                    })
+                }
+                if (layer.fontSpans.isNotEmpty()) {
+                    put("fontSpans", JSONArray().apply {
+                        layer.fontSpans.forEach { fp ->
+                            put(JSONObject().apply {
+                                put("start", fp.start); put("end", fp.end); put("fontKey", fp.fontKey)
+                            })
+                        }
+                    })
+                }
+            }
+            is ImageLayer -> {
+                put("type", "image")
+                put("imagePath", layer.imagePath)
+                put("cropLeft", layer.cropRect.left.toDouble())
+                put("cropTop", layer.cropRect.top.toDouble())
+                put("cropRight", layer.cropRect.right.toDouble())
+                put("cropBottom", layer.cropRect.bottom.toDouble())
+                put("cornerRadius", layer.cornerRadius.toDouble())
+                layer.colorOverlay?.let { put("colorOverlay", it) }
+                layer.colorOverlayGradient?.let { put("colorOverlayGradient", gradientToJson(it)) }
+                put("colorOverlayAlpha", layer.colorOverlayAlpha.toDouble())
+                put("textureMaintainRatio", layer.textureMaintainRatio)
+                put("proAdjustments", proAdjToJson(layer.adjustments))
+                put("innerShadow", shadowToJson(layer.innerShadow))
+                put("shapeMask", shapeMaskToJson(layer.shapeMask))
+                put("bezierMask", bezierMaskToJson(layer.bezierMask))
+                put("rasterMask", rasterMaskToJson(layer.rasterMask))
+                put("eraseColorEnabled", layer.eraseColorEnabled)
+                put("eraseColorRules", JSONArray().apply {
+                    layer.eraseColorRules.forEach { r ->
+                        put(JSONObject().apply {
+                            put("color", r.color); put("tol", r.tolerance.toDouble()); put("sm", r.smoothEdges.toDouble())
+                        })
+                    }
+                })
+                layer.texturePath?.let { put("texturePath", it) }
+                put("textureScale", layer.textureScale.toDouble())
+                if (layer.psFilter.isActive()) put("psFilter", psFilterToJson(layer.psFilter))
+                put("layer3d", layer3DToJson(layer.layer3d))
+                put("textWrapMode", layer.textWrapMode.name)
+                put("textWrapMargin", layer.textWrapMargin.toDouble())
+            }
+            is ShapeLayer -> {
+                put("type", "shape")
+                put("shapeType", layer.shapeType.name)
+                put("fillColor", layer.fillColor)
+                layer.fillGradient?.let { put("fillGradient", gradientToJson(it)) }
+                put("fillOpacity", layer.fillOpacity.toDouble())
+                put("strokeOpacity", layer.strokeOpacity.toDouble())
+                put("strokeBlurRadius", layer.strokeBlurRadius.toDouble())
+                layer.strokeGradient?.let { put("strokeGradient", gradientToJson(it)) }
+                put("strokeCapMode", layer.strokeCapMode)
+                put("cornerRadius", layer.cornerRadius.toDouble())
+                put("depth3d", layer.depth3d.toDouble())
+                put("innerShadow", shadowToJson(layer.innerShadow))
+                layer.texturePath?.let { put("texturePath", it) }
+                put("textureScale", layer.textureScale.toDouble())
+                put("textureMaintainRatio", layer.textureMaintainRatio)
+                if (layer.psFilter.isActive()) put("psFilter", psFilterToJson(layer.psFilter))
+                put("shapeMask", shapeMaskToJson(layer.shapeMask))
+                put("bezierMask", bezierMaskToJson(layer.bezierMask))
+                put("rasterMask", rasterMaskToJson(layer.rasterMask))
+                put("layer3d", layer3DToJson(layer.layer3d))
+                put("textWrapMode", layer.textWrapMode.name)
+                put("textWrapMargin", layer.textWrapMargin.toDouble())
+            }
+            is DrawingLayer -> {
+                put("type", "drawing")
+                put("strokes", JSONArray().apply {
+                    layer.strokes.forEach { s ->
+                        put(JSONObject().apply {
+                            put("color", s.color)
+                            put("width", s.width.toDouble())
+                            put("isEraser", s.isEraser)
+                            put("smoothness", s.smoothness.toDouble())
+                            put("fillInside", s.fillInside)
+                            put("isDashed", s.isDashed)
+                            put("isNeon", s.isNeon)
+                            put("neonRadius", s.neonRadius.toDouble())
+                            put("points", JSONArray().apply {
+                                s.points.forEach { pt ->
+                                    put(JSONObject().apply {
+                                        put("x", pt.x.toDouble()); put("y", pt.y.toDouble())
+                                    })
+                                }
+                            })
+                        })
+                    }
+                })
+            }
+            is BezierLayer -> {
+                put("type", "bezier")
+                put("isClosed", layer.isClosed)
+                put("fillColor", layer.fillColor)
+                layer.fillGradient?.let { put("fillGradient", gradientToJson(it)) }
+                put("fillEnabled", layer.fillEnabled)
+                put("textOnPathEnabled", layer.textOnPathEnabled)
+                put("pathText", layer.pathText)
+                put("pathFontKey", layer.pathFontKey)
+                put("pathTextSize", layer.pathTextSize.toDouble())
+                put("pathTextColor", layer.pathTextColor)
+                put("pathLetterSpacing", layer.pathLetterSpacing.toDouble())
+                put("pathHOffset", layer.pathHOffset.toDouble())
+                put("pathVOffset", layer.pathVOffset.toDouble())
+                put("pathReverse", layer.pathReverse)
+                put("pathRibbonWidth", layer.pathRibbonWidth.toDouble())
+                put("pathTextBold", layer.pathTextBold)
+                put("pathTextItalic", layer.pathTextItalic)
+                put("pathShowRibbon", layer.pathShowRibbon)
+                layer.pathRibbonColor?.let { put("pathRibbonColor", it) }
+                put("pathTextInsideClosed", layer.pathTextInsideClosed)
+                put("nodes", JSONArray().apply {
+                    layer.nodes.forEach { n ->
+                        put(JSONObject().apply {
+                            put("x", n.x.toDouble()); put("y", n.y.toDouble())
+                            put("c1x", n.c1x.toDouble()); put("c1y", n.c1y.toDouble())
+                            put("c2x", n.c2x.toDouble()); put("c2y", n.c2y.toDouble())
+                            put("isSmooth", n.isSmooth)
+                        })
+                    }
+                })
+            }
+            is ArrowLayer -> {
+                put("type", "arrow")
+                put("headStyle", layer.headStyle.name)
+                put("tailStyle", layer.tailStyle.name)
+                put("headSize", layer.headSize.toDouble())
+                put("shaftThickness", layer.shaftThickness.toDouble())
+                put("fillColor", layer.fillColor)
+                layer.fillGradient?.let { put("fillGradient", gradientToJson(it)) }
+            }
+            is VectorLayer -> {
+                put("type", "vector")
+                put("sourceWidth", layer.sourceWidth.toDouble())
+                put("sourceHeight", layer.sourceHeight.toDouble())
+                put("shapeMask", shapeMaskToJson(layer.shapeMask))
+                put("bezierMask", bezierMaskToJson(layer.bezierMask))
+                put("rasterMask", rasterMaskToJson(layer.rasterMask))
+                layer.fillColorOverride?.let { put("fillColorOverride", it) }
+                put("paths", JSONArray().apply {
+                    layer.paths.forEach { vp ->
+                        put(JSONObject().apply {
+                            put("d", vp.svgPathData)
+                            put("fill", vp.fillColor)
+                            vp.strokeColor?.let { put("stroke", it) }
+                            put("sw", vp.strokeWidth.toDouble())
+                            put("eo", vp.useEvenOdd)
+                        })
+                    }
+                })
+            }
+            is GroupLayer -> {
+                put("type", "group")
+                put("isExpanded", layer.isExpanded)
+            }
+        }
+    }
+
+    private fun psFilterToJson(f: PhotoshopFilterConfig): JSONObject = JSONObject().apply {
+        f.filterType?.let { put("filterType", it.name) }
+        put("param1", f.param1.toDouble())
+        put("param2", f.param2.toDouble())
+        put("param3", f.param3.toDouble())
+        put("param4", f.param4.toDouble())
+        put("angleDeg", f.angleDeg.toDouble())
+        put("scaleVal", f.scaleVal.toDouble())
+        put("tintColor", f.tintColor)
+        put("tintOpacity", f.tintOpacity.toDouble())
+        put("radialZoom", f.radialZoom)
+        put("brushMaskEnabled", f.brushMaskEnabled)
+        f.brushMaskPath?.let { put("brushMaskPath", it) }
+        put("brushMaskVersion", f.brushMaskVersion)
+        if (f.focusWindowMode != 0) {
+            put("focusWindowMode", f.focusWindowMode)
+            put("focusWindowX", f.focusWindowX.toDouble())
+            put("focusWindowY", f.focusWindowY.toDouble())
+            put("focusWindowW", f.focusWindowW.toDouble())
+            put("focusWindowH", f.focusWindowH.toDouble())
+            put("focusWindowFeather", f.focusWindowFeather.toDouble())
+        }
+        if (f.stack.isNotEmpty()) {
+            put("stack", JSONArray().apply {
+                f.stack.forEach { st ->
+                    put(JSONObject().apply {
+                        put("filterType", st.filterType.name)
+                        put("param1", st.param1.toDouble())
+                        put("param2", st.param2.toDouble())
+                        put("param3", st.param3.toDouble())
+                        put("param4", st.param4.toDouble())
+                        put("angleDeg", st.angleDeg.toDouble())
+                        put("scaleVal", st.scaleVal.toDouble())
+                        put("tintColor", st.tintColor)
+                        put("tintOpacity", st.tintOpacity.toDouble())
+                        put("radialZoom", st.radialZoom)
+                        if (st.focusWindowMode != 0) {
+                            put("focusWindowMode", st.focusWindowMode)
+                            put("focusWindowX", st.focusWindowX.toDouble())
+                            put("focusWindowY", st.focusWindowY.toDouble())
+                            put("focusWindowW", st.focusWindowW.toDouble())
+                            put("focusWindowH", st.focusWindowH.toDouble())
+                            put("focusWindowFeather", st.focusWindowFeather.toDouble())
+                        }
+                    })
+                }
+            })
+        }
+        if (f.liquifyOps.isNotEmpty()) {
+            put("liquifyOps", JSONArray().apply {
+                f.liquifyOps.forEach { op ->
+                    put(JSONObject().apply {
+                        put("mode", op.mode)
+                        put("nx", op.nx.toDouble())
+                        put("ny", op.ny.toDouble())
+                        put("dx", op.dx.toDouble())
+                        put("dy", op.dy.toDouble())
+                        put("r", op.radiusNorm.toDouble())
+                        put("s", op.strength.toDouble())
+                    })
+                }
+            })
+        }
+    }
+
+    private fun jsonToPsFilter(json: JSONObject?): PhotoshopFilterConfig {
+        if (json == null) return PhotoshopFilterConfig()
+        val fType = if (json.has("filterType")) {
+            runCatching { PhotoshopFilterType.valueOf(json.optString("filterType")) }.getOrNull()
+        } else null
+        val opsArr = json.optJSONArray("liquifyOps")
+        val ops = if (opsArr != null) {
+            buildList {
+                for (i in 0 until opsArr.length()) {
+                    val o = opsArr.optJSONObject(i) ?: continue
+                    add(
+                        LiquifyWarpOp(
+                            mode = o.optInt("mode", 0),
+                            nx = o.optDouble("nx", 0.5).toFloat(),
+                            ny = o.optDouble("ny", 0.5).toFloat(),
+                            dx = o.optDouble("dx", 0.0).toFloat(),
+                            dy = o.optDouble("dy", 0.0).toFloat(),
+                            radiusNorm = o.optDouble("r", 0.16).toFloat(),
+                            strength = o.optDouble("s", 0.65).toFloat()
+                        )
+                    )
+                }
+            }
+        } else emptyList()
+        val stackArr = json.optJSONArray("stack")
+        val stack = if (stackArr != null) {
+            buildList {
+                for (i in 0 until stackArr.length()) {
+                    val o = stackArr.optJSONObject(i) ?: continue
+                    val ft = runCatching { PhotoshopFilterType.valueOf(o.optString("filterType")) }.getOrNull() ?: continue
+                    add(
+                        FilterStackEntry(
+                            filterType = ft,
+                            param1 = o.optDouble("param1", ft.defaultP1.toDouble()).toFloat(),
+                            param2 = o.optDouble("param2", ft.defaultP2.toDouble()).toFloat(),
+                            param3 = o.optDouble("param3", 55.0).toFloat(),
+                            param4 = o.optDouble("param4", 25.0).toFloat(),
+                            angleDeg = o.optDouble("angleDeg", 0.0).toFloat(),
+                            scaleVal = o.optDouble("scaleVal", 36.0).toFloat(),
+                            tintColor = o.optInt("tintColor", 0xFFFFFFFF.toInt()),
+                            tintOpacity = o.optDouble("tintOpacity", 16.0).toFloat(),
+                            radialZoom = o.optBoolean("radialZoom", false),
+                            focusWindowMode = o.optInt("focusWindowMode", 0),
+                            focusWindowX = o.optDouble("focusWindowX", 0.5).toFloat().coerceIn(0f, 1f),
+                            focusWindowY = o.optDouble("focusWindowY", 0.42).toFloat().coerceIn(0f, 1f),
+                            focusWindowW = o.optDouble("focusWindowW", 0.72).toFloat().coerceIn(0.05f, 1f),
+                            focusWindowH = o.optDouble("focusWindowH", 0.24).toFloat().coerceIn(0.05f, 1f),
+                            focusWindowFeather = o.optDouble("focusWindowFeather", 18.0).toFloat().coerceIn(0f, 100f)
+                        )
+                    )
+                }
+            }
+        } else emptyList()
+        return PhotoshopFilterConfig(
+            filterType = fType,
+            param1 = json.optDouble("param1", 50.0).toFloat(),
+            param2 = json.optDouble("param2", 50.0).toFloat(),
+            param3 = json.optDouble("param3", 55.0).toFloat(),
+            param4 = json.optDouble("param4", 25.0).toFloat(),
+            angleDeg = json.optDouble("angleDeg", 0.0).toFloat(),
+            scaleVal = json.optDouble("scaleVal", 36.0).toFloat(),
+            tintColor = json.optInt("tintColor", 0xFFFFFFFF.toInt()),
+            tintOpacity = json.optDouble("tintOpacity", 16.0).toFloat(),
+            radialZoom = json.optBoolean("radialZoom", false),
+            liquifyOps = ops,
+            brushMaskEnabled = json.optBoolean("brushMaskEnabled", false),
+            brushMaskPath = if (json.has("brushMaskPath")) json.optString("brushMaskPath").takeIf { it.isNotBlank() } else null,
+            brushMaskVersion = json.optInt("brushMaskVersion", 0),
+            focusWindowMode = json.optInt("focusWindowMode", 0),
+            focusWindowX = json.optDouble("focusWindowX", 0.5).toFloat().coerceIn(0f, 1f),
+            focusWindowY = json.optDouble("focusWindowY", 0.42).toFloat().coerceIn(0f, 1f),
+            focusWindowW = json.optDouble("focusWindowW", 0.72).toFloat().coerceIn(0.05f, 1f),
+            focusWindowH = json.optDouble("focusWindowH", 0.24).toFloat().coerceIn(0.05f, 1f),
+            focusWindowFeather = json.optDouble("focusWindowFeather", 18.0).toFloat().coerceIn(0f, 100f),
+            stack = stack
+        )
+    }
+
+    private fun jsonToLayer(json: JSONObject): CanvasLayer? {
+        val id = json.optString("id", java.util.UUID.randomUUID().toString())
+        val name = json.optString("name", "Layer")
+        val x = json.optDouble("x", 540.0).toFloat()
+        val y = json.optDouble("y", 540.0).toFloat()
+        val width = json.optDouble("width", 400.0).toFloat()
+        val height = json.optDouble("height", 400.0).toFloat()
+        val scaleX = json.optDouble("scaleX", 1.0).toFloat()
+        val scaleY = json.optDouble("scaleY", 1.0).toFloat()
+        val rotation = json.optDouble("rotation", 0.0).toFloat()
+        val opacity = json.optDouble("opacity", 1.0).toFloat()
+        val isVisible = json.optBoolean("isVisible", true)
+        val isLocked = json.optBoolean("isLocked", false)
+        val rotateX = json.optDouble("rotateX", 0.0).toFloat()
+        val rotateY = json.optDouble("rotateY", 0.0).toFloat()
+        val perspectiveX = json.optDouble("perspectiveX", 0.0).toFloat()
+        val perspectiveY = json.optDouble("perspectiveY", 0.0).toFloat()
+        val pObj = json.optJSONObject("perspective")
+        val perspective = if (pObj != null) PerspectiveConfig(
+            enabled = pObj.optBoolean("enabled", false),
+            tlX = pObj.optDouble("tlX", 0.0).toFloat(), tlY = pObj.optDouble("tlY", 0.0).toFloat(),
+            trX = pObj.optDouble("trX", 1.0).toFloat(), trY = pObj.optDouble("trY", 0.0).toFloat(),
+            brX = pObj.optDouble("brX", 1.0).toFloat(), brY = pObj.optDouble("brY", 1.0).toFloat(),
+            blX = pObj.optDouble("blX", 0.0).toFloat(), blY = pObj.optDouble("blY", 1.0).toFloat(),
+            mode = runCatching { PerspectiveMode.valueOf(pObj.optString("mode", "FREE_DISTORT")) }
+                .getOrDefault(PerspectiveMode.FREE_DISTORT),
+            meshPoints = run {
+                val arr = pObj.optJSONArray("meshPoints") ?: return@run emptyList()
+                buildList {
+                    for (i in 0 until arr.length()) add(arr.optDouble(i, 0.0).toFloat())
+                }.takeIf { it.size == 32 } ?: emptyList()
+            }
+        ) else PerspectiveConfig()
+        val shadow = jsonToShadow(json.optJSONObject("shadow"))
+        val stroke = jsonToStroke(json.optJSONObject("stroke"))
+        val embObj = json.optJSONObject("emboss")
+        val emboss = if (embObj != null) EmbossConfig(
+            enabled = embObj.optBoolean("enabled", false),
+            lightAngle = embObj.optDouble("lightAngle", 45.0).toFloat(),
+            intensity = embObj.optDouble("intensity", 0.65).toFloat(),
+            ambient = embObj.optDouble("ambient", 0.45).toFloat(),
+            specular = embObj.optDouble("specular", 0.5).toFloat(),
+            bevel = embObj.optDouble("bevel", 0.5).toFloat()
+        ) else EmbossConfig()
+        val isClippedToBelow = json.optBoolean("isClippedToBelow", false)
+        val blendMode = runCatching { LayerBlendMode.valueOf(json.optString("blendMode", "NORMAL")) }
+            .getOrDefault(LayerBlendMode.NORMAL)
+        val parentGroupId = if (json.has("parentGroupId")) json.optString("parentGroupId").takeIf { it.isNotBlank() } else null
+
+        val parsed: CanvasLayer? = when (json.optString("type")) {
+            "text" -> TextLayer(
+                id = id, name = name, x = x, y = y, width = width, height = height,
+                scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
+                isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
+                perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
+                isClippedToBelow = isClippedToBelow, blendMode = blendMode,
+                text = json.optString("text", "Text"),
+                fontKey = json.optString("fontKey", "system:sans-bold"),
+                fontSize = json.optDouble("fontSize", 84.0).toFloat(),
+                color = json.optInt("color", 0xFFFFFFFF.toInt()),
+                gradient = json.optJSONObject("gradient")?.let { jsonToGradient(it) },
+                isBold = json.optBoolean("isBold", true),
+                isItalic = json.optBoolean("isItalic", false),
+                isUnderline = json.optBoolean("isUnderline", false),
+                isStrikethrough = json.optBoolean("isStrikethrough", false),
+                alignment = runCatching { TextAlignMode.valueOf(json.optString("alignment", "CENTER")) }
+                    .getOrDefault(TextAlignMode.CENTER),
+                verticalAlignment = runCatching { TextVerticalAlign.valueOf(json.optString("verticalAlignment", "MIDDLE")) }
+                    .getOrDefault(TextVerticalAlign.MIDDLE),
+                isVerticalText = json.optBoolean("isVerticalText", false),
+                kerningMode = runCatching { KerningMode.valueOf(json.optString("kerningMode", "METRICS")) }
+                    .getOrDefault(KerningMode.METRICS),
+                kerningValue = json.optDouble("kerningValue", 0.0).toFloat(),
+                autoLeading = json.optBoolean("autoLeading", true),
+                horizontalScale = json.optDouble("horizontalScale", 1.0).toFloat(),
+                verticalScale = json.optDouble("verticalScale", 1.0).toFloat(),
+                baselineShift = json.optDouble("baselineShift", 0.0).toFloat(),
+                allCaps = json.optBoolean("allCaps", false),
+                smallCaps = json.optBoolean("smallCaps", false),
+                isSuperscript = json.optBoolean("isSuperscript", false),
+                isSubscript = json.optBoolean("isSubscript", false),
+                ligaturesEnabled = json.optBoolean("ligaturesEnabled", true),
+                stylisticAlternates = json.optBoolean("stylisticAlternates", false),
+                ordinalsEnabled = json.optBoolean("ordinalsEnabled", false),
+                fractionsEnabled = json.optBoolean("fractionsEnabled", false),
+                contextualAlternates = json.optBoolean("contextualAlternates", false),
+                discretionaryLigatures = json.optBoolean("discretionaryLigatures", false),
+                swashEnabled = json.optBoolean("swashEnabled", false),
+                titlingAlternates = json.optBoolean("titlingAlternates", false),
+                fauxBold = json.optBoolean("fauxBold", false),
+                fauxItalic = json.optBoolean("fauxItalic", false),
+                paddingH = json.optDouble("paddingH", 0.0).toFloat(),
+                paddingV = json.optDouble("paddingV", 0.0).toFloat(),
+                antiAliasMode = runCatching { TextAntiAliasMode.valueOf(json.optString("antiAliasMode", "SMOOTH")) }
+                    .getOrDefault(TextAntiAliasMode.SMOOTH),
+                lineSpacing = json.optDouble("lineSpacing", 1.15).toFloat(),
+                letterSpacing = json.optDouble("letterSpacing", 0.0).toFloat(),
+                indentLeft = json.optDouble("indentLeft", 0.0).toFloat(),
+                indentRight = json.optDouble("indentRight", 0.0).toFloat(),
+                indentFirstLine = json.optDouble("indentFirstLine", 0.0).toFloat(),
+                spaceBefore = json.optDouble("spaceBefore", 0.0).toFloat(),
+                spaceAfter = json.optDouble("spaceAfter", 0.0).toFloat(),
+                hyphenate = json.optBoolean("hyphenate", false),
+                hangingIndent = json.optDouble("hangingIndent", 0.0).toFloat(),
+                listStyle = runCatching { TextListStyle.valueOf(json.optString("listStyle", "NONE")) }.getOrDefault(TextListStyle.NONE),
+                dropCapEnabled = json.optBoolean("dropCapEnabled", false),
+                dropCapLines = json.optInt("dropCapLines", 3).coerceIn(2, 6),
+                dropCapChars = json.optInt("dropCapChars", 1).coerceIn(1, 3),
+                dropCapGap = json.optDouble("dropCapGap", 8.0).toFloat(),
+                dropCapColor = if (json.has("dropCapColor")) json.optInt("dropCapColor") else null,
+                dropCapFontKey = if (json.has("dropCapFontKey")) json.optString("dropCapFontKey").takeIf { it.isNotBlank() } else null,
+                textWrapOptIn = json.optBoolean("textWrapOptIn", true),
+                innerShadow = jsonToShadow(json.optJSONObject("innerShadow")),
+                curveAngle = json.optDouble("curveAngle", 0.0).toFloat(),
+                depth3d = json.optDouble("depth3d", 0.0).toFloat(),
+                is3dTextEnabled = if (json.has("is3dTextEnabled")) json.optBoolean("is3dTextEnabled", false) else json.optDouble("depth3d", 0.0) > 0.5,
+                is3dOblique = json.optBoolean("is3dOblique", false),
+                obliqueAngle3d = json.optDouble("obliqueAngle3d", 45.0).toFloat(),
+                darken3d = json.optDouble("darken3d", 40.0).toFloat(),
+                color3dMode = json.optInt("color3dMode", 0),
+                color3d = json.optInt("color3d", 0xFF1E293B.toInt()),
+                gradient3d = json.optJSONObject("gradient3d")?.let { jsonToGradient(it) },
+                rotate3dX = json.optDouble("rotate3dX", 0.0).toFloat(),
+                rotate3dY = json.optDouble("rotate3dY", 0.0).toFloat(),
+                rotate3dZ = json.optDouble("rotate3dZ", 0.0).toFloat(),
+                light3dEnabled = json.optBoolean("light3dEnabled", true),
+                light3dAngle = json.optDouble("light3dAngle", 45.0).toFloat(),
+                light3dIntensity = json.optDouble("light3dIntensity", 75.0).toFloat(),
+                light3dShadow = json.optDouble("light3dShadow", 55.0).toFloat(),
+                light3dSpecular = json.optDouble("light3dSpecular", 35.0).toFloat(),
+                shadow3dEnabled = json.optBoolean("shadow3dEnabled", false),
+                shadow3dColor = json.optInt("shadow3dColor", 0xFF000000.toInt()),
+                shadow3dOpacity = json.optDouble("shadow3dOpacity", 65.0).toFloat(),
+                shadow3dBlur = json.optDouble("shadow3dBlur", 12.0).toFloat(),
+                shadow3dExpand = json.optDouble("shadow3dExpand", 25.0).toFloat(),
+                reflectionEnabled = json.optBoolean("reflectionEnabled", false),
+                reflectionOpacity = json.optDouble("reflectionOpacity", 0.35).toFloat(),
+                reflectionOffsetY = json.optDouble("reflectionOffsetY", 0.0).toFloat(),
+                shapeMask = jsonToShapeMask(json.optJSONObject("shapeMask")),
+                bezierMask = jsonToBezierMask(json.optJSONObject("bezierMask")),
+                rasterMask = jsonToRasterMask(json.optJSONObject("rasterMask")),
+                paddingLeft = json.optDouble("paddingLeft", 16.0).toFloat(),
+                paddingRight = json.optDouble("paddingRight", 16.0).toFloat(),
+                paddingTop = json.optDouble("paddingTop", 8.0).toFloat(),
+                paddingBottom = json.optDouble("paddingBottom", 8.0).toFloat(),
+                textBgColor = if (json.has("textBgColor")) json.optInt("textBgColor") else null,
+                textBgGradient = json.optJSONObject("textBgGradient")?.let { jsonToGradient(it) },
+                textBgRadius = json.optDouble("textBgRadius", 16.0).toFloat(),
+                texturePath = if (json.has("texturePath")) json.optString("texturePath") else null,
+                textureScale = json.optDouble("textureScale", 1.0).toFloat(),
+                textureMaintainRatio = json.optBoolean("textureMaintainRatio", true),
+                psFilter = jsonToPsFilter(json.optJSONObject("psFilter")),
+                colorSpans = run {
+                    val arr = json.optJSONArray("colorSpans") ?: return@run emptyList()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            add(
+                                TextColorSpan(
+                                    start = o.optInt("start", 0),
+                                    end = o.optInt("end", 0),
+                                    color = if (o.has("color")) o.optInt("color") else null,
+                                    gradient = o.optJSONObject("gradient")?.let { jsonToGradient(it) }
+                                )
+                            )
+                        }
+                    }
+                },
+                fontSpans = run {
+                    val arr = json.optJSONArray("fontSpans") ?: return@run emptyList()
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val fk = o.optString("fontKey", "")
+                            if (fk.isNotBlank()) {
+                                add(TextFontSpan(o.optInt("start", 0), o.optInt("end", 0), fk))
+                            }
+                        }
+                    }
+                }
+            )
+            "image" -> ImageLayer(
+                id = id, name = name, x = x, y = y, width = width, height = height,
+                scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
+                isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
+                perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
+                isClippedToBelow = isClippedToBelow, blendMode = blendMode,
+                imagePath = json.optString("imagePath", ""),
+                cropRect = NormalizedRect(
+                    left = json.optDouble("cropLeft", 0.0).toFloat(),
+                    top = json.optDouble("cropTop", 0.0).toFloat(),
+                    right = json.optDouble("cropRight", 1.0).toFloat(),
+                    bottom = json.optDouble("cropBottom", 1.0).toFloat()
+                ).clamped(),
+                cornerRadius = json.optDouble("cornerRadius", 0.0).toFloat(),
+                colorOverlay = if (json.has("colorOverlay")) json.optInt("colorOverlay") else null,
+                colorOverlayGradient = json.optJSONObject("colorOverlayGradient")?.let { jsonToGradient(it) },
+                colorOverlayAlpha = json.optDouble("colorOverlayAlpha", 1.0).toFloat(),
+                textureMaintainRatio = json.optBoolean("textureMaintainRatio", true),
+                adjustments = jsonToProAdj(json.optJSONObject("proAdjustments")),
+                innerShadow = jsonToShadow(json.optJSONObject("innerShadow")),
+                shapeMask = jsonToShapeMask(json.optJSONObject("shapeMask")),
+                bezierMask = jsonToBezierMask(json.optJSONObject("bezierMask")),
+                rasterMask = jsonToRasterMask(json.optJSONObject("rasterMask")),
+                eraseColorEnabled = json.optBoolean("eraseColorEnabled", false),
+                eraseColorRules = run {
+                    val arr = json.optJSONArray("eraseColorRules") ?: return@run listOf(EraseColorRule())
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            add(
+                                EraseColorRule(
+                                    color = o.optInt("color", 0xFFFFFFFF.toInt()),
+                                    tolerance = o.optDouble("tol", 10.0).toFloat(),
+                                    smoothEdges = o.optDouble("sm", 0.0).toFloat()
+                                )
+                            )
+                        }
+                    }
+                    list.ifEmpty { listOf(EraseColorRule()) }
+                },
+                texturePath = if (json.has("texturePath")) json.optString("texturePath") else null,
+                textureScale = json.optDouble("textureScale", 1.0).toFloat(),
+                psFilter = jsonToPsFilter(json.optJSONObject("psFilter")),
+                layer3d = jsonToLayer3D(json.optJSONObject("layer3d")),
+                textWrapMode = runCatching { TextWrapMode.valueOf(json.optString("textWrapMode", "NONE")) }.getOrDefault(TextWrapMode.NONE),
+                textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat()
+            )
+            "shape" -> ShapeLayer(
+                id = id, name = name, x = x, y = y, width = width, height = height,
+                scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
+                isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
+                perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
+                isClippedToBelow = isClippedToBelow, blendMode = blendMode,
+                shapeType = runCatching { ShapeType.valueOf(json.optString("shapeType", "ROUNDED_RECT")) }
+                    .getOrDefault(ShapeType.ROUNDED_RECT),
+                fillColor = json.optInt("fillColor", 0xFF2680EB.toInt()),
+                fillGradient = json.optJSONObject("fillGradient")?.let { jsonToGradient(it) },
+                fillOpacity = json.optDouble("fillOpacity", 1.0).toFloat().coerceIn(0f, 1f),
+                strokeOpacity = json.optDouble("strokeOpacity", 1.0).toFloat().coerceIn(0f, 1f),
+                strokeBlurRadius = json.optDouble("strokeBlurRadius", 0.0).toFloat().coerceAtLeast(0f),
+                strokeGradient = json.optJSONObject("strokeGradient")?.let { jsonToGradient(it) },
+                strokeCapMode = json.optInt("strokeCapMode", 0).coerceIn(0, 2),
+                cornerRadius = json.optDouble("cornerRadius", 36.0).toFloat(),
+                depth3d = json.optDouble("depth3d", 0.0).toFloat(),
+                innerShadow = jsonToShadow(json.optJSONObject("innerShadow")),
+                texturePath = if (json.has("texturePath")) json.optString("texturePath") else null,
+                textureScale = json.optDouble("textureScale", 1.0).toFloat(),
+                psFilter = jsonToPsFilter(json.optJSONObject("psFilter")),
+                layer3d = jsonToLayer3D(json.optJSONObject("layer3d")),
+                shapeMask = jsonToShapeMask(json.optJSONObject("shapeMask")),
+                bezierMask = jsonToBezierMask(json.optJSONObject("bezierMask")),
+                rasterMask = jsonToRasterMask(json.optJSONObject("rasterMask")),
+                textWrapMode = runCatching { TextWrapMode.valueOf(json.optString("textWrapMode", "NONE")) }.getOrDefault(TextWrapMode.NONE),
+                textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat()
+            )
+            "drawing" -> {
+                val strokesArr = json.optJSONArray("strokes") ?: JSONArray()
+                val strokes = buildList {
+                    for (i in 0 until strokesArr.length()) {
+                        val sObj = strokesArr.optJSONObject(i) ?: continue
+                        val ptsArr = sObj.optJSONArray("points") ?: JSONArray()
+                        val pts = buildList {
+                            for (j in 0 until ptsArr.length()) {
+                                val pObj = ptsArr.optJSONObject(j) ?: continue
+                                add(StrokePoint(pObj.optDouble("x", 0.0).toFloat(), pObj.optDouble("y", 0.0).toFloat()))
+                            }
+                        }
+                        add(
+                            DrawStroke(
+                                points = pts,
+                                color = sObj.optInt("color", 0xFFFFFFFF.toInt()),
+                                width = sObj.optDouble("width", 12.0).toFloat(),
+                                isEraser = sObj.optBoolean("isEraser", false),
+                                smoothness = sObj.optDouble("smoothness", 0.5).toFloat(),
+                                fillInside = sObj.optBoolean("fillInside", false),
+                                isDashed = sObj.optBoolean("isDashed", false),
+                                isNeon = sObj.optBoolean("isNeon", false),
+                                neonRadius = sObj.optDouble("neonRadius", 12.0).toFloat()
+                            )
+                        )
+                    }
+                }
+                DrawingLayer(
+                    id = id, name = name, x = x, y = y, width = width, height = height,
+                    scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
+                    isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
+                    perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
+                    isClippedToBelow = isClippedToBelow, blendMode = blendMode,
+                    strokes = strokes
+                )
+            }
+            "bezier" -> {
+                val nodesArr = json.optJSONArray("nodes") ?: JSONArray()
+                val nodes = buildList {
+                    for (i in 0 until nodesArr.length()) {
+                        val o = nodesArr.optJSONObject(i) ?: continue
+                        val nx = o.optDouble("x", 0.5).toFloat()
+                        val ny = o.optDouble("y", 0.5).toFloat()
+                        add(
+                            BezierNode(
+                                x = nx,
+                                y = ny,
+                                c1x = o.optDouble("c1x", nx.toDouble()).toFloat(),
+                                c1y = o.optDouble("c1y", ny.toDouble()).toFloat(),
+                                c2x = o.optDouble("c2x", nx.toDouble()).toFloat(),
+                                c2y = o.optDouble("c2y", ny.toDouble()).toFloat(),
+                                isSmooth = o.optBoolean("isSmooth", true)
+                            )
+                        )
+                    }
+                }
+                BezierLayer(
+                    id = id, name = name, x = x, y = y, width = width, height = height,
+                    scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
+                    isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
+                    perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
+                    isClippedToBelow = isClippedToBelow, blendMode = blendMode,
+                    nodes = nodes.ifEmpty { BezierLayer().nodes },
+                    isClosed = json.optBoolean("isClosed", false),
+                    fillColor = json.optInt("fillColor", 0xFF2680EB.toInt()),
+                    fillGradient = json.optJSONObject("fillGradient")?.let { jsonToGradient(it) },
+                    fillEnabled = json.optBoolean("fillEnabled", false),
+                    textOnPathEnabled = json.optBoolean("textOnPathEnabled", false),
+                    pathText = json.optString("pathText", "LumaLab Text Path"),
+                    pathFontKey = json.optString("pathFontKey", "system:sans-bold"),
+                    pathTextSize = json.optDouble("pathTextSize", 42.0).toFloat(),
+                    pathTextColor = json.optInt("pathTextColor", 0xFFFFFFFF.toInt()),
+                    pathLetterSpacing = json.optDouble("pathLetterSpacing", 0.0).toFloat(),
+                    pathHOffset = json.optDouble("pathHOffset", 0.0).toFloat(),
+                    pathVOffset = json.optDouble("pathVOffset", 0.0).toFloat(),
+                    pathReverse = json.optBoolean("pathReverse", false),
+                    pathRibbonWidth = json.optDouble("pathRibbonWidth", 0.0).toFloat(),
+                    pathTextBold = json.optBoolean("pathTextBold", true),
+                    pathTextItalic = json.optBoolean("pathTextItalic", false),
+                    pathShowRibbon = json.optBoolean("pathShowRibbon", true),
+                    pathRibbonColor = if (json.has("pathRibbonColor")) json.optInt("pathRibbonColor") else null,
+                    pathTextInsideClosed = json.optBoolean("pathTextInsideClosed", false)
+                )
+            }
+            "arrow" -> ArrowLayer(
+                id = id, name = name, x = x, y = y, width = width, height = height,
+                scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
+                isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
+                perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
+                isClippedToBelow = isClippedToBelow, blendMode = blendMode,
+                headStyle = runCatching { ArrowHeadStyle.valueOf(json.optString("headStyle", "TRIANGLE")) }
+                    .getOrDefault(ArrowHeadStyle.TRIANGLE),
+                tailStyle = runCatching { ArrowTailStyle.valueOf(json.optString("tailStyle", "NONE")) }
+                    .getOrDefault(ArrowTailStyle.NONE),
+                headSize = json.optDouble("headSize", 68.0).toFloat(),
+                shaftThickness = json.optDouble("shaftThickness", 24.0).toFloat(),
+                fillColor = json.optInt("fillColor", 0xFFFFFFFF.toInt()),
+                fillGradient = json.optJSONObject("fillGradient")?.let { jsonToGradient(it) }
+            )
+            "vector" -> {
+                val pArr = json.optJSONArray("paths") ?: JSONArray()
+                val vPaths = buildList {
+                    for (i in 0 until pArr.length()) {
+                        val o = pArr.optJSONObject(i) ?: continue
+                        val d = o.optString("d", "")
+                        if (d.isNotBlank()) {
+                            add(
+                                VectorPathItem(
+                                    svgPathData = d,
+                                    fillColor = o.optInt("fill", 0xFFFFFFFF.toInt()),
+                                    strokeColor = if (o.has("stroke")) o.optInt("stroke") else null,
+                                    strokeWidth = o.optDouble("sw", 0.0).toFloat(),
+                                    useEvenOdd = o.optBoolean("eo", true)
+                                )
+                            )
+                        }
+                    }
+                }
+                VectorLayer(
+                    id = id, name = name, x = x, y = y, width = width, height = height,
+                    scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
+                    isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
+                    perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
+                    isClippedToBelow = isClippedToBelow, blendMode = blendMode,
+                    paths = vPaths,
+                    sourceWidth = json.optDouble("sourceWidth", width.toDouble()).toFloat(),
+                    sourceHeight = json.optDouble("sourceHeight", height.toDouble()).toFloat(),
+                    fillColorOverride = if (json.has("fillColorOverride")) json.optInt("fillColorOverride") else null,
+                    shapeMask = jsonToShapeMask(json.optJSONObject("shapeMask")),
+                    bezierMask = jsonToBezierMask(json.optJSONObject("bezierMask")),
+                    rasterMask = jsonToRasterMask(json.optJSONObject("rasterMask"))
+                )
+            }
+            "group" -> GroupLayer(
+                id = id, name = name, x = x, y = y, width = width, height = height,
+                scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
+                isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
+                perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
+                shadow = shadow, stroke = stroke, emboss = emboss,
+                isClippedToBelow = isClippedToBelow, blendMode = blendMode,
+                parentGroupId = parentGroupId,
+                isExpanded = json.optBoolean("isExpanded", true)
+            )
+            else -> null
+        }
+        return parsed?.withParentGroup(parentGroupId)
+    }
+
+    private fun layer3DToJson(c: Layer3DConfig): JSONObject = JSONObject().apply {
+        put("enabled", c.enabled)
+        put("isOblique", c.isOblique)
+        put("depth", c.depth.toDouble())
+        put("colorMode", c.colorMode)
+        put("color", c.color)
+        c.gradient?.let { put("gradient", gradientToJson(it)) }
+        put("darken", c.darken.toDouble())
+        put("obliqueAngle", c.obliqueAngle.toDouble())
+        put("rotateX", c.rotateX.toDouble())
+        put("rotateY", c.rotateY.toDouble())
+        put("rotateZ", c.rotateZ.toDouble())
+        put("lightEnabled", c.lightEnabled)
+        put("lightAngle", c.lightAngle.toDouble())
+        put("lightIntensity", c.lightIntensity.toDouble())
+        put("lightShadow", c.lightShadow.toDouble())
+        put("lightSpecular", c.lightSpecular.toDouble())
+    }
+
+    private fun jsonToLayer3D(json: JSONObject?): Layer3DConfig {
+        if (json == null) return Layer3DConfig()
+        return Layer3DConfig(
+            enabled = json.optBoolean("enabled", false),
+            isOblique = json.optBoolean("isOblique", false),
+            depth = json.optDouble("depth", 12.0).toFloat(),
+            colorMode = json.optInt("colorMode", 0),
+            color = json.optInt("color", 0xFF1E293B.toInt()),
+            gradient = json.optJSONObject("gradient")?.let { jsonToGradient(it) },
+            darken = json.optDouble("darken", 40.0).toFloat(),
+            obliqueAngle = json.optDouble("obliqueAngle", 45.0).toFloat(),
+            rotateX = json.optDouble("rotateX", 0.0).toFloat(),
+            rotateY = json.optDouble("rotateY", 0.0).toFloat(),
+            rotateZ = json.optDouble("rotateZ", 0.0).toFloat(),
+            lightEnabled = json.optBoolean("lightEnabled", true),
+            lightAngle = json.optDouble("lightAngle", 45.0).toFloat(),
+            lightIntensity = json.optDouble("lightIntensity", 75.0).toFloat(),
+            lightShadow = json.optDouble("lightShadow", 55.0).toFloat(),
+            lightSpecular = json.optDouble("lightSpecular", 35.0).toFloat()
+        )
+    }
+
+    private fun toPlabGradientV2(g: GradientConfig): String {
+        val stops = g.resolvedStops()
+        val typeCode = if (g.type == GradientType.RADIAL) 4 else 3
+        val sx = ((g.startX ?: 0.5f) * 100f).roundToInt()
+        val sy = ((g.startY ?: 0f) * 100f).roundToInt()
+        val ex = ((g.endX ?: 0.5f) * 100f).roundToInt()
+        val ey = ((g.endY ?: 1f) * 100f).roundToInt()
+        val cols = stops.joinToString("/") { it.color.toString() }
+        val poss = stops.joinToString("/") { "%.3f".format(java.util.Locale.US, it.position.coerceIn(0f, 1f)) }
+        return "v2;$typeCode;$sx/$sy/$ex/$ey;$cols;$poss"
+    }
+
+    private fun plabRefCode(seed: Int): String {
+        val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        val v = (seed.toUInt() xor 0x5A3C9E17u).toLong()
+        return buildString(5) {
+            var cur = v
+            repeat(5) {
+                append(alphabet[(cur % alphabet.length).toInt()])
+                cur = cur / alphabet.length + 7
+            }
+        }
+    }
+
+    private fun plabResId(seed: String): String {
+        val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        var h = seed.hashCode().toUInt().toLong()
+        return buildString(4) {
+            repeat(4) {
+                append(alphabet[(h % alphabet.length).toInt()])
+                h = (h * 31L + 17L) and 0x7FFFFFFFL
+            }
+        }
+    }
+
+    private fun copyResourceForPlab(pathOrKey: String?, resDir: File, presetFolderName: String = "LumaLab"): String? {
+        if (pathOrKey.isNullOrBlank()) return null
+        if (pathOrKey.startsWith(BitmapUtils.ASSET_PREFIX)) {
+            return pathOrKey.removePrefix(BitmapUtils.ASSET_PREFIX)
+        }
+        val cleanPath = pathOrKey.removePrefix("file:")
+        val src = File(cleanPath)
+        if (!src.exists() || !src.isFile) return null
+        val id = plabResId(cleanPath)
+        val dst = File(resDir, id)
+        if (!dst.exists()) runCatching { src.copyTo(dst, overwrite = true) }
+        return "${resDir.parentFile?.absolutePath ?: "/storage/emulated/0/LumaLab/presets/$presetFolderName"}/res/$id"
+    }
+
+    private fun rasterizeVectorOrDrawLayerForPlab(
+        layer: CanvasLayer,
+        resDir: File,
+        presetFolderName: String,
+        idx: Int
+    ): Triple<String, Float, Float>? {
+        return runCatching {
+            val tight = CanvasRenderer.computeLocalTightBounds(layer)
+            val lw = (tight.width() * kotlin.math.abs(layer.scaleX)).coerceIn(32f, 2048f)
+            val lh = (tight.height() * kotlin.math.abs(layer.scaleY)).coerceIn(32f, 2048f)
+            val pad = maxOf(layer.stroke.width + 8f, layer.shadow.blurRadius * 2f + maxOf(kotlin.math.abs(layer.shadow.offsetX), kotlin.math.abs(layer.shadow.offsetY)) + 8f, 16f)
+            val bw = kotlin.math.ceil(lw + pad * 2f).toInt().coerceIn(32, 2048)
+            val bh = kotlin.math.ceil(lh + pad * 2f).toInt().coerceIn(32, 2048)
+            val bmp = BitmapUtils.safeCreateBitmap(bw, bh)
+            val c = Canvas(bmp)
+            c.translate(bw / 2f - tight.centerX() * layer.scaleX, bh / 2f - tight.centerY() * layer.scaleY)
+            CanvasRenderer.renderProject(
+                c,
+                ProjectState(
+                    canvasWidth = bw,
+                    canvasHeight = bh,
+                    background = CanvasBackground.Transparent,
+                    layers = listOf(layer.withTransform(x = 0f, y = 0f, rotation = 0f))
+                ),
+                maxOf(bw, bh),
+                synchronous = true
+            )
+            val id = plabResId("vec_${layer.id}_$idx")
+            val dst = File(resDir, id)
+            dst.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            if (!bmp.isRecycled) bmp.recycle()
+            Triple("${resDir.parentFile?.absolutePath ?: "/storage/emulated/0/LumaLab/presets/$presetFolderName"}/res/$id", bw.toFloat(), bh.toFloat())
+        }.getOrNull()
+    }
+
+    private fun textLayerToPlabObject(layer: TextLayer, cw: Int, ch: Int, resDir: File?, idx: Int = 0, presetFolderName: String = "LumaLab"): JSONObject {
+        val textLen = layer.text.length
+        return JSONObject().apply {
+            put("textTextString", layer.text)
+            put("textTextSize", layer.fontSize.toString())
+            put("shapeX", (layer.x - layer.width / 2f).roundToInt())
+            put("shapeY", (layer.y - layer.height / 2f).roundToInt())
+            put("shapeOldContainerWidth", cw)
+            put("shapeOldContainerHeight", ch)
+            put("textMaxWidth", layer.width.roundToInt().coerceAtLeast(32))
+            put("textReference", plabRefCode(layer.id.hashCode() + idx))
+            put("textRotation", layer.rotation.toString())
+            put("textRotationX", layer.rotateX.toDouble())
+            put("textRotationY", layer.rotateY.toDouble())
+            put("textOpacity", (layer.opacity * 100f).roundToInt())
+            put("textAlignment", when (layer.alignment) {
+                TextAlignMode.LEFT, TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL -> 8388659
+                TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> 8388661
+                else -> 17
+            })
+            put("textJustify", layer.alignment == TextAlignMode.JUSTIFY || layer.alignment == TextAlignMode.JUSTIFY_ALL)
+            put("textLetterSpacing", (layer.letterSpacing * 100f).roundToInt())
+            put("textLineSpacing", ((layer.lineSpacing - 1f) * 60f).roundToInt())
+            put("textBold", if (layer.isBold) JSONObject().put("interval1", JSONObject().put("textsIntervalsStart", 0).put("textsIntervalsEnd", textLen).put("textsIntervalsBool", true)) else JSONObject())
+            put("textItalic", if (layer.isItalic) JSONObject().put("interval1", JSONObject().put("textsIntervalsStart", 0).put("textsIntervalsEnd", textLen).put("textsIntervalsBool", true)) else JSONObject())
+            put("textUnder", if (layer.isUnderline) JSONObject().put("interval1", JSONObject().put("textsIntervalsStart", 0).put("textsIntervalsEnd", textLen).put("textsIntervalsBool", true)) else JSONObject())
+            put("textTextColor", JSONObject().put("interval1", JSONObject().put("textsIntervalsStart", 0).put("textsIntervalsEnd", textLen).put("textsIntervalsColor", layer.color)))
+            put("textTextFillType", if (layer.gradient != null) 2 else 1)
+            layer.gradient?.let { put("textTextGradientV2", toPlabGradientV2(it)) }
+            val fontRef = when {
+                layer.fontKey.startsWith(FontManager.ASSET_FONT_PREFIX) -> layer.fontKey.removePrefix(FontManager.ASSET_FONT_PREFIX)
+                layer.fontKey.startsWith("file:") && resDir != null -> copyResourceForPlab(layer.fontKey, resDir, presetFolderName) ?: ""
+                else -> ""
+            }
+            if (fontRef.isNotBlank()) {
+                put("textTextFont", JSONObject().put("interval1", JSONObject().put("textsIntervalsStart", 0).put("textsIntervalsEnd", textLen).put("textsIntervalsFont", fontRef)))
+            }
+            if (!layer.texturePath.isNullOrBlank() && resDir != null) {
+                val texRef = copyResourceForPlab(layer.texturePath, resDir, presetFolderName) ?: layer.texturePath
+                val isTexAsset = layer.texturePath.startsWith(BitmapUtils.ASSET_PREFIX)
+                put("textTextureImageSrcV2", true)
+                put("textTextureImageSrc", JSONObject().apply {
+                    put("imgSrcPath", texRef)
+                    put("imgSrcSourceType", if (isTexAsset) "assets" else "local_file")
+                    put("imgSrcAssetFolder", isTexAsset)
+                })
+                put("textTextureScale", (layer.textureScale * 100f).roundToInt())
+                put("textTextureMaintainAspect", layer.textureMaintainRatio)
+            }
+            put("textStrokeEnabled", layer.stroke.enabled)
+            put("textStrokeColor", layer.stroke.color)
+            put("textStrokeWidth", layer.stroke.width.toString())
+            put("textStrokeFillType", 1)
+            put("textOuterEnabled", layer.shadow.enabled)
+            put("textOuterColor", layer.shadow.color)
+            put("textOuterRadius", layer.shadow.blurRadius.toString())
+            put("textOuterDx", layer.shadow.offsetX.toDouble())
+            put("textOuterDy", layer.shadow.offsetY.toDouble())
+            put("textInnerEnabled", layer.innerShadow.enabled)
+            put("textInnerColor", layer.innerShadow.color)
+            put("textInnerRadius", layer.innerShadow.blurRadius.toString())
+            put("textInnerDx", layer.innerShadow.offsetX.toString())
+            put("textInnerDy", layer.innerShadow.offsetY.toString())
+            put("textEmbossEnabled", layer.emboss.enabled)
+            put("textEmbossLightAngle", layer.emboss.lightAngle.toDouble())
+            put("textEmbossIntensity", (layer.emboss.intensity * 100f).toDouble())
+            put("textEmbossAmbient", (layer.emboss.ambient * 100f).toDouble())
+            put("textEmbossHardness", (layer.emboss.specular * 100f).toDouble())
+            put("textEmbossBevel", (layer.emboss.bevel * 100f).toDouble())
+            put("textThreeDEnabled", layer.is3dTextEnabled)
+            put("textThreeDViewType", if (layer.is3dOblique) 1 else 0)
+            put("textThreeDDepth", layer.depth3d.toDouble())
+            put("textThreeDDarken", layer.darken3d.toDouble())
+            put("textThreeDDepthColorAutomatic", layer.color3dMode == 0)
+            put("textThreeDDepthColorFill", layer.color3d)
+            put("textThreeDDepthFillType", if (layer.color3dMode == 2) 2 else 1)
+            layer.gradient3d?.let { put("textThreeDDepthGradientFillV2", toPlabGradientV2(it)) }
+            put("textThreeDObAn", layer.obliqueAngle3d.toDouble())
+            put("textThreeDRotX", layer.rotate3dX.toDouble())
+            put("textThreeDRotY", layer.rotate3dY.toDouble())
+            put("textThreeDRotZ", layer.rotate3dZ.toDouble())
+            put("textThreeDLightingEnabled", layer.light3dEnabled)
+            put("textThreeDLightingIntensity", layer.light3dIntensity.toDouble())
+            put("textThreeDLightingShadow", layer.light3dShadow.toDouble())
+            put("textThreeDLightingSpecularHardness", layer.light3dSpecular.toDouble())
+            put("textThreeDShadowEnabled", layer.shadow3dEnabled)
+            put("textThreeDShadowColor", layer.shadow3dColor)
+            put("textThreeDShadowTransparency", layer.shadow3dOpacity.toDouble())
+            put("textThreeDShadowBlur", layer.shadow3dBlur.toDouble())
+            put("textThreeDShadowExpand", layer.shadow3dExpand.toDouble())
+            put("textReflectionEnabled", layer.reflectionEnabled)
+            put("textReflectionOpacity", (layer.reflectionOpacity * 100f).toDouble())
+            put("textReflectionOffset", layer.reflectionOffsetY.toDouble())
+            put("textTextCurve", layer.curveAngle.toDouble())
+            put("textBgEnabled", layer.textBgColor != null || layer.textBgGradient != null)
+            layer.textBgColor?.let { put("textBgColor", it) }
+            put("textBgFillType", if (layer.textBgGradient != null) 2 else 1)
+            layer.textBgGradient?.let { put("textBgGradientV2", toPlabGradientV2(it)) }
+            put("textBgBorderRadius", layer.textBgRadius.toDouble())
+            put("textBgPaddingLeft", layer.paddingLeft.roundToInt())
+            put("textBgPaddingRight", layer.paddingRight.roundToInt())
+            put("textBgPaddingTop", layer.paddingTop.roundToInt())
+            put("textBgPaddingBottom", layer.paddingBottom.roundToInt())
+            put("objectHidden", !layer.isVisible)
+            put("objectLocked", layer.isLocked)
+        }
+    }
+
+    internal fun stateToPlabJson(state: ProjectState, resDir: File): JSONObject {
+        val ids = JSONArray()
+        val bundle = JSONObject()
+        val safePresetDir = state.projectName.trim().ifBlank { "LumaLab_Project" }.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        state.layers.forEachIndexed { idx, layer ->
+            if (layer is GroupLayer) return@forEachIndexed
+            when (layer) {
+                is TextLayer -> {
+                    val key = "text$idx"
+                    ids.put(key)
+                    bundle.put(key, textLayerToPlabObject(layer, state.canvasWidth, state.canvasHeight, resDir, idx, safePresetDir))
+                }
+                is ImageLayer -> {
+                    val key = "shape$idx"
+                    val resRef = copyResourceForPlab(layer.imagePath, resDir, safePresetDir) ?: layer.imagePath
+                    val isAsset = layer.imagePath.startsWith(BitmapUtils.ASSET_PREFIX)
+                    val effW = (layer.width * kotlin.math.abs(layer.scaleX)).coerceAtLeast(1f)
+                    val effH = (layer.height * kotlin.math.abs(layer.scaleY)).coerceAtLeast(1f)
+                    val o = JSONObject().apply {
+                        put("shapeOldContainerWidth", state.canvasWidth)
+                        put("shapeOldContainerHeight", state.canvasHeight)
+                        put("shapeWidth", effW.toString())
+                        put("shapeHeight", effH.toString())
+                        put("shapeX", (layer.x - effW / 2f).roundToInt())
+                        put("shapeY", (layer.y - effH / 2f).roundToInt())
+                        put("shapeRotation", layer.rotation.toString())
+                        put("shapeRotationX", layer.rotateX.toDouble())
+                        put("shapeRotationY", layer.rotateY.toDouble())
+                        put("shapeOpacity", (layer.opacity * 100f).roundToInt())
+                        put("shapeReference", plabRefCode(layer.id.hashCode() + idx))
+                        put("shapeImageSrcV2", true)
+                        put("shapeImageShapeType", 1)
+                        put("shapeImageSrc", JSONObject().apply {
+                            put("imgSrcPath", resRef)
+                            put("imgSrcSourceType", if (isAsset) "assets" else "local_file")
+                            put("imgSrcAssetFolder", isAsset)
+                        })
+                        put("shapeImageCropInfo", JSONObject().apply {
+                            put("cropInfoPorLeft", (layer.cropRect.left * 100000f).roundToInt())
+                            put("cropInfoPorTop", (layer.cropRect.top * 100000f).roundToInt())
+                            put("cropInfoPorRight", (layer.cropRect.right * 100000f).roundToInt())
+                            put("cropInfoPorBottom", (layer.cropRect.bottom * 100000f).roundToInt())
+                            put("cropInfCirc", layer.shapeMask.type == ShapeMaskType.CIRCLE)
+                            put("cropInfRot", 0)
+                        })
+                        put("shapeStrokeEnabled", layer.stroke.enabled)
+                        put("shapeStrokeColor", layer.stroke.color)
+                        put("shapeStrokeWidth", layer.stroke.width.roundToInt())
+                        put("shapeShadowEnabled", layer.shadow.enabled)
+                        put("shapeOuterEnabled", layer.shadow.enabled)
+                        put("shapeShadowColor", layer.shadow.color)
+                        put("shapeShadowDx", layer.shadow.offsetX.roundToInt())
+                        put("shapeShadowDy", layer.shadow.offsetY.roundToInt())
+                        put("shapeShadowRadius", layer.shadow.blurRadius.toString())
+                        put("shapeInnerEnabled", layer.innerShadow.enabled)
+                        put("shapeInnerColor", layer.innerShadow.color)
+                        put("shapeInnerDx", layer.innerShadow.offsetX.roundToInt())
+                        put("shapeInnerDy", layer.innerShadow.offsetY.roundToInt())
+                        put("shapeInnerRadius", layer.innerShadow.blurRadius.roundToInt())
+                        put("shapeColorOverlayEnabled", layer.colorOverlay != null)
+                        put("shapeColorOverlayColor", layer.colorOverlay ?: -1)
+                        put("shapeEmbossEnabled", layer.emboss.enabled)
+                        put("shapeEmbossLightAngle", layer.emboss.lightAngle.roundToInt())
+                        put("shapeEmbossIntensity", (layer.emboss.intensity * 100f).roundToInt())
+                        put("shapeEmbossAmbient", (layer.emboss.ambient * 100f).roundToInt())
+                        put("shapeEmbossHardness", (layer.emboss.specular * 100f).roundToInt())
+                        put("shapeEmbossBevel", (layer.emboss.bevel * 100f).roundToInt())
+                        put("shapeRemoveColorEnabled", layer.eraseColorEnabled)
+                        if (layer.eraseColorEnabled && layer.eraseColorRules.isNotEmpty()) {
+                            val r = layer.eraseColorRules.first()
+                            put("shapeRemoveColorCT", JSONArray().put(r.color.toString()).put((r.tolerance * 2.55f).roundToInt().toString()))
+                            put("shapeRemoveColorBlur", r.smoothEdges.roundToInt())
+                        }
+                        put("shapePerspectiveEnabled", layer.perspective.enabled)
+                        put("shapePerspectiveP1X", (layer.perspective.tlX * 1000f).roundToInt())
+                        put("shapePerspectiveP1Y", (layer.perspective.tlY * 1000f).roundToInt())
+                        put("shapePerspectiveP2X", (layer.perspective.trX * 1000f).roundToInt())
+                        put("shapePerspectiveP2Y", (layer.perspective.trY * 1000f).roundToInt())
+                        put("shapePerspectiveP3X", (layer.perspective.brX * 1000f).roundToInt())
+                        put("shapePerspectiveP3Y", (layer.perspective.brY * 1000f).roundToInt())
+                        put("shapePerspectiveP4X", (layer.perspective.blX * 1000f).roundToInt())
+                        put("shapePerspectiveP4Y", (layer.perspective.blY * 1000f).roundToInt())
+                        put("shapeThreeDEnabled", layer.layer3d.enabled)
+                        put("shapeThreeDDepth", layer.layer3d.depth.roundToInt())
+                        put("objectHidden", !layer.isVisible)
+                        put("objectLocked", layer.isLocked)
+                    }
+                    ids.put(key)
+                    bundle.put(key, o)
+                }
+                is ShapeLayer -> {
+                    val key = "shape$idx"
+                    val c3d = layer.effectiveLayer3DConfig()
+                    val code = when (layer.shapeType) {
+                        ShapeType.CIRCLE -> 2
+                        ShapeType.TRIANGLE -> 3
+                        ShapeType.STAR -> 4
+                        ShapeType.ARROW -> 5
+                        ShapeType.HEART -> 6
+                        else -> 1
+                    }
+                    val effW = (layer.width * kotlin.math.abs(layer.scaleX)).coerceAtLeast(1f)
+                    val effH = (layer.height * kotlin.math.abs(layer.scaleY)).coerceAtLeast(1f)
+                    val o = JSONObject().apply {
+                        put("shapeOldContainerWidth", state.canvasWidth)
+                        put("shapeOldContainerHeight", state.canvasHeight)
+                        put("shapeWidth", effW.toString())
+                        put("shapeHeight", effH.toString())
+                        put("shapeX", (layer.x - effW / 2f).roundToInt())
+                        put("shapeY", (layer.y - effH / 2f).roundToInt())
+                        put("shapeRotation", layer.rotation.toString())
+                        put("shapeOpacity", (layer.opacity * 100f).roundToInt())
+                        put("shapeReference", plabRefCode(layer.id.hashCode() + idx))
+                        put("shapeImageSrcV2", true)
+                        put("shapeImageSrc", JSONObject().apply {
+                            put("imgSrcPath", "misc/empty")
+                            put("imgSrcSourceType", "assets")
+                            put("imgSrcAssetFolder", true)
+                        })
+                        put("shapeImageCropInfo", JSONObject().apply {
+                            put("cropInfoPorLeft", 0)
+                            put("cropInfoPorTop", 0)
+                            put("cropInfoPorRight", 100000)
+                            put("cropInfoPorBottom", 100000)
+                            put("cropInfCirc", false)
+                            put("cropInfRot", 0)
+                        })
+                        put("shapeImageShapeType", code)
+                        put("shapeCornerRadius", layer.cornerRadius.toDouble())
+                        put("shapeFillColor", layer.fillColor)
+                        put("shapeColorOverlayEnabled", layer.fillGradient == null)
+                        put("shapeColorOverlayColor", layer.fillColor)
+                        put("shapeFillType", if (layer.fillGradient != null) 2 else 1)
+                        layer.fillGradient?.let { put("shapeFillGradientV2", toPlabGradientV2(it)) }
+                        if (!layer.texturePath.isNullOrBlank()) {
+                            val texRef = copyResourceForPlab(layer.texturePath, resDir, safePresetDir) ?: layer.texturePath
+                            val isTexAsset = layer.texturePath.startsWith(BitmapUtils.ASSET_PREFIX)
+                            put("shapeTextureEnabled", true)
+                            put("shapeTextureImageSrc", JSONObject().apply {
+                                put("imgSrcPath", texRef)
+                                put("imgSrcSourceType", if (isTexAsset) "assets" else "local_file")
+                                put("imgSrcAssetFolder", isTexAsset)
+                            })
+                            put("shapeTextureScale", (layer.textureScale * 100f).roundToInt())
+                            put("shapeTextureMaintainAspect", layer.textureMaintainRatio)
+                        }
+                        put("shapeStrokeEnabled", layer.stroke.enabled)
+                        put("shapeStrokeColor", layer.stroke.color)
+                        put("shapeStrokeWidth", layer.stroke.width.roundToInt())
+                        put("shapeShadowEnabled", layer.shadow.enabled)
+                        put("shapeOuterEnabled", layer.shadow.enabled)
+                        put("shapeShadowColor", layer.shadow.color)
+                        put("shapeShadowDx", layer.shadow.offsetX.roundToInt())
+                        put("shapeShadowDy", layer.shadow.offsetY.roundToInt())
+                        put("shapeShadowRadius", layer.shadow.blurRadius.toString())
+                        put("shapeInnerEnabled", layer.innerShadow.enabled)
+                        put("shapeInnerColor", layer.innerShadow.color)
+                        put("shapeInnerDx", layer.innerShadow.offsetX.roundToInt())
+                        put("shapeInnerDy", layer.innerShadow.offsetY.roundToInt())
+                        put("shapeInnerRadius", layer.innerShadow.blurRadius.roundToInt())
+                        put("shapeThreeDEnabled", c3d.enabled)
+                        put("shapeThreeDDepth", c3d.depth.roundToInt())
+                        put("objectHidden", !layer.isVisible)
+                        put("objectLocked", layer.isLocked)
+                    }
+                    ids.put(key)
+                    bundle.put(key, o)
+                }
+                else -> {
+                    // DrawingLayer / BezierLayer / ArrowLayer / VectorLayer -> rasterize into bundled /res/<id> PNG so official PixelLab renders EVERY layer
+                    val raster = rasterizeVectorOrDrawLayerForPlab(layer, resDir, safePresetDir, idx)
+                    if (raster != null) {
+                        val (resRef, bw, bh) = raster
+                        val key = "shape$idx"
+                        val tight = CanvasRenderer.computeLocalTightBounds(layer)
+                        val cx = layer.x + tight.centerX() * layer.scaleX
+                        val cy = layer.y + tight.centerY() * layer.scaleY
+                        val o = JSONObject().apply {
+                            put("shapeOldContainerWidth", state.canvasWidth)
+                            put("shapeOldContainerHeight", state.canvasHeight)
+                            put("shapeWidth", bw.toString())
+                            put("shapeHeight", bh.toString())
+                            put("shapeX", (cx - bw / 2f).roundToInt())
+                            put("shapeY", (cy - bh / 2f).roundToInt())
+                            put("shapeRotation", layer.rotation.toString())
+                            put("shapeOpacity", (layer.opacity * 100f).roundToInt())
+                            put("shapeReference", plabRefCode(layer.id.hashCode() + idx))
+                            put("shapeImageSrcV2", true)
+                            put("shapeImageShapeType", 1)
+                            put("shapeImageSrc", JSONObject().apply {
+                                put("imgSrcPath", resRef)
+                                put("imgSrcSourceType", "local_file")
+                                put("imgSrcAssetFolder", false)
+                            })
+                            put("shapeImageCropInfo", JSONObject().apply {
+                                put("cropInfoPorLeft", 0)
+                                put("cropInfoPorTop", 0)
+                                put("cropInfoPorRight", 100000)
+                                put("cropInfoPorBottom", 100000)
+                                put("cropInfCirc", false)
+                                put("cropInfRot", 0)
+                            })
+                            put("objectHidden", !layer.isVisible)
+                            put("objectLocked", layer.isLocked)
+                        }
+                        ids.put(key)
+                        bundle.put(key, o)
+                    }
+                }
+            }
+        }
+        return JSONObject().apply {
+            put("bgWidth", state.canvasWidth)
+            put("bgHeight", state.canvasHeight)
+            put("bgActualWidth", state.canvasWidth)
+            put("bgActualHeight", state.canvasHeight)
+            put("bgRotation", 0)
+            put("bgPhotoV2", true)
+            put("bgPhotoForcedDim", true)
+            put("currTab", 1)
+            put("objectsSelectedReference", "0")
+            put("bgType", when (state.background) {
+                is CanvasBackground.Transparent -> 2
+                is CanvasBackground.Gradient -> 3
+                is CanvasBackground.Image -> 4
+                is CanvasBackground.SolidColor -> 1
+            })
+            when (val bg = state.background) {
+                is CanvasBackground.SolidColor -> put("bgColor", bg.color)
+                is CanvasBackground.Gradient -> put("bgGradientV2", toPlabGradientV2(bg.config))
+                is CanvasBackground.Image -> {
+                    val isAsset = bg.imagePath.startsWith(BitmapUtils.ASSET_PREFIX)
+                    val ref = copyResourceForPlab(bg.imagePath, resDir, safePresetDir) ?: bg.imagePath
+                    put("bgPhotoSrc", JSONObject().put("imgSrcPath", ref).put("imgSrcSourceType", if (isAsset) "assets" else "local_file").put("imgSrcAssetFolder", isAsset))
+                }
+                CanvasBackground.Transparent -> Unit
+            }
+            val adj = state.globalEffects.proAdjustments
+            put("effectBrightnessVal", adj.exposure.roundToInt())
+            put("effectContrastVal", adj.contrast.roundToInt())
+            put("effectHueVal", adj.hue.roundToInt())
+            put("effectSaturationVal", adj.saturation.roundToInt())
+            put("effectVignetteEnabled", state.globalEffects.vignetteEnabled)
+            put("effectVignetteAlpha", (state.globalEffects.vignetteIntensity * 255f).roundToInt().coerceIn(0, 255))
+            put("effectNoiseEnabled", state.globalEffects.noiseEnabled)
+            put("effectNoiseAlpha", (state.globalEffects.noiseIntensity * 255f).roundToInt().coerceIn(0, 255))
+            put("effectStripesEnabled", state.globalEffects.stripesEnabled)
+            put("effectStripesAlpha", (state.globalEffects.stripesIntensity * 255f).roundToInt().coerceIn(0, 255))
+            put("objectsIds", ids)
+            put("objectsBundle", bundle)
+        }
+    }
+
+    internal fun renderProjectThumb(state: ProjectState, outFile: File) {
+        runCatching {
+            val scale = minOf(256f / state.canvasWidth.coerceAtLeast(1), 256f / state.canvasHeight.coerceAtLeast(1))
+            val tw = (state.canvasWidth * scale).roundToInt().coerceIn(64, 256)
+            val th = (state.canvasHeight * scale).roundToInt().coerceIn(64, 256)
+            val bmp = BitmapUtils.safeCreateBitmap(tw, th)
+            val c = Canvas(bmp)
+            c.scale(tw.toFloat() / state.canvasWidth.coerceAtLeast(1), th.toFloat() / state.canvasHeight.coerceAtLeast(1))
+            CanvasRenderer.renderProject(c, state, 256)
+            outFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 86, it) }
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
+    // === PIXELLAB TWO-WAY TEXT STYLES (read /pixellab/textstyles/, write ONLY to /LumaLab/textstyles/) ===
+
+    fun listUserTextStyles(context: Context): List<PlabTextStyle> {
+        val out = ArrayList<PlabTextStyle>()
+        val scanDirs = buildList {
+            if (PixelLabStorage.hasAllFilesAccess(context)) {
+                if (PixelLabStorage.LUMALAB_TEXT_STYLES_DIR.exists()) add(PixelLabStorage.LUMALAB_TEXT_STYLES_DIR)
+                if (PixelLabStorage.PIXELLAB_TEXT_STYLES_DIR.exists()) add(PixelLabStorage.PIXELLAB_TEXT_STYLES_DIR)
+            }
+            val internalDir = File(context.filesDir, "my_styles")
+            if (internalDir.exists()) add(internalDir)
+        }
+        val seenIds = HashSet<String>()
+        for (root in scanDirs) {
+            root.listFiles()
+                ?.filter { it.isDirectory }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEach { dir ->
+                    if (!seenIds.add(dir.name)) return@forEach
+                    if (File(dir, "deleted").exists()) return@forEach
+                    val plabFile = File(dir, "data.plab")
+                    if (!plabFile.exists()) return@forEach
+                    val json = runCatching { JSONObject(plabFile.readText()) }.getOrNull() ?: return@forEach
+                    val thumb = File(dir, "thumb").takeIf { it.exists() && it.isFile }?.absolutePath
+                    out.add(
+                        BundledAssetManager.parseTextStyleFromJson(
+                            context = context,
+                            id = dir.name,
+                            name = json.optString("textTextString", dir.name).ifBlank { dir.name },
+                            thumbPath = thumb,
+                            json = json,
+                            presetRootDir = dir,
+                            isUserStyle = true,
+                            styleDirPath = dir.absolutePath
+                        )
+                    )
+                }
+        }
+        return out
+    }
+
+    suspend fun saveUserTextStyle(context: Context, layer: TextLayer): PlabTextStyle? = withContext(Dispatchers.IO) {
+        try {
+            val epoch = (System.currentTimeMillis() / 1000L).toString()
+            val targetRoot = if (PixelLabStorage.ensureLumaLabDirs(context)) {
+                PixelLabStorage.LUMALAB_TEXT_STYLES_DIR
+            } else {
+                File(context.filesDir, "my_styles").apply { mkdirs() }
+            }
+            val styleDir = File(targetRoot, epoch).apply { mkdirs() }
+            val sampleLayer = layer.copy(
+                id = "style_sample",
+                x = 160f,
+                y = 64f,
+                width = 300f,
+                height = 110f,
+                fontSize = 48f,
+                rotation = 0f,
+                scaleX = 1f,
+                scaleY = 1f,
+                text = "Sample"
+            )
+            val json = textLayerToPlabObject(sampleLayer, 320, 128, null).apply {
+                // Keep exact font path/key reference cleanly
+                put("textTextFont", JSONObject().put("interval1", JSONObject().put(
+                    "textsIntervalsFont",
+                    layer.fontKey.removePrefix(FontManager.ASSET_FONT_PREFIX).removePrefix("file:")
+                )))
+            }
+            File(styleDir, "data.plab").writeText(json.toString())
+
+            // Render crisp PNG thumbnail for My Styles gallery card
+            val thumbBmp = BitmapUtils.safeCreateBitmap(320, 128)
+            val c = Canvas(thumbBmp)
+            CanvasRenderer.renderProject(
+                c,
+                ProjectState(
+                    canvasWidth = 320,
+                    canvasHeight = 128,
+                    background = CanvasBackground.Transparent,
+                    layers = listOf(sampleLayer)
+                ),
+                320
+            )
+            val thumbFile = File(styleDir, "thumb")
+            thumbFile.outputStream().use { thumbBmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            if (!thumbBmp.isRecycled) thumbBmp.recycle()
+
+            BundledAssetManager.parseTextStyleFromJson(
+                context = context,
+                id = epoch,
+                name = layer.text.take(20).ifBlank { "Sample" },
+                thumbPath = thumbFile.absolutePath,
+                json = json,
+                presetRootDir = styleDir,
+                isUserStyle = true,
+                styleDirPath = styleDir.absolutePath
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun deleteUserTextStyle(style: PlabTextStyle): Boolean {
+        val path = style.styleDirPath ?: return false
+        val dir = File(path)
+        if (!dir.exists()) return false
+        if (PixelLabStorage.isInsidePixelLab(dir)) {
+            // /storage/emulated/0/pixellab/ is strictly read-only
+            return false
+        }
+        return runCatching {
+            dir.deleteRecursively()
+        }.getOrDefault(false)
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="shared_exports" path="exports/" />
+    <cache-path name="camera_captures" path="camera/" />
+    <files-path name="project_assets" path="assets/" />
+    <files-path name="saved_projects" path="projects/" />
+    <external-path name="lumalab_external" path="LumaLab/" />
+    <external-path name="pixellab_external" path="pixellab/" />
+    <cache-path name="cache_all" path="." />
+    <external-path name="external_all" path="." />
+</paths>

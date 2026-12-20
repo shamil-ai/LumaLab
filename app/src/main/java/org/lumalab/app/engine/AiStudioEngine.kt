@@ -1,0 +1,2021 @@
+package org.lumalab.app.engine
+import java.util.concurrent.atomic.AtomicLong
+import java.io.RandomAccessFile
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+
+enum class AiProvider(
+    val displayName: String,
+    val badge: String,
+    val defaultModel: String,
+    val models: List<String>,
+    val defaultBaseUrl: String,
+    val apiKeyUrl: String,
+    val needsKey: Boolean = true
+) {
+    AUTO(
+        "Auto Chain", "SMART", "auto-chain",
+        listOf("auto-chain"),
+        "",
+        "https://aistudio.google.com/apikey",
+        needsKey = false
+    ),
+    LOCAL(
+        "Local AI", "OFFLINE", "qwen2.5-1.5b-local",
+        listOf("smollm2-360m-local", "qwen2.5-0.5b-local", "qwen2.5-1.5b-local", "qwen2.5-3b-local", "llama3.2-3b-local", "qwen2.5-7b-local"),
+        "",
+        "https://huggingface.co/models?search=gguf",
+        needsKey = false
+    ),
+    GEMINI(
+        "Google Gemini", "FREE TIER", "gemini-2.5-flash",
+        listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"),
+        "https://generativelanguage.googleapis.com/v1beta",
+        "https://aistudio.google.com/apikey"
+    ),
+    GROQ(
+        "Groq", "FREE & FAST", "meta-llama/llama-4-scout-17b-16e-instruct",
+        listOf("meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+        "https://api.groq.com/openai/v1/chat/completions",
+        "https://console.groq.com/keys"
+    ),
+    OPENROUTER(
+        "OpenRouter", "FREE + PAID", "openrouter/free",
+        listOf("openrouter/free", "google/gemini-2.5-flash", "anthropic/claude-3.5-sonnet", "openai/gpt-4o-mini"),
+        "https://openrouter.ai/api/v1/chat/completions",
+        "https://openrouter.ai/keys"
+    ),
+    CLAUDE(
+        "Anthropic Claude", "PAID", "claude-sonnet-4-20250514",
+        listOf("claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"),
+        "https://api.anthropic.com/v1/messages",
+        "https://console.anthropic.com/settings/keys"
+    ),
+    OPENAI(
+        "OpenAI (GPT)", "PAID", "gpt-4o-mini",
+        listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"),
+        "https://api.openai.com/v1/chat/completions",
+        "https://platform.openai.com/api-keys"
+    ),
+    DEEPSEEK(
+        "DeepSeek", "LOW COST", "deepseek-chat",
+        listOf("deepseek-chat", "deepseek-reasoner"),
+        "https://api.deepseek.com/chat/completions",
+        "https://platform.deepseek.com/api_keys"
+    ),
+    MISTRAL(
+        "Mistral AI", "FREE TIER", "mistral-small-latest",
+        listOf("mistral-small-latest", "pixtral-12b-2409", "mistral-large-latest"),
+        "https://api.mistral.ai/v1/chat/completions",
+        "https://console.mistral.ai/api-keys"
+    ),
+    TOGETHER(
+        "Together AI", "FREE CREDITS", "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Qwen/Qwen2.5-72B-Instruct-Turbo"),
+        "https://api.together.xyz/v1/chat/completions",
+        "https://api.together.xyz/settings/api-keys"
+    ),
+    XAI(
+        "xAI Grok", "PAID", "grok-2-latest",
+        listOf("grok-2-latest", "grok-2-vision-1212"),
+        "https://api.x.ai/v1/chat/completions",
+        "https://console.x.ai"
+    ),
+    HUGGINGFACE(
+        "Hugging Face", "FREE TIER", "Qwen/Qwen2.5-72B-Instruct",
+        listOf("Qwen/Qwen2.5-72B-Instruct", "meta-llama/Llama-3.3-70B-Instruct", "black-forest-labs/FLUX.1-schnell"),
+        "https://router.huggingface.co/v1/chat/completions",
+        "https://huggingface.co/settings/tokens"
+    ),
+    POLLINATIONS(
+        "Pollinations", "FREE IMG", "flux",
+        listOf("flux", "flux-realism", "turbo"),
+        "https://image.pollinations.ai/prompt",
+        "https://pollinations.ai",
+        needsKey = false
+    ),
+    CUSTOM(
+        "Custom API", "ANY URL", "gpt-4o-mini",
+        listOf("gpt-4o-mini", "llama-3.3-70b-versatile"),
+        "https://api.openai.com/v1/chat/completions",
+        "https://openrouter.ai/keys"
+    )
+}
+
+enum class BgRemoveProvider(
+    val displayName: String,
+    val badge: String,
+    val defaultUrl: String,
+    val apiKeyUrl: String,
+    val headerName: String,
+    val fieldName: String
+) {
+    REMOVE_BG("Remove.bg", "50 FREE/MO", "https://api.remove.bg/v1.0/removebg", "https://www.remove.bg/dashboard#api-key", "X-Api-Key", "image_file"),
+    CLIPDROP("Clipdrop", "FREE CREDITS", "https://clipdrop-api.co/remove-background/v1", "https://clipdrop.co/apis", "x-api-key", "image_file"),
+    PHOTOROOM("PhotoRoom", "SANDBOX", "https://sdk.photoroom.com/v1/segment", "https://www.photoroom.com/api", "x-api-key", "image_file"),
+    SLAZZER("Slazzer", "FREE TRIAL", "https://api.slazzer.com/v2.0/remove_image_background", "https://www.slazzer.com/api", "API-KEY", "source_image_file"),
+    CUSTOM_BG("Custom BG API", "ANY URL", "", "https://www.remove.bg/api", "Authorization", "image_file")
+}
+
+data class LocalAiModelOption(
+    val id: String,
+    val name: String,
+    val sizeLabel: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val isCustom: Boolean = false
+)
+
+object LocalAiManager {
+    private const val PREFS = "lumalab_local_models_prefs"
+
+    val builtInModels = listOf(
+        LocalAiModelOption(
+            id = "smollm2-360m-local",
+            name = "SmolLM2 360M (Ultra Fast)",
+            sizeLabel = "~230 MB",
+            fileName = "smollm2-360m-instruct-q4_k_m.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf"
+        ),
+        LocalAiModelOption(
+            id = "qwen2.5-0.5b-local",
+            name = "Qwen 2.5 0.5B (Compact)",
+            sizeLabel = "~390 MB",
+            fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+        ),
+        LocalAiModelOption(
+            id = "qwen2.5-1.5b-local",
+            name = "Qwen 2.5 1.5B (Balanced Pro)",
+            sizeLabel = "~1.1 GB",
+            fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        ),
+        LocalAiModelOption(
+            id = "qwen2.5-3b-local",
+            name = "Qwen 2.5 3B (High Quality)",
+            sizeLabel = "~2.0 GB",
+            fileName = "qwen2.5-3b-instruct-q4_k_m.gguf",
+            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf"
+        ),
+        LocalAiModelOption(
+            id = "llama3.2-3b-local",
+            name = "Llama 3.2 3B Instruct",
+            sizeLabel = "~2.0 GB",
+            fileName = "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+        ),
+        LocalAiModelOption(
+            id = "qwen2.5-7b-local",
+            name = "Qwen 2.5 7B (Flagship Studio)",
+            sizeLabel = "~4.7 GB",
+            fileName = "qwen2.5-7b-instruct-q4_k_m.gguf",
+            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf"
+        )
+    )
+
+    fun allModels(ctx: Context): List<LocalAiModelOption> = builtInModels + loadCustomModels(ctx)
+
+    fun loadCustomModels(ctx: Context): List<LocalAiModelOption> {
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("custom_models_json", "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                LocalAiModelOption(
+                    id = o.optString("id"),
+                    name = o.optString("name", "Custom Model"),
+                    sizeLabel = o.optString("sizeLabel", "Custom Size"),
+                    fileName = o.optString("fileName", "custom.gguf"),
+                    downloadUrl = o.optString("url", ""),
+                    isCustom = true
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun addCustomModel(ctx: Context, name: String, url: String): LocalAiModelOption {
+        val id = "custom_${UUID.randomUUID().toString().take(6)}"
+        val safeFile = url.substringAfterLast('/').substringBefore('?').ifBlank { "$id.gguf" }
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val opt = LocalAiModelOption(id, name.ifBlank { safeFile }, "Custom URL", safeFile, url.trim(), isCustom = true)
+        val list = loadCustomModels(ctx) + opt
+        val arr = JSONArray()
+        list.forEach { m ->
+            arr.put(JSONObject().apply {
+                put("id", m.id); put("name", m.name); put("sizeLabel", m.sizeLabel)
+                put("fileName", m.fileName); put("url", m.downloadUrl)
+            })
+        }
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("custom_models_json", arr.toString()).apply()
+        return opt
+    }
+
+    private fun modelDir(ctx: Context): File = File(ctx.filesDir, "local_ai_models").apply { mkdirs() }
+    fun getModelFile(ctx: Context, opt: LocalAiModelOption): File = File(modelDir(ctx), opt.fileName)
+    fun isDownloaded(ctx: Context, opt: LocalAiModelOption): Boolean {
+        val f = getModelFile(ctx, opt); return f.exists() && f.length() > 1024L * 1024L
+    }
+    fun anyModelDownloaded(ctx: Context): Boolean = allModels(ctx).any { isDownloaded(ctx, it) }
+    fun deleteModel(ctx: Context, opt: LocalAiModelOption): Boolean {
+        val f = getModelFile(ctx, opt); return !f.exists() || f.delete()
+    }
+
+    suspend fun downloadModel(
+        ctx: Context,
+        opt: LocalAiModelOption,
+        onProgress: (Float, String) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = getModelFile(ctx, opt)
+            val tmp = File(target.parentFile, "${target.name}.part")
+
+            // Resolve final CDN URL after redirects (HuggingFace -> XetHub/CloudFront CDN)
+            var finalUrl = opt.downloadUrl
+            var total = -1L
+            var supportsRange = false
+            var redirects = 0
+            while (redirects < 8) {
+                val headConn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    instanceFollowRedirects = false
+                    connectTimeout = 20000
+                    readTimeout = 20000
+                    setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
+                }
+                val code = headConn.responseCode
+                if (code in 301..308) {
+                    val loc = headConn.getHeaderField("Location")
+                    headConn.disconnect()
+                    if (loc.isNullOrBlank()) break
+                    finalUrl = if (loc.startsWith("http")) loc else URL(URL(finalUrl), loc).toString()
+                    redirects++
+                } else {
+                    total = headConn.contentLengthLong
+                    val acceptRanges = headConn.getHeaderField("Accept-Ranges") ?: ""
+                    supportsRange = acceptRanges.contains("bytes", ignoreCase = true)
+                    headConn.disconnect()
+                    break
+                }
+            }
+
+            // Fallback probe with Range: bytes=0-0 if HEAD didn't give length
+            if (total <= 0L) {
+                val probe = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 20000
+                    readTimeout = 20000
+                    setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
+                    setRequestProperty("Range", "bytes=0-0")
+                }
+                val pCode = probe.responseCode
+                val cr = probe.getHeaderField("Content-Range") ?: ""
+                if (pCode == 206 && cr.contains("/")) {
+                    total = cr.substringAfterLast('/').toLongOrNull() ?: -1L
+                    supportsRange = true
+                } else if (pCode in 200..299) {
+                    total = probe.contentLengthLong
+                }
+                probe.disconnect()
+            }
+
+            val startTime = System.currentTimeMillis()
+            val downloadedAtomic = AtomicLong(0L)
+            val lastEmitAtomic = AtomicLong(0L)
+
+            fun emitProgress(force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                val prev = lastEmitAtomic.get()
+                if (!force && now - prev < 180L) return
+                if (!force && !lastEmitAtomic.compareAndSet(prev, now)) return
+                val done = downloadedAtomic.get()
+                val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                val elapsedSec = ((now - startTime).coerceAtLeast(200L)) / 1000f
+                val speedMb = (done / (1024f * 1024f)) / elapsedSec
+                val mb = done / (1024f * 1024f)
+                val sizePart = if (total >= 1024L * 1024L * 1024L) {
+                    String.format(java.util.Locale.US, "%.2f/%.2f GB", mb / 1024f, total / (1024f * 1024f * 1024f))
+                } else if (total > 0L) {
+                    String.format(java.util.Locale.US, "%.0f/%.0f MB", mb, total / (1024f * 1024f))
+                } else {
+                    String.format(java.util.Locale.US, "%.1f MB", mb)
+                }
+                onProgress(frac, String.format(java.util.Locale.US, "%s • %.1f MB/s", sizePart, speedMb))
+            }
+
+            if (supportsRange && total >= 4L * 1024L * 1024L) {
+                // 6-Thread Parallel Chunked Turbo Download (saturates full 4G+/5G/Wi-Fi bandwidth)
+                if (tmp.exists()) tmp.delete()
+                RandomAccessFile(tmp, "rw").use { it.setLength(total) }
+
+                val threads = 6
+                val chunkSize = total / threads
+                coroutineScope {
+                    (0 until threads).map { idx ->
+                        val rangeStart = idx * chunkSize
+                        val rangeEnd = if (idx == threads - 1) total - 1L else (rangeStart + chunkSize - 1L)
+                        async(Dispatchers.IO) {
+                            var attempt = 0
+                            var cursor = rangeStart
+                            while (cursor <= rangeEnd && attempt < 3) {
+                                attempt++
+                                try {
+                                    val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+                                        instanceFollowRedirects = true
+                                        connectTimeout = 20000
+                                        readTimeout = 45000
+                                        setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
+                                        setRequestProperty("Range", "bytes=$cursor-$rangeEnd")
+                                    }
+                                    val code = conn.responseCode
+                                    if (code !in listOf(200, 206)) {
+                                        conn.disconnect()
+                                        error("Chunk HTTP $code")
+                                    }
+                                    RandomAccessFile(tmp, "rw").use { raf ->
+                                        raf.seek(cursor)
+                                        conn.inputStream.use { ins ->
+                                            val buf = ByteArray(262144) // 256 KB turbo buffer
+                                            var n: Int
+                                            while (ins.read(buf).also { n = it } != -1) {
+                                                val remain = (rangeEnd - cursor + 1L).toInt().coerceAtLeast(0)
+                                                val toWrite = minOf(n, remain)
+                                                if (toWrite <= 0) break
+                                                raf.write(buf, 0, toWrite)
+                                                cursor += toWrite
+                                                downloadedAtomic.addAndGet(toWrite.toLong())
+                                                emitProgress(false)
+                                            }
+                                        }
+                                    }
+                                    conn.disconnect()
+                                } catch (e: Throwable) {
+                                    if (attempt >= 3) throw e
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } else {
+                // Single high-buffer stream fallback
+                val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 25000
+                    readTimeout = 60000
+                    setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) { conn.disconnect(); error("Download HTTP $code") }
+                if (total <= 0L) total = conn.contentLengthLong
+                conn.inputStream.use { ins ->
+                    FileOutputStream(tmp).use { fos ->
+                        val buf = ByteArray(262144)
+                        var n: Int
+                        while (ins.read(buf).also { n = it } != -1) {
+                            fos.write(buf, 0, n)
+                            downloadedAtomic.addAndGet(n.toLong())
+                            emitProgress(false)
+                        }
+                    }
+                }
+                conn.disconnect()
+            }
+
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = true); tmp.delete() }
+            onProgress(1f, "Ready")
+            target
+        }
+    }
+}
+
+data class CustomApiSlot(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val name: String,
+    val provider: AiProvider,
+    val apiKey: String,
+    val model: String,
+    val baseUrl: String
+)
+
+/** A single step in the user's custom Fallback / Routing Chain (Local AI OR Cloud API) */
+data class FallbackStep(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val label: String,
+    val provider: AiProvider,
+    val model: String,
+    val apiKey: String = "",
+    val baseUrl: String = ""
+)
+
+data class AiConfig(
+    val provider: AiProvider = AiProvider.AUTO,
+    val apiKey: String = "",
+    val model: String = AiProvider.AUTO.defaultModel,
+    val customBaseUrl: String = "",
+    val autoFailover: Boolean = true,
+    val effortLevel: String = "Medium",
+    val bgProvider: BgRemoveProvider = BgRemoveProvider.REMOVE_BG,
+    val bgApiKey: String = "",
+    val bgCustomUrl: String = ""
+)
+
+
+data class AiChatSession(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val title: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val messages: List<AiChatMessage> = emptyList()
+)
+
+data class AiChatStep(val label: String, val durationSec: String)
+
+data class AiChatMessage(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val isUser: Boolean,
+    val text: String,
+    val steps: List<AiChatStep> = emptyList(),
+    val previewBitmap: Bitmap? = null,
+    val isError: Boolean = false
+)
+
+sealed interface AiDesignAction {
+    data class ClearCanvas(val clearLayers: Boolean = true) : AiDesignAction
+    data class SetBackgroundColor(val hexColor: String) : AiDesignAction
+    data class AddText(
+        val text: String, val xNorm: Float, val yNorm: Float, val widthNorm: Float,
+        val fontSize: Float, val hexColor: String, val isBold: Boolean = true,
+        val alignment: String = "CENTER", val lineSpacing: Float = 1.15f, val shadowEnabled: Boolean = false
+    ) : AiDesignAction
+    data class AddShape(
+        val shapeType: String, val xNorm: Float, val yNorm: Float, val widthNorm: Float, val heightNorm: Float,
+        val hexColor: String, val cornerRadius: Float = 0f, val opacity: Float = 1f, val rotation: Float = 0f
+    ) : AiDesignAction
+    data class UpdateSelectedText(
+        val targetName: String? = null, val text: String? = null, val hexColor: String? = null,
+        val fontSize: Float? = null, val lineSpacing: Float? = null, val letterSpacing: Float? = null, val isBold: Boolean? = null
+    ) : AiDesignAction
+    data class UpdateSelectedTransform(
+        val targetName: String? = null, val xNorm: Float? = null, val yNorm: Float? = null,
+        val scale: Float? = null, val rotation: Float? = null, val opacity: Float? = null
+    ) : AiDesignAction
+    data class MoveSelectedRelative(val dxPx: Float, val dyPx: Float, val targetName: String? = null) : AiDesignAction
+    data class ScaleSelectedRelative(val factor: Float, val targetName: String? = null) : AiDesignAction
+    data class RotateSelectedRelative(val deltaDeg: Float, val targetName: String? = null) : AiDesignAction
+    data class GenerateImage(
+        val prompt: String, val xNorm: Float = 0.5f, val yNorm: Float = 0.5f,
+        val widthNorm: Float = 0.72f, val heightNorm: Float = 0.72f
+    ) : AiDesignAction
+    data class ApplyBlur(val radius: Int = 14) : AiDesignAction
+    data class AdjustSelectedImage(
+        val exposure: Float? = null,
+        val contrast: Float? = null,
+        val saturation: Float? = null,
+        val hue: Float? = null
+    ) : AiDesignAction
+    data class SetSelectedStroke(val enabled: Boolean, val hexColor: String = "#FFFFFF", val width: Float = 8f) : AiDesignAction
+    data class SetSelectedShadow(val enabled: Boolean, val hexColor: String = "#AA000000", val blurRadius: Float = 14f) : AiDesignAction
+    data class FlipSelected(val horizontal: Boolean = true) : AiDesignAction
+    data class SetSelectedCircleMask(val enabled: Boolean = true) : AiDesignAction
+    data object DuplicateSelected : AiDesignAction
+    data class ReorderSelected(val toFront: Boolean) : AiDesignAction
+    data object RemoveSelectedBgApi : AiDesignAction
+    data object DeleteSelected : AiDesignAction
+    data class ExtractPosterBackground(
+        val fallbackHexColor: String = "#111827",
+        val useGeminiClean: Boolean = true
+    ) : AiDesignAction
+    data class EditSelectedImage(val instruction: String) : AiDesignAction
+    data class UpdateSelectedColor(val hexColor: String) : AiDesignAction
+    data class ExtractPosterRegion(
+        val name: String = "Subject",
+        val xNorm: Float,
+        val yNorm: Float,
+        val widthNorm: Float,
+        val heightNorm: Float,
+        val removeBg: Boolean = true
+    ) : AiDesignAction
+}
+
+data class AiHealthCheckItem(
+    val category: String,
+    val name: String,
+    val ok: Boolean,
+    val warning: Boolean = false,
+    val detail: String
+)
+
+data class AiCommandResult(
+    val success: Boolean,
+    val message: String,
+    val actions: List<AiDesignAction> = emptyList(),
+    val stepSummary: String = "Updated design"
+)
+
+object AiStudioEngine {
+    private const val PREFS = "lumalab_ai_studio_prefs"
+    private val liveModelCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<String>>>()
+
+    private fun sanitizeSavedModel(prov: AiProvider, saved: String): String {
+        val m = saved.trim()
+        if (m.isBlank()) return prov.defaultModel
+        return when {
+            prov == AiProvider.OPENROUTER && m.equals("google/gemini-2.0-flash-exp:free", true) -> "openrouter/free"
+            prov == AiProvider.GEMINI && m.contains("gemini-1.5", true) -> "gemini-2.5-flash"
+            else -> m
+        }
+    }
+
+    private fun getJson(url: URL, headers: Map<String, String> = emptyMap()): String {
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"; connectTimeout = 10000; readTimeout = 16000
+            setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (code !in 200..299) error("HTTP $code: ${text.take(260)}")
+        return text
+    }
+
+    private fun discoverLiveGeminiModels(base: String, apiKey: String, wantImageGen: Boolean): List<String> {
+        val key = "gem_${wantImageGen}_${apiKey.take(10)}"
+        val now = System.currentTimeMillis()
+        liveModelCache[key]?.let { (ts, list) -> if (now - ts < 600_000L && list.isNotEmpty()) return list }
+        val discovered = runCatching {
+            val url = URL("${base.trimEnd('/')}/models?key=${apiKey.trim()}&pageSize=100")
+            val arr = JSONObject(getJson(url)).optJSONArray("models") ?: return@runCatching emptyList<String>()
+            val scored = ArrayList<Pair<Int, String>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val methods = o.optJSONArray("supportedGenerationMethods") ?: continue
+                var supportsGen = false
+                for (j in 0 until methods.length()) {
+                    if (methods.optString(j) == "generateContent") { supportsGen = true; break }
+                }
+                if (!supportsGen) continue
+                val id = o.optString("name", "").removePrefix("models/").trim()
+                if (id.isBlank()) continue
+                val low = id.lowercase()
+                if (listOf("embedding", "aqa", "tts", "audio", "imagen", "veo", "robotics", "computer-use", "live", "deep-research").any { it in low }) continue
+                if (wantImageGen) {
+                    if ("image" !in low) continue
+                    val sc = when {
+                        "2.5-flash-image" in low -> 100
+                        "3" in low && "image" in low -> 95
+                        "flash" in low -> 80
+                        else -> 50
+                    }
+                    scored.add(sc to id)
+                } else {
+                    if ("image" in low || "gemini" !in low) continue
+                    var sc = when {
+                        low == "gemini-2.5-flash" -> 100
+                        "gemini-3" in low && "flash" in low -> 96
+                        low == "gemini-2.5-flash-lite" -> 92
+                        low == "gemini-2.0-flash" -> 88
+                        low == "gemini-2.5-pro" -> 84
+                        "flash-lite" in low -> 76
+                        "flash" in low -> 72
+                        "pro" in low -> 60
+                        else -> 40
+                    }
+                    if ("exp" in low) sc -= 12
+                    if ("preview" in low) sc -= 6
+                    scored.add(sc to id)
+                }
+            }
+            scored.sortedByDescending { it.first }.map { it.second }.distinct().take(6)
+        }.getOrDefault(emptyList())
+        if (discovered.isNotEmpty()) liveModelCache[key] = now to discovered
+        return discovered
+    }
+
+    private fun discoverLiveOpenRouterFreeModels(wantVision: Boolean): List<String> {
+        val key = "or_free_$wantVision"
+        val now = System.currentTimeMillis()
+        liveModelCache[key]?.let { (ts, list) -> if (now - ts < 600_000L && list.isNotEmpty()) return list }
+        val discovered = runCatching {
+            val arr = JSONObject(getJson(URL("https://openrouter.ai/api/v1/models"))).optJSONArray("data")
+                ?: return@runCatching emptyList<String>()
+            val scored = ArrayList<Pair<Int, String>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "").trim()
+                if (id.isBlank()) continue
+                val pricing = o.optJSONObject("pricing")
+                val isFree = id.endsWith(":free") ||
+                    (pricing != null && pricing.optString("prompt") == "0" && pricing.optString("completion") == "0")
+                if (!isFree) continue
+                val arch = o.optJSONObject("architecture")
+                var hasImageIn = false
+                val inMods = arch?.optJSONArray("input_modalities")
+                if (inMods != null) {
+                    for (j in 0 until inMods.length()) {
+                        if (inMods.optString(j).equals("image", true)) { hasImageIn = true; break }
+                    }
+                }
+                if (!hasImageIn && arch?.optString("modality", "")?.contains("image", true) == true) hasImageIn = true
+                if (wantVision && !hasImageIn) continue
+                val low = id.lowercase()
+                val sc = when {
+                    "gemini" in low -> 100
+                    "qwen" in low && ("vl" in low || "2.5" in low || "3" in low) -> 92
+                    "llama-4" in low -> 90
+                    "mistral" in low || "pixtral" in low -> 85
+                    "gemma-3" in low -> 80
+                    "vision" in low || "vl" in low -> 75
+                    else -> 50
+                }
+                scored.add(sc to id)
+            }
+            scored.sortedByDescending { it.first }.map { it.second }.distinct().take(6)
+        }.getOrDefault(emptyList())
+        if (discovered.isNotEmpty()) liveModelCache[key] = now to discovered
+        return discovered
+    }
+
+    private fun discoverLiveGroqModels(apiKey: String, wantVision: Boolean): List<String> {
+        val key = "groq_${wantVision}_${apiKey.take(10)}"
+        val now = System.currentTimeMillis()
+        liveModelCache[key]?.let { (ts, list) -> if (now - ts < 600_000L && list.isNotEmpty()) return list }
+        val discovered = runCatching {
+            val headers = mapOf("Authorization" to "Bearer ${apiKey.trim()}")
+            val arr = JSONObject(getJson(URL("https://api.groq.com/openai/v1/models"), headers)).optJSONArray("data")
+                ?: return@runCatching emptyList<String>()
+            val scored = ArrayList<Pair<Int, String>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "").trim()
+                if (id.isBlank()) continue
+                val low = id.lowercase()
+                if (listOf("whisper", "tts", "guard", "orpheus", "playai", "distil").any { it in low }) continue
+                val isVision = "llama-4" in low || "scout" in low || "maverick" in low || "vision" in low
+                if (wantVision && !isVision) continue
+                val sc = when {
+                    "llama-4-scout" in low -> 100
+                    "llama-4-maverick" in low -> 96
+                    "llama-4" in low -> 90
+                    "llama-3.3" in low -> 85
+                    "qwen" in low -> 80
+                    "llama-3.1" in low -> 72
+                    else -> 50
+                }
+                scored.add(sc to id)
+            }
+            scored.sortedByDescending { it.first }.map { it.second }.distinct().take(5)
+        }.getOrDefault(emptyList())
+        if (discovered.isNotEmpty()) liveModelCache[key] = now to discovered
+        return discovered
+    }
+
+    fun loadConfig(context: Context): AiConfig {
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prov = runCatching { AiProvider.valueOf((sp.getString("provider", AiProvider.AUTO.name) ?: AiProvider.AUTO.name)) }.getOrDefault(AiProvider.AUTO)
+        val bgProv = runCatching { BgRemoveProvider.valueOf((sp.getString("bg_provider", BgRemoveProvider.REMOVE_BG.name) ?: BgRemoveProvider.REMOVE_BG.name)) }.getOrDefault(BgRemoveProvider.REMOVE_BG)
+        return AiConfig(
+            provider = prov,
+            apiKey = sp.getString("api_key_${prov.name}", "") ?: "",
+            model = sanitizeSavedModel(prov, sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel),
+            customBaseUrl = sp.getString("custom_url_${prov.name}", "") ?: "",
+            autoFailover = sp.getBoolean("auto_failover", true),
+            effortLevel = sp.getString("effort_level", "Medium") ?: "Medium",
+            bgProvider = bgProv,
+            bgApiKey = sp.getString("bg_api_key_${bgProv.name}", "") ?: "",
+            bgCustomUrl = sp.getString("bg_custom_url", "") ?: ""
+        )
+    }
+
+    fun loadConfigForProvider(context: Context, prov: AiProvider): AiConfig {
+        val cur = loadConfig(context)
+        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return cur.copy(
+            provider = prov,
+            apiKey = sp.getString("api_key_${prov.name}", "") ?: "",
+            model = sanitizeSavedModel(prov, sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel),
+            customBaseUrl = sp.getString("custom_url_${prov.name}", "") ?: ""
+        )
+    }
+
+    fun saveConfig(context: Context, cfg: AiConfig) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("provider", cfg.provider.name)
+            .putString("api_key_${cfg.provider.name}", cfg.apiKey.trim())
+            .putString("model_${cfg.provider.name}", cfg.model.trim().ifBlank { cfg.provider.defaultModel })
+            .putString("custom_url_${cfg.provider.name}", cfg.customBaseUrl.trim())
+            .putBoolean("auto_failover", cfg.autoFailover)
+            .putString("effort_level", cfg.effortLevel)
+            .putString("bg_provider", cfg.bgProvider.name)
+            .putString("bg_api_key_${cfg.bgProvider.name}", cfg.bgApiKey.trim())
+            .putString("bg_custom_url", cfg.bgCustomUrl.trim())
+            .apply()
+    }
+
+    fun loadSavedSlots(context: Context): List<CustomApiSlot> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("saved_slots_json", "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val prov = runCatching { AiProvider.valueOf(o.optString("provider", AiProvider.CUSTOM.name)) }.getOrDefault(AiProvider.CUSTOM)
+                CustomApiSlot(
+                    id = o.optString("id", UUID.randomUUID().toString().take(8)),
+                    name = o.optString("name", prov.displayName),
+                    provider = prov,
+                    apiKey = o.optString("apiKey", ""),
+                    model = o.optString("model", prov.defaultModel),
+                    baseUrl = o.optString("baseUrl", prov.defaultBaseUrl)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveSlot(context: Context, slot: CustomApiSlot): List<CustomApiSlot> {
+        val next = listOf(slot) + loadSavedSlots(context).filterNot { it.id == slot.id }
+        val arr = JSONArray()
+        next.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id); put("name", s.name); put("provider", s.provider.name)
+                put("apiKey", s.apiKey); put("model", s.model); put("baseUrl", s.baseUrl)
+            })
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("saved_slots_json", arr.toString()).apply()
+        return next
+    }
+
+    fun deleteSlot(context: Context, id: String): List<CustomApiSlot> {
+        val next = loadSavedSlots(context).filterNot { it.id == id }
+        val arr = JSONArray()
+        next.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id); put("name", s.name); put("provider", s.provider.name)
+                put("apiKey", s.apiKey); put("model", s.model); put("baseUrl", s.baseUrl)
+            })
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("saved_slots_json", arr.toString()).apply()
+        return next
+    }
+
+
+    // ---- Persistent Chat History (Gemini Drawer) ----
+    fun loadChatSessions(context: Context): List<AiChatSession> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("chat_history_json", "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val mArr = o.optJSONArray("messages") ?: JSONArray()
+                val msgs = (0 until mArr.length()).map { j ->
+                    val mo = mArr.getJSONObject(j)
+                    val stArr = mo.optJSONArray("steps") ?: JSONArray()
+                    val steps = (0 until stArr.length()).map { k ->
+                        val so = stArr.getJSONObject(k)
+                        AiChatStep(so.optString("l"), so.optString("d"))
+                    }
+                    val thumbPath = mo.optString("img", "")
+                    val thumbBmp = if (thumbPath.isNotBlank() && File(thumbPath).exists()) {
+                        runCatching {
+                            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                            BitmapFactory.decodeFile(thumbPath, opts)
+                        }.getOrNull()
+                    } else null
+                    AiChatMessage(
+                        id = mo.optString("id", UUID.randomUUID().toString().take(8)),
+                        isUser = mo.optBoolean("u", false),
+                        text = mo.optString("t", ""),
+                        steps = steps,
+                        isError = mo.optBoolean("e", false),
+                        previewBitmap = thumbBmp
+                    )
+                }
+                AiChatSession(
+                    id = o.optString("id", UUID.randomUUID().toString().take(8)),
+                    title = o.optString("title", "Chat"),
+                    timestamp = o.optLong("ts", System.currentTimeMillis()),
+                    messages = msgs
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveChatSession(context: Context, session: AiChatSession): List<AiChatSession> {
+        if (session.messages.isEmpty()) return loadChatSessions(context)
+        val next = (listOf(session) + loadChatSessions(context).filterNot { it.id == session.id }).take(25)
+        persistChatSessions(context, next)
+        return next
+    }
+
+    fun deleteChatSession(context: Context, id: String): List<AiChatSession> {
+        val next = loadChatSessions(context).filterNot { it.id == id }
+        persistChatSessions(context, next)
+        return next
+    }
+
+    private fun persistChatSessions(context: Context, sessions: List<AiChatSession>) {
+        val arr = JSONArray()
+        sessions.forEach { s ->
+            val mArr = JSONArray()
+            s.messages.takeLast(30).forEach { m ->
+                val stArr = JSONArray()
+                m.steps.forEach { st -> stArr.put(JSONObject().put("l", st.label).put("d", st.durationSec)) }
+                val thumbDir = File(context.filesDir, "ai_chat_thumbs").apply { mkdirs() }
+                val thumbFile = File(thumbDir, "${m.id}.jpg")
+                var savedThumbPath = ""
+                if (m.previewBitmap != null && !m.previewBitmap.isRecycled) {
+                    if (!thumbFile.exists()) {
+                        runCatching {
+                            val sc = minOf(1f, 220f / maxOf(m.previewBitmap.width, m.previewBitmap.height).coerceAtLeast(1))
+                            val small = if (sc < 0.99f) Bitmap.createScaledBitmap(m.previewBitmap, (m.previewBitmap.width * sc).toInt().coerceAtLeast(1), (m.previewBitmap.height * sc).toInt().coerceAtLeast(1), true) else m.previewBitmap
+                            FileOutputStream(thumbFile).use { small.compress(Bitmap.CompressFormat.JPEG, 78, it) }
+                            if (small !== m.previewBitmap && !small.isRecycled) small.recycle()
+                        }
+                    }
+                    if (thumbFile.exists()) savedThumbPath = thumbFile.absolutePath
+                }
+                mArr.put(JSONObject().apply {
+                    put("id", m.id); put("u", m.isUser); put("t", m.text); put("e", m.isError); put("steps", stArr)
+                    if (savedThumbPath.isNotBlank()) put("img", savedThumbPath)
+                })
+            }
+            arr.put(JSONObject().apply {
+                put("id", s.id); put("title", s.title); put("ts", s.timestamp); put("messages", mArr)
+            })
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("chat_history_json", arr.toString()).apply()
+    }
+
+    // ---- Custom Ordered Fallback Chain (More Settings) ----
+    fun loadFallbackChain(context: Context): List<FallbackStep> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("fallback_chain_json", "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val prov = runCatching { AiProvider.valueOf(o.optString("provider", AiProvider.GEMINI.name)) }.getOrDefault(AiProvider.GEMINI)
+                FallbackStep(
+                    id = o.optString("id", UUID.randomUUID().toString().take(8)),
+                    label = o.optString("label", prov.displayName),
+                    provider = prov,
+                    model = o.optString("model", prov.defaultModel),
+                    apiKey = o.optString("apiKey", ""),
+                    baseUrl = o.optString("baseUrl", prov.defaultBaseUrl)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveFallbackChain(context: Context, steps: List<FallbackStep>): List<FallbackStep> {
+        val arr = JSONArray()
+        steps.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id); put("label", s.label); put("provider", s.provider.name)
+                put("model", s.model); put("apiKey", s.apiKey); put("baseUrl", s.baseUrl)
+            })
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("fallback_chain_json", arr.toString()).apply()
+        return steps
+    }
+
+    private fun buildExecutionPlan(context: Context, primary: AiConfig): List<FallbackStep> {
+        val plan = ArrayList<FallbackStep>()
+        val seen = HashSet<String>()
+        fun addStep(s: FallbackStep) {
+            val resolvedKey = if (s.apiKey.isNotBlank()) s.apiKey else loadConfigForProvider(context, s.provider).apiKey
+            if (s.provider.needsKey && resolvedKey.isBlank()) return
+            val sig = "${s.provider.name}:${s.model}:${resolvedKey.take(10)}"
+            if (seen.add(sig)) plan.add(s.copy(apiKey = resolvedKey))
+        }
+
+        // 1. Primary selected AI always goes FIRST (unless AUTO, which starts directly at user's chain)
+        if (primary.provider != AiProvider.AUTO) {
+            addStep(
+                FallbackStep(
+                    label = "${primary.provider.displayName} (${primary.model})",
+                    provider = primary.provider,
+                    model = primary.model,
+                    apiKey = primary.apiKey,
+                    baseUrl = primary.customBaseUrl.ifBlank { primary.provider.defaultBaseUrl }
+                )
+            )
+        }
+
+        // 2. Append fallback chain ONLY when Auto Chain is selected (or user explicitly enabled autoFailover)
+        if (primary.provider == AiProvider.AUTO || primary.autoFailover) {
+            loadFallbackChain(context).forEach { addStep(it) }
+            loadSavedSlots(context).forEach { slot ->
+                addStep(FallbackStep(label = slot.name, provider = slot.provider, model = slot.model, apiKey = slot.apiKey, baseUrl = slot.baseUrl))
+            }
+            val cloudOrder = listOf(
+                AiProvider.GEMINI, AiProvider.GROQ, AiProvider.OPENROUTER,
+                AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.DEEPSEEK,
+                AiProvider.MISTRAL, AiProvider.TOGETHER, AiProvider.XAI, AiProvider.HUGGINGFACE, AiProvider.CUSTOM
+            )
+            for (p in cloudOrder) {
+                val c = loadConfigForProvider(context, p)
+                if (c.apiKey.isNotBlank()) {
+                    // Never allow an image-only FLUX model to hijack chat/vision commands in fallback chains
+                    val safeModel = if (p == AiProvider.HUGGINGFACE && c.model.contains("FLUX", true)) p.defaultModel else c.model
+                    addStep(FallbackStep(label = p.displayName, provider = p, model = safeModel, apiKey = c.apiKey, baseUrl = c.customBaseUrl.ifBlank { p.defaultBaseUrl }))
+                }
+            }
+        }
+        return plan
+    }
+
+    private fun bitmapToBase64Jpeg(bmp: Bitmap, maxSide: Float = 1024f, quality: Int = 86): String {
+        val scale = minOf(1f, maxSide / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+        val scaled = if (scale < 0.99f) {
+            Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+        } else bmp
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        if (scaled !== bmp && !scaled.isRecycled) scaled.recycle()
+        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }
+
+    fun isFullEditableIntent(prompt: String): Boolean {
+        val low = prompt.lowercase()
+        val keys = listOf(
+            "editable", "editebile", "editabile", "edittable", "editeble",
+            "full edit", "decompose", "recreate poster", "split layers", "separate layers",
+            "layer aakk", "layer akk", "ലെയർ ആക്ക", "ലെയറുകളാക്ക", "എഡിറ്റബിൾ", "ഫുൾ എഡിറ്റ്", "വേർതിരിക്ക"
+        )
+        return keys.any { it in low }
+    }
+
+    private fun runLocalIntentEngine(prompt: String, canvasW: Int, canvasH: Int): AiCommandResult? {
+        val raw = prompt.trim()
+        val low = raw.lowercase()
+        val actions = ArrayList<AiDesignAction>()
+        val notes = ArrayList<String>()
+
+        val numMatch = Regex("""(\d+(?:\.\d+)?)""").find(low)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        val moveStep = (numMatch ?: (minOf(canvasW, canvasH) * 0.07f)).coerceIn(12f, 500f)
+
+        if (listOf("remove bg", "bg remove", "remove background", "ബാക്ക്ഗ്രൗണ്ട് കളയ", "ബാക്ക്ഗ്രൗണ്ട് മാറ്റ", "ബാക്ക്ഗ്രൗണ്ട് റിമൂവ്").any { it in low }) {
+            actions.add(AiDesignAction.RemoveSelectedBgApi); notes.add("Removing background")
+        }
+        if (listOf("blur", "ബ്ലർ", "ബ്ലറി").any { it in low }) {
+            val rad = (numMatch?.toInt() ?: 16).coerceIn(4, 36)
+            actions.add(AiDesignAction.ApplyBlur(rad)); notes.add("Applied blur ($rad)")
+        }
+        fun extractStepAfter(keys: List<String>): Float {
+            for (k in keys) {
+                val m = Regex(Regex.escape(k) + """\s*(?:by\s*)?(\d+(?:\.\d+)?)""").find(low)
+                if (m != null) return (m.groupValues[1].toFloatOrNull() ?: moveStep).coerceIn(4f, 600f)
+            }
+            return moveStep
+        }
+        var dx = 0f; var dy = 0f
+        val rKeys = listOf("right", "valath", "വലത്തോട്ട്", "വലത്തേക്ക്", "വലത്")
+        val lKeys = listOf("left", "edath", "idath", "ഇടത്തോട്ട്", "ഇടത്തേക്ക്", "ഇടത്")
+        val uKeys = listOf("up", "mukal", "മുകളിലേക്ക്", "മുകളിലോട്ട്", "മേലോട്ട്")
+        val dKeys = listOf("down", "thazhe", "താഴേക്ക്", "താഴോട്ട്")
+        if (rKeys.any { it in low }) dx += extractStepAfter(rKeys)
+        if (lKeys.any { it in low }) dx -= extractStepAfter(lKeys)
+        if (uKeys.any { it in low }) dy -= extractStepAfter(uKeys)
+        if (dKeys.any { it in low }) dy += extractStepAfter(dKeys)
+        if (dx != 0f || dy != 0f) { actions.add(AiDesignAction.MoveSelectedRelative(dx, dy)); notes.add("Moved layer") }
+        if (listOf("center", "naduvil", "നടുവിൽ", "നടുവിലേക്ക്", "സെന്റർ").any { it in low }) {
+            actions.add(AiDesignAction.UpdateSelectedTransform(xNorm = 0.5f, yNorm = 0.5f)); notes.add("Centered layer")
+        }
+        if (listOf("bigger", "larger", "size koot", "valuth", "വലുതാക്ക", "വലിപ്പം കൂട്ട", "സൈസ് കൂട്ട").any { it in low }) {
+            actions.add(AiDesignAction.ScaleSelectedRelative(1.18f)); notes.add("Increased size")
+        } else if (listOf("smaller", "size kor", "cheruth", "ചെറുതാക്ക", "വലിപ്പം കുറ", "സൈസ് കുറ").any { it in low }) {
+            actions.add(AiDesignAction.ScaleSelectedRelative(0.84f)); notes.add("Decreased size")
+        }
+        if (listOf("rotate", "തിരിക്ക", "ചരിക്ക").any { it in low }) {
+            val deg = if (listOf("left", "ഇടത്", "anticlock").any { it in low }) -(numMatch ?: 15f) else (numMatch ?: 15f)
+            actions.add(AiDesignAction.RotateSelectedRelative(deg)); notes.add("Rotated ${deg.toInt()}°")
+        }
+        if (listOf("line space", "line spacing", "ലൈൻ സ്പേസ്").any { it in low }) {
+            val ls = if (listOf("kor", "less", "tight", "കുറ").any { it in low }) 0.92f else 1.4f
+            actions.add(AiDesignAction.UpdateSelectedText(lineSpacing = ls)); notes.add("Adjusted line spacing")
+        }
+        val colorMap = mapOf(
+            "gold" to "#F5C451", "ഗോൾഡ്" to "#F5C451", "red" to "#EF4444", "ചുവപ്പ്" to "#EF4444",
+            "white" to "#FFFFFF", "വെള്ള" to "#FFFFFF", "black" to "#0B0B0E", "കറുപ്പ്" to "#0B0B0E",
+            "blue" to "#3B82F6", "നീല" to "#3B82F6", "green" to "#10B981", "പച്ച" to "#10B981",
+            "yellow" to "#FACC15", "മഞ്ഞ" to "#FACC15", "pink" to "#EC4899", "പിങ്ക്" to "#EC4899"
+        )
+        val matchedColor = colorMap.entries.firstOrNull { it.key in low }?.value
+        if (matchedColor != null) {
+            if (listOf("background", "bg", "ബാക്ക്ഗ്രൗണ്ട്").any { it in low }) {
+                actions.add(AiDesignAction.SetBackgroundColor(matchedColor)); notes.add("Updated background color")
+            } else {
+                actions.add(AiDesignAction.UpdateSelectedColor(matchedColor)); notes.add("Updated layer color")
+            }
+        }
+        if (listOf("duplicate", "copy", "കോപ്പി", "ഡ്യൂപ്ലിക്കേറ്റ്").any { it in low }) {
+            actions.add(AiDesignAction.DuplicateSelected); notes.add("Duplicated layer")
+        }
+        if (listOf("delete", "remove layer", "കളയുക", "ഡിലീറ്റ്").any { it in low } && actions.none { it is AiDesignAction.RemoveSelectedBgApi }) {
+            actions.add(AiDesignAction.DeleteSelected); notes.add("Deleted selected layer")
+        }
+        if (listOf("to front", "മുന്നിലേക്ക്", "bring front").any { it in low }) {
+            actions.add(AiDesignAction.ReorderSelected(true)); notes.add("Brought to front")
+        } else if (listOf("to back", "പിന്നിലേക്ക്", "send back").any { it in low }) {
+            actions.add(AiDesignAction.ReorderSelected(false)); notes.add("Sent to back")
+        }
+        if (listOf("generate image", "create image", "draw a ", "draw an ", "draw me ", "ഇമേജ് ഉണ്ടാക്ക", "ഫോട്ടോ ഉണ്ടാക്ക", "ചിത്രം ഉണ്ടാക്ക", "image of").any { it in low }) {
+            actions.add(AiDesignAction.GenerateImage(raw, 0.5f, 0.5f, 0.8f, 0.8f)); notes.add("Generating AI image")
+        }
+        // Extended A-to-Z Local Studio Controls
+        if (listOf("black and white", "b&w", "grayscale", "ബ്ലാക്ക് ആൻഡ് വൈറ്റ്").any { it in low }) {
+            actions.add(AiDesignAction.AdjustSelectedImage(saturation = -100f)); notes.add("Applied Black & White")
+        }
+        if (listOf("bright", "brightness", "exposure", "വെളിച്ചം", "ബ്രൈറ്റ്").any { it in low }) {
+            val v = if (listOf("less", "low", "kor", "dark", "കുറ").any { it in low }) -28f else 28f
+            actions.add(AiDesignAction.AdjustSelectedImage(exposure = v)); notes.add("Adjusted brightness")
+        }
+        if (listOf("contrast", "കോൺട്രാസ്റ്റ്").any { it in low }) {
+            val v = if (listOf("less", "low", "kor", "കുറ").any { it in low }) -25f else 28f
+            actions.add(AiDesignAction.AdjustSelectedImage(contrast = v)); notes.add("Adjusted contrast")
+        }
+        if (listOf("saturation", "vibrant", "color boost", "സാച്ചുറേഷൻ").any { it in low }) {
+            val v = if (listOf("less", "low", "kor", "കുറ").any { it in low }) -35f else 35f
+            actions.add(AiDesignAction.AdjustSelectedImage(saturation = v)); notes.add("Adjusted saturation")
+        }
+        if (listOf("stroke", "border", "outline", "ബോർഡർ", "സ്ട്രോക്ക്").any { it in low }) {
+            val off = listOf("off", "remove", "കളയ", "വേണ്ട").any { it in low }
+            actions.add(AiDesignAction.SetSelectedStroke(!off, matchedColor ?: "#FFFFFF", (numMatch ?: 8f).coerceIn(2f, 40f)))
+            notes.add(if (off) "Removed stroke" else "Added stroke")
+        }
+        if (listOf("shadow", "ഷാഡോ", "നിഴൽ").any { it in low }) {
+            val off = listOf("off", "remove", "കളയ", "വേണ്ട").any { it in low }
+            actions.add(AiDesignAction.SetSelectedShadow(!off, "#BB000000", (numMatch ?: 16f).coerceIn(4f, 40f)))
+            notes.add(if (off) "Removed shadow" else "Added shadow")
+        }
+        if (listOf("flip", "mirror", "തിരിച്ചിട", "മിറർ").any { it in low }) {
+            val vert = listOf("vertical", "up", "down", "മുകളിൽ").any { it in low }
+            actions.add(AiDesignAction.FlipSelected(!vert)); notes.add("Flipped layer")
+        }
+        if (listOf("circle", "round", "വട്ടം", "റൗണ്ട്").any { it in low }) {
+            val off = listOf("off", "remove", "normal", "കളയ").any { it in low }
+            actions.add(AiDesignAction.SetSelectedCircleMask(!off)); notes.add(if (off) "Removed circle crop" else "Applied circle crop")
+        }
+        if (listOf("opacity", "transparent", "fade", "ഒപ്പാസിറ്റി").any { it in low }) {
+            val op = ((numMatch ?: 55f) / 100f).coerceIn(0.1f, 1f)
+            actions.add(AiDesignAction.UpdateSelectedTransform(opacity = op)); notes.add("Set opacity ${(op * 100).toInt()}%")
+        }
+        if (actions.isEmpty()) return null
+        return AiCommandResult(true, notes.joinToString(" • ") + ".", actions, notes.firstOrNull() ?: "Local AI")
+    }
+
+    private fun buildSystemPrompt(canvasW: Int, canvasH: Int, sceneSummary: String): String = """
+You are LumaLab Automatic AI Design Assistant (Canva + Photoshop level).
+Canvas: ${canvasW}x${canvasH} px. Normalized coords x/y/w/h are 0.0..1.0.
+Current project layers & selected layer: $sceneSummary
+
+Understand Malayalam, Manglish, English, Arabic, and Hindi naturally.
+Respond ONLY with valid JSON (no markdown fences):
+{
+  "stepSummary": "Short step label e.g. Matched reference layout",
+  "message": "Concise reply in user's language",
+  "actions": [
+    {"type": "clear_canvas"},
+    {"type": "set_bg_color", "color": "#0F172A"},
+    {"type": "add_shape", "shape": "RECTANGLE|ROUNDED_RECT|CIRCLE|TRIANGLE|STAR|HEART|ARCH|SHIELD", "x": 0.5, "y": 0.5, "w": 0.85, "h": 0.16, "color": "#F59E0B", "cornerRadius": 28, "opacity": 1.0, "rotation": 0},
+    {"type": "add_text", "text": "HEADLINE", "x": 0.5, "y": 0.22, "w": 0.86, "fontSize": 96, "color": "#FFFFFF", "bold": true, "align": "CENTER", "lineSpacing": 1.1, "shadow": true},
+    {"type": "update_selected_text", "targetName": "optional layer name", "text": "...", "color": "#FFD700", "fontSize": 84, "lineSpacing": 0.95, "letterSpacing": 0.02, "bold": true},
+    {"type": "update_selected_transform", "targetName": "optional layer name", "x": 0.5, "y": 0.5, "scale": 1.25, "rotation": 0, "opacity": 1.0},
+    {"type": "move_relative", "dx": 80, "dy": 0, "targetName": "optional"},
+    {"type": "scale_relative", "factor": 1.2, "targetName": "optional"},
+    {"type": "rotate_relative", "deltaDeg": 15, "targetName": "optional"},
+    {"type": "generate_image", "prompt": "detailed studio visual subject", "x": 0.5, "y": 0.54, "w": 0.72, "h": 0.58},
+    {"type": "edit_selected_image", "instruction": "exact photo edit instruction e.g. replace background with sunset beach or remove lamp"},
+    {"type": "apply_blur", "radius": 16},
+    {"type": "adjust_image", "exposure": 20, "contrast": 15, "saturation": 25, "hue": 0},
+    {"type": "set_stroke", "enabled": true, "color": "#FFFFFF", "width": 8},
+    {"type": "set_shadow", "enabled": true, "color": "#AA000000", "blur": 14},
+    {"type": "flip_selected", "horizontal": true},
+    {"type": "circle_mask", "enabled": true},
+    {"type": "duplicate_selected"},
+    {"type": "reorder_selected", "toFront": true},
+    {"type": "remove_bg_api"},
+    {"type": "delete_selected"}
+  ]
+}
+If a reference poster image is attached and user asks to match its alignment/layout onto the current design, use update_selected_transform & update_selected_text with targetName for each existing layer to reposition and restyle them accurately.
+""".trimIndent()
+
+    private fun buildFullEditableSystemPrompt(canvasW: Int, canvasH: Int): String = """
+You are LumaLab Pro Poster Reverse-Engineering Vision AI (Canva + Photoshop Layer Decomposer).
+Target Canvas: ${canvasW}x${canvasH} px. ALL coordinates x, y, w, h are normalized 0.0..1.0 where (x, y) is the CENTER of each layer and (w, h) is its exact width & height!
+
+Your job: Decompose the attached poster image into 100% SEPARATE, SELECTABLE, EDITABLE LAYERS ordered strictly BOTTOM-TO-TOP:
+1. {"type": "clear_canvas"}
+2. {"type": "extract_poster_bg", "fallbackColor": "#HEX_DOMINANT_BG", "useGeminiClean": true}
+   (Creates a fully selectable, editable clean background layer with all text, boxes & foreground subject removed!)
+3. Every square, rectangle, rounded card, banner, ribbon, badge, circle, or color strip behind text or photos:
+   {"type": "add_shape", "shape": "RECTANGLE|ROUNDED_RECT|CIRCLE|TRIANGLE|STAR|HEART|ARCH|SHIELD", "x": 0.5, "y": 0.5, "w": 0.85, "h": 0.16, "color": "#HEX", "cornerRadius": 24, "opacity": 1.0, "rotation": 0}
+4. Every person, portrait, product, logo, or distinct photo object that the user should be able to move/resize independently:
+   {"type": "extract_poster_region", "name": "Subject / Portrait / Logo", "x": 0.28, "y": 0.65, "w": 0.48, "h": 0.56, "removeBg": true}
+   (Set removeBg=true for people/products/cutouts; set removeBg=false for rectangular embedded photos!)
+5. EVERY SINGLE TEXT BLOCK in the poster (preserve EXACT Malayalam, English, Arabic, Hindi, or Tamil Unicode text verbatim — NEVER translate or skip lines!):
+   {"type": "add_text", "text": "exact text here", "x": 0.65, "y": 0.25, "w": 0.55, "fontSize": 56, "color": "#HEX", "bold": true, "align": "LEFT|CENTER|RIGHT", "lineSpacing": 1.15, "shadow": true}
+
+CRITICAL RULES:
+- Measure every x, y, w, h carefully from the image so every shape, subject cutout, and text lands in its EXACT original spot!
+- Estimate fontSize proportional to canvas height (${canvasH}px): large headline ~80-130, subheading ~48-72, body ~30-46.
+- Respond ONLY with valid JSON: {"stepSummary": "Full Editable Layers Ready", "message": "Short helpful reply in user's language listing extracted layers", "actions": [...]}
+""".trimIndent()
+
+    suspend fun runDesignCommand(
+        context: Context,
+        config: AiConfig,
+        userPrompt: String,
+        canvasW: Int,
+        canvasH: Int,
+        sceneSummary: String,
+        attachedImage: Bitmap? = null,
+        chatHistory: List<AiChatMessage> = emptyList()
+    ): AiCommandResult = withContext(Dispatchers.IO) {
+        val isFullEditable = isFullEditableIntent(userPrompt)
+        if (isFullEditable && attachedImage == null) {
+            return@withContext AiCommandResult(
+                false,
+                "ഫുൾ എഡിറ്റബിൾ ആക്കേണ്ട പോസ്റ്റർ ചിത്രം ചാറ്റിൽ (+) അറ്റാച്ച് ചെയ്യുകയോ കാൻവാസിൽ ഒരു ഇമേജ് ലെയർ സെലക്ട് ചെയ്യുകയോ ചെയ്യുക."
+            )
+        }
+
+        // Direct 100% Local Offline Full Editable when user selects Local AI
+        if (isFullEditable && config.provider == AiProvider.LOCAL && attachedImage != null) {
+            return@withContext LocalPosterDecomposer.decomposeOffline(context, attachedImage, canvasW, canvasH, config.effortLevel)
+        }
+
+        val plan = buildExecutionPlan(context, config).toMutableList()
+        if (isFullEditable) {
+            plan.removeAll { it.provider == AiProvider.POLLINATIONS || (it.provider == AiProvider.HUGGINGFACE && it.model.contains("FLUX", true)) }
+            if (plan.none { it.provider == AiProvider.GEMINI }) {
+                val gemCfg = loadConfigForProvider(context, AiProvider.GEMINI)
+                if (gemCfg.apiKey.isNotBlank() && (config.provider == AiProvider.AUTO || config.provider == AiProvider.GEMINI || config.provider == AiProvider.HUGGINGFACE || config.provider == AiProvider.POLLINATIONS)) {
+                    plan.add(0, FallbackStep(label = "Google Gemini (${gemCfg.model})", provider = AiProvider.GEMINI, model = gemCfg.model, apiKey = gemCfg.apiKey, baseUrl = gemCfg.customBaseUrl.ifBlank { AiProvider.GEMINI.defaultBaseUrl }))
+                }
+            }
+        }
+
+        if (plan.isEmpty()) {
+            if (isFullEditable && attachedImage != null) {
+                return@withContext LocalPosterDecomposer.decomposeOffline(context, attachedImage, canvasW, canvasH, config.effortLevel)
+            }
+            val local = runLocalIntentEngine(userPrompt, canvasW, canvasH)
+            if (local != null) return@withContext local
+            return@withContext AiCommandResult(
+                false,
+                if (config.provider != AiProvider.AUTO && config.provider.needsKey)
+                    "${config.provider.displayName} API Key ചേർത്തിട്ടില്ല. ⚙ API Settings തുറന്ന് Key സേവ് ചെയ്യുക, അല്ലെങ്കിൽ Local AI തിരഞ്ഞെടുക്കുക."
+                else
+                    "No AI configured. Tap the AI selector (▾) to pick Local AI or Google Gemini."
+            )
+        }
+
+        val sysPrompt = if (isFullEditable && attachedImage != null) {
+            buildFullEditableSystemPrompt(canvasW, canvasH)
+        } else {
+            buildSystemPrompt(canvasW, canvasH, sceneSummary)
+        }
+        val effectivePrompt = if (isFullEditable && attachedImage != null) {
+            "User request: $userPrompt\nAnalyze this attached poster completely and output JSON actions to turn the background, every square/shape/banner, every subject/photo, and every Malayalam/English/Arabic text block into separate editable layers."
+        } else userPrompt
+
+        val visionMaxSide = when (config.effortLevel.lowercase()) {
+            "high" -> if (isFullEditable) 1180f else 1024f
+            "low" -> 720f
+            else -> if (isFullEditable) 920f else 840f
+        }
+        val imgB64 = attachedImage?.let { bitmapToBase64Jpeg(it, visionMaxSide, if (config.effortLevel.equals("High", true)) 86 else 80) }
+        val recentTurns = chatHistory.filter { !it.isError && it.text.isNotBlank() }.takeLast(6)
+        var lastError = "No AI could handle the request"
+
+        for ((idx, step) in plan.withIndex()) {
+            if (!isFullEditable && attachedImage == null && step.provider == AiProvider.HUGGINGFACE && step.model.contains("FLUX", ignoreCase = true)) {
+                return@withContext AiCommandResult(
+                    true,
+                    "Generating AI image with FLUX...",
+                    listOf(AiDesignAction.GenerateImage(userPrompt, 0.5f, 0.5f, 0.82f, 0.82f)),
+                    "Hugging Face • FLUX"
+                )
+            }
+            when (step.provider) {
+                AiProvider.LOCAL -> {
+                    if (isFullEditable && attachedImage != null) {
+                        return@withContext LocalPosterDecomposer.decomposeOffline(context, attachedImage, canvasW, canvasH, config.effortLevel)
+                    }
+                    val local = runLocalIntentEngine(userPrompt, canvasW, canvasH)
+                    if (local != null) {
+                        val tag = if (idx > 0) "Switched to ${step.label} • ${local.stepSummary}" else "${step.label} • ${local.stepSummary}"
+                        return@withContext local.copy(stepSummary = tag)
+                    }
+                    lastError = "Local AI handles Full Editable + quick edits (Move, Blur, Remove BG, Size, Color, Stroke, Shadow)."
+                }
+                AiProvider.POLLINATIONS -> {
+                    if (!isFullEditable) {
+                        return@withContext AiCommandResult(
+                            true,
+                            "Generating free AI image...",
+                            listOf(AiDesignAction.GenerateImage(userPrompt, 0.5f, 0.5f, 0.82f, 0.82f)),
+                            "Pollinations • Image"
+                        )
+                    }
+                }
+                else -> {
+                    try {
+                        val stepCfg = config.copy(
+                            provider = step.provider,
+                            model = step.model,
+                            apiKey = step.apiKey,
+                            customBaseUrl = step.baseUrl
+                        )
+                        val rawReply = when (step.provider) {
+                            AiProvider.GEMINI -> callGeminiChat(stepCfg, sysPrompt, effectivePrompt, imgB64, isFullEditable, recentTurns)
+                            AiProvider.CLAUDE -> callClaudeChat(stepCfg, sysPrompt, effectivePrompt, imgB64, recentTurns)
+                            else -> callOpenAiCompatibleChat(stepCfg, sysPrompt, effectivePrompt, imgB64, recentTurns)
+                        }
+                        val parsed = parseDesignJson(rawReply)
+                        val tag = if (idx > 0) "Switched → ${step.label}" else "${step.label} • ${parsed.stepSummary}"
+                        return@withContext parsed.copy(stepSummary = tag)
+                    } catch (t: Throwable) {
+                        lastError = "${step.label}: ${t.message ?: "failed"}"
+                    }
+                }
+            }
+        }
+
+        // Smart Offline Fallback for Full Editable when Auto Chain / Failover is ON and cloud APIs are down
+        if (isFullEditable && attachedImage != null && (config.provider == AiProvider.AUTO || config.autoFailover)) {
+            val off = LocalPosterDecomposer.decomposeOffline(context, attachedImage, canvasW, canvasH, config.effortLevel)
+            return@withContext off.copy(
+                message = "ഓൺലൈൻ API ലഭ്യമല്ലാത്തതിനാൽ 100% Offline Local AI വഴി ഫുൾ എഡിറ്റബിൾ ആക്കി!\n${off.message}",
+                stepSummary = "Offline Fallback • Full Editable"
+            )
+        }
+
+        val fallbackLocal = if (!isFullEditable) runLocalIntentEngine(userPrompt, canvasW, canvasH) else null
+        if (fallbackLocal != null) fallbackLocal else {
+            val hint = if (isFullEditable) "\n\n💡 ടിപ്പ്: ഇന്റർനെറ്റോ API-യോ ഇല്ലാതെ Full Editable ചെയ്യാൻ മുകളിലെ ഡ്രോപ്പ്‌ഡൗണിൽ 'Local AI' (അല്ലെങ്കിൽ Auto Chain) തിരഞ്ഞെടുക്കാം." else ""
+            AiCommandResult(false, lastError + hint)
+        }
+    }
+
+    private fun callGeminiChat(config: AiConfig, sys: String, prompt: String, imgB64: String?, highPrecision: Boolean = false, history: List<AiChatMessage> = emptyList()): String {
+        val base = config.customBaseUrl.ifBlank { AiProvider.GEMINI.defaultBaseUrl }.trimEnd('/')
+        val live = discoverLiveGeminiModels(base, config.apiKey, wantImageGen = false)
+        val primaryModel = sanitizeSavedModel(AiProvider.GEMINI, config.model.ifBlank { AiProvider.GEMINI.defaultModel })
+        val candidates = LinkedHashSet<String>()
+        if (live.isEmpty() || primaryModel in live) candidates.add(primaryModel)
+        candidates.addAll(live)
+        candidates.addAll(listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-pro"))
+
+        val userParts = JSONArray().apply {
+            if (imgB64 != null) put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", imgB64)))
+            put(JSONObject().put("text", prompt))
+        }
+        val effMaxTok = when {
+            highPrecision -> 4096
+            config.effortLevel.equals("High", true) -> 4096
+            config.effortLevel.equals("Low", true) -> 1024
+            else -> 2048
+        }
+        val effTemp = when {
+            highPrecision || config.effortLevel.equals("High", true) -> 0.18
+            config.effortLevel.equals("Low", true) -> 0.6
+            else -> 0.4
+        }
+        val genCfg = JSONObject().apply {
+            put("temperature", effTemp)
+            put("maxOutputTokens", effMaxTok)
+            put("responseMimeType", "application/json")
+        }
+        val contentsArr = JSONArray().apply {
+            history.forEach { m ->
+                put(JSONObject().put("role", if (m.isUser) "user" else "model").put("parts", JSONArray().put(JSONObject().put("text", m.text.take(400)))))
+            }
+            put(JSONObject().put("role", "user").put("parts", userParts))
+        }
+        val bodyStr = JSONObject().apply {
+            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+            put("contents", contentsArr)
+            put("generationConfig", genCfg)
+        }.toString()
+
+        val errors = ArrayList<String>()
+        for (mdl in candidates.take(5)) {
+            try {
+                val url = URL("$base/models/$mdl:generateContent?key=${config.apiKey.trim()}")
+                val resp = postJson(url, bodyStr, emptyMap())
+                val parts = JSONObject(resp).optJSONArray("candidates")?.optJSONObject(0)
+                    ?.optJSONObject("content")?.optJSONArray("parts")
+                if (parts != null) {
+                    val sb = StringBuilder()
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i) ?: continue
+                        if (p.optBoolean("thought", false)) continue
+                        val t = p.optString("text", "")
+                        if (t.isNotBlank()) sb.append(t)
+                    }
+                    if (sb.isNotEmpty()) return sb.toString()
+                }
+                errors.add("$mdl: Empty response")
+            } catch (t: Throwable) {
+                val msg = t.message ?: "failed"
+                if ("HTTP 401" in msg || "HTTP 403" in msg || "API_KEY_INVALID" in msg) throw t
+                errors.add("$mdl -> ${msg.take(110)}")
+            }
+        }
+        error(errors.take(2).joinToString(" | ").ifBlank { "Gemini request failed" })
+    }
+
+    private fun callClaudeChat(config: AiConfig, sys: String, prompt: String, imgB64: String?, history: List<AiChatMessage> = emptyList()): String {
+        val url = URL(config.customBaseUrl.ifBlank { AiProvider.CLAUDE.defaultBaseUrl })
+        val contentVal: Any = if (imgB64 != null) {
+            JSONArray().apply {
+                put(JSONObject().put("type", "image").put("source", JSONObject()
+                    .put("type", "base64").put("media_type", "image/jpeg").put("data", imgB64)))
+                put(JSONObject().put("type", "text").put("text", prompt))
+            }
+        } else prompt
+        val body = JSONObject().apply {
+            put("model", config.model.ifBlank { AiProvider.CLAUDE.defaultModel })
+            put("max_tokens", 2048); put("system", sys)
+            put("messages", JSONArray().apply {
+                history.forEach { m -> put(JSONObject().put("role", if (m.isUser) "user" else "assistant").put("content", m.text.take(400))) }
+                put(JSONObject().put("role", "user").put("content", contentVal))
+            })
+        }
+        val resp = postJson(url, body.toString(), mapOf("x-api-key" to config.apiKey.trim(), "anthropic-version" to "2023-06-01"))
+        return JSONObject(resp).getJSONArray("content").getJSONObject(0).getString("text")
+    }
+
+    private fun callOpenAiCompatibleChat(config: AiConfig, sys: String, prompt: String, imgB64: String?, history: List<AiChatMessage> = emptyList()): String {
+        val endpoint = config.customBaseUrl.ifBlank { config.provider.defaultBaseUrl }
+        val url = URL(endpoint)
+        val supportsVision = config.provider in setOf(
+            AiProvider.OPENAI, AiProvider.OPENROUTER, AiProvider.GROQ,
+            AiProvider.XAI, AiProvider.MISTRAL, AiProvider.CUSTOM
+        )
+        val userContent: Any = if (imgB64 != null && supportsVision) {
+            JSONArray().apply {
+                put(JSONObject().put("type", "text").put("text", prompt))
+                put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imgB64")))
+            }
+        } else prompt
+
+        val primaryModel = sanitizeSavedModel(config.provider, config.model.ifBlank { config.provider.defaultModel })
+        val candidates = LinkedHashSet<String>()
+        when (config.provider) {
+            AiProvider.OPENROUTER -> {
+                val liveOr = discoverLiveOpenRouterFreeModels(wantVision = imgB64 != null)
+                if (imgB64 != null) {
+                    if (primaryModel != "openrouter/free" && !primaryModel.contains("gemini-2.0-flash-exp", true)) candidates.add(primaryModel)
+                    candidates.addAll(liveOr)
+                    candidates.add("openrouter/free")
+                } else {
+                    candidates.add(primaryModel)
+                    candidates.addAll(liveOr)
+                    candidates.add("openrouter/free")
+                }
+            }
+            AiProvider.GROQ -> {
+                val liveGroq = discoverLiveGroqModels(config.apiKey, wantVision = imgB64 != null)
+                if (imgB64 != null) {
+                    candidates.addAll(liveGroq)
+                    if (liveGroq.isEmpty()) {
+                        candidates.add("meta-llama/llama-4-scout-17b-16e-instruct")
+                        candidates.add("meta-llama/llama-4-maverick-17b-128e-instruct")
+                    }
+                } else {
+                    if (liveGroq.isEmpty() || primaryModel in liveGroq) candidates.add(primaryModel)
+                    candidates.addAll(liveGroq)
+                }
+            }
+            else -> candidates.add(primaryModel)
+        }
+
+        val headers = HashMap<String, String>()
+        if (config.apiKey.isNotBlank()) headers["Authorization"] = "Bearer ${config.apiKey.trim()}"
+        if (config.provider == AiProvider.OPENROUTER) {
+            headers["HTTP-Referer"] = "https://lumalab.app"
+            headers["X-Title"] = "LumaLab"
+        }
+
+        val errors = ArrayList<String>()
+        for (mdl in candidates.take(4)) {
+            try {
+                val body = JSONObject().apply {
+                    put("model", mdl)
+                    put("temperature", 0.35)
+                    put("messages", JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", sys))
+                        history.forEach { m -> put(JSONObject().put("role", if (m.isUser) "user" else "assistant").put("content", m.text.take(360))) }
+                        put(JSONObject().put("role", "user").put("content", userContent))
+                    })
+                }
+                val resp = postJson(url, body.toString(), headers)
+                val msgObj = JSONObject(resp).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+                val content = msgObj.optString("content", "")
+                if (content.isNotBlank()) return content
+                errors.add("$mdl: Empty response")
+            } catch (t: Throwable) {
+                val msg = t.message ?: "failed"
+                if ("HTTP 401" in msg || "HTTP 402" in msg || "HTTP 403" in msg) throw t
+                errors.add("$mdl -> ${msg.take(120)}")
+            }
+        }
+        error(errors.take(2).joinToString(" | ").ifBlank { "${config.provider.displayName} request failed" })
+    }
+
+    suspend fun generateAiImage(config: AiConfig, prompt: String, targetW: Int = 1024, targetH: Int = 1024): Result<Bitmap> = withContext(Dispatchers.IO) {
+        runCatching {
+            when {
+                config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank() -> {
+                    val imgModels = (discoverLiveGeminiModels("https://generativelanguage.googleapis.com/v1beta", config.apiKey, wantImageGen = true) + listOf("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation")).distinct()
+                    var outBmp: Bitmap? = null
+                    var lastErr: Throwable? = null
+                    for (im in imgModels) {
+                        try {
+                            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$im:generateContent?key=${config.apiKey.trim()}")
+                            val body = JSONObject().apply {
+                                put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                                put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
+                            }
+                            val resp = postJson(url, body.toString(), emptyMap())
+                            val parts = JSONObject(resp).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                            var b64: String? = null
+                            for (i in 0 until parts.length()) {
+                                val p = parts.getJSONObject(i)
+                                val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
+                                if (inline != null && inline.has("data")) { b64 = inline.getString("data"); break }
+                            }
+                            if (b64 != null) {
+                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                outBmp = decodeAiBytesSafe(bytes)
+                                if (outBmp != null) break
+                            }
+                        } catch (t: Throwable) { lastErr = t }
+                    }
+                    outBmp ?: throw (lastErr ?: IllegalStateException("Gemini Image returned no image"))
+                }
+                config.provider == AiProvider.OPENAI && config.apiKey.isNotBlank() -> {
+                    val url = URL("https://api.openai.com/v1/images/generations")
+                    val body = JSONObject().apply {
+                        put("model", "dall-e-3"); put("prompt", prompt); put("n", 1)
+                        put("size", "1024x1024"); put("response_format", "b64_json")
+                    }
+                    val resp = postJson(url, body.toString(), mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
+                    val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    decodeAiBytesSafe(bytes) ?: error("Decode failed")
+                }
+                config.provider == AiProvider.TOGETHER && config.apiKey.isNotBlank() -> {
+                    // FLUX.1 Schnell Free on Together AI
+                    val url = URL("https://api.together.xyz/v1/images/generations")
+                    val body = JSONObject().apply {
+                        put("model", "black-forest-labs/FLUX.1-schnell-Free")
+                        put("prompt", prompt); put("width", ((targetW.coerceIn(512, 1280) + 31) / 32) * 32); put("height", ((targetH.coerceIn(512, 1280) + 31) / 32) * 32)
+                        put("steps", 4); put("n", 1); put("response_format", "b64_json")
+                    }
+                    val resp = postJson(url, body.toString(), mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
+                    val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    decodeAiBytesSafe(bytes) ?: error("Decode failed")
+                }
+                config.provider == AiProvider.HUGGINGFACE && config.apiKey.isNotBlank() -> {
+                    // FLUX.1 Schnell via Hugging Face Inference API
+                    val url = URL("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell")
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"; doOutput = true; connectTimeout = 12000; readTimeout = 28000
+                        setRequestProperty("Authorization", "Bearer ${config.apiKey.trim()}")
+                        setRequestProperty("Content-Type", "application/json")
+                    }
+                    conn.outputStream.use { it.write(JSONObject().put("inputs", prompt).toString().toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    val bytes = (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+                    conn.disconnect()
+                    if (code !in 200..299) error("HF Image HTTP $code: ${String(bytes).take(140)}")
+                    decodeAiBytesSafe(bytes) ?: error("Decode failed")
+                }
+                else -> {
+                    // Instant 100% Free FLUX.1 via Pollinations.ai (No API key needed!)
+                    val enc = URLEncoder.encode(prompt.take(400), "UTF-8")
+                    val mdl = if (config.provider == AiProvider.POLLINATIONS) config.model.ifBlank { "flux" } else "flux"
+                    val seed = (System.currentTimeMillis() % 999999L)
+                    val url = URL("https://image.pollinations.ai/prompt/$enc?width=${targetW.coerceIn(512, 1280)}&height=${targetH.coerceIn(512, 1280)}&model=$mdl&seed=$seed&nologo=true")
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"; connectTimeout = 12000; readTimeout = 28000
+                        setRequestProperty("User-Agent", "LumaLab/2.0")
+                    }
+                    val code = conn.responseCode
+                    val bytes = (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+                    conn.disconnect()
+                    if (code !in 200..299) error("Image HTTP $code")
+                    decodeAiBytesSafe(bytes) ?: error("Decode failed")
+                }
+            }
+        }
+    }
+
+    suspend fun editImageWithGemini(config: AiConfig, source: Bitmap, instruction: String): Result<Bitmap> = withContext(Dispatchers.IO) {
+        if (config.apiKey.isBlank()) return@withContext Result.failure(IllegalStateException("NO_GEMINI_KEY"))
+        runCatching {
+            val imgB64 = bitmapToBase64Jpeg(source, 1024f, 88)
+            val imgModels = (discoverLiveGeminiModels("https://generativelanguage.googleapis.com/v1beta", config.apiKey, wantImageGen = true) + listOf("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation")).distinct()
+            var outBmp: Bitmap? = null
+            var lastErr: Throwable? = null
+            for (im in imgModels) {
+                try {
+                    val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$im:generateContent?key=${config.apiKey.trim()}")
+                    val partsArr = JSONArray().apply {
+                        put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", imgB64)))
+                        put(JSONObject().put("text", instruction))
+                    }
+                    val body = JSONObject().apply {
+                        put("contents", JSONArray().put(JSONObject().put("parts", partsArr)))
+                        put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
+                    }
+                    val resp = postJson(url, body.toString(), emptyMap())
+                    val respParts = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
+                        .getJSONObject("content").getJSONArray("parts")
+                    var b64: String? = null
+                    for (i in 0 until respParts.length()) {
+                        val p = respParts.getJSONObject(i)
+                        val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
+                        if (inline != null && inline.has("data")) { b64 = inline.getString("data"); break }
+                    }
+                    if (b64 != null) {
+                        val bytes = Base64.decode(b64, Base64.DEFAULT)
+                        outBmp = decodeAiBytesSafe(bytes)
+                        if (outBmp != null) break
+                    }
+                } catch (t: Throwable) { lastErr = t }
+            }
+            outBmp ?: throw (lastErr ?: IllegalStateException("Gemini Edit returned no image"))
+        }
+    }
+
+    /**
+     * Produces a clean, selectable background Bitmap for Full Editable posters:
+     * 1) Tries Gemini native Image Edit to remove all text, boxes & subjects cleanly.
+     * 2) Falls back to instant on-device border-interpolated patch inpainting so it NEVER fails.
+     */
+    suspend fun cleanPosterBackground(
+        context: Context,
+        config: AiConfig,
+        source: Bitmap,
+        eraseBoxesNorm: List<android.graphics.RectF>,
+        useGeminiClean: Boolean = true
+    ): Bitmap = withContext(Dispatchers.Default) {
+        if (useGeminiClean) {
+            val gemCfg = if (config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank()) {
+                config
+            } else {
+                loadConfigForProvider(context, AiProvider.GEMINI)
+            }
+            if (gemCfg.apiKey.isNotBlank()) {
+                val gemClean = editImageWithGemini(
+                    gemCfg,
+                    source,
+                    "Remove ALL text, typography, rectangular boxes, badges, banners, and foreground people/subjects from this poster. Keep ONLY the clean seamless background scenery/texture/gradient naturally filled where items were removed. Preserve the exact aspect ratio and lighting."
+                ).getOrNull()
+                if (gemClean != null && !gemClean.isRecycled) {
+                    return@withContext gemClean
+                }
+            }
+        }
+        LocalPosterDecomposer.inpaintPosterBackgroundWithOpenCv(source, eraseBoxesNorm)
+    }
+
+    internal fun inpaintPosterRegionsOffline(source: Bitmap, boxesNorm: List<android.graphics.RectF>): Bitmap {
+        val maxSide = 1280f
+        val sc = minOf(1f, maxSide / maxOf(source.width, source.height).coerceAtLeast(1))
+        val w = (source.width * sc).toInt().coerceAtLeast(16)
+        val h = (source.height * sc).toInt().coerceAtLeast(16)
+        val base = if (sc < 0.99f) Bitmap.createScaledBitmap(source, w, h, true) else source.copy(Bitmap.Config.ARGB_8888, true)
+        val px = IntArray(w * h)
+        base.getPixels(px, 0, w, 0, 0, w, h)
+        if (base !== source && !base.isRecycled) base.recycle()
+
+        if (boxesNorm.isEmpty()) {
+            return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        }
+
+        val mask = BooleanArray(w * h)
+        val pad = maxOf(6, (minOf(w, h) * 0.014f).toInt())
+        for (b in boxesNorm) {
+            val x0 = ((b.left * w).toInt() - pad).coerceIn(0, w - 1)
+            val y0 = ((b.top * h).toInt() - pad).coerceIn(0, h - 1)
+            val x1 = ((b.right * w).toInt() + pad).coerceIn(0, w - 1)
+            val y1 = ((b.bottom * h).toInt() + pad).coerceIn(0, h - 1)
+            for (y in y0..y1) {
+                val row = y * w
+                for (x in x0..x1) mask[row + x] = true
+            }
+        }
+
+        // Fast directional scanline interpolation from nearest clean border pixels on all 4 sides
+        val out = px.clone()
+        for (y in 0 until h) {
+            val row = y * w
+            var x = 0
+            while (x < w) {
+                if (!mask[row + x]) { x++; continue }
+                val segStart = x
+                while (x < w && mask[row + x]) x++
+                val segEnd = x - 1
+                val leftPx = if (segStart > 0) px[row + segStart - 1] else if (segEnd + 1 < w) px[row + segEnd + 1] else px[row + segStart]
+                val rightPx = if (segEnd + 1 < w) px[row + segEnd + 1] else leftPx
+                val span = (segEnd - segStart + 1).coerceAtLeast(1).toFloat()
+                for (ix in segStart..segEnd) {
+                    val tx = (ix - segStart + 0.5f) / span
+                    val hr = ((leftPx shr 16) and 0xFF) * (1f - tx) + ((rightPx shr 16) and 0xFF) * tx
+                    val hg = ((leftPx shr 8) and 0xFF) * (1f - tx) + ((rightPx shr 8) and 0xFF) * tx
+                    val hb = (leftPx and 0xFF) * (1f - tx) + (rightPx and 0xFF) * tx
+
+                    // Find vertical nearest clean pixels
+                    var tyTop = y - 1
+                    while (tyTop >= 0 && mask[tyTop * w + ix]) tyTop--
+                    var tyBot = y + 1
+                    while (tyBot < h && mask[tyBot * w + ix]) tyBot++
+                    val r: Int; val g: Int; val b: Int
+                    if (tyTop >= 0 || tyBot < h) {
+                        val topPx = if (tyTop >= 0) px[tyTop * w + ix] else px[tyBot * w + ix]
+                        val botPx = if (tyBot < h) px[tyBot * w + ix] else topPx
+                        val vSpan = ((if (tyBot < h) tyBot else h) - (if (tyTop >= 0) tyTop else 0)).coerceAtLeast(1).toFloat()
+                        val ty = ((y - (if (tyTop >= 0) tyTop else 0)) / vSpan).coerceIn(0f, 1f)
+                        val vr = ((topPx shr 16) and 0xFF) * (1f - ty) + ((botPx shr 16) and 0xFF) * ty
+                        val vg = ((topPx shr 8) and 0xFF) * (1f - ty) + ((botPx shr 8) and 0xFF) * ty
+                        val vb = (topPx and 0xFF) * (1f - ty) + (botPx and 0xFF) * ty
+                        r = ((hr + vr) * 0.5f).toInt().coerceIn(0, 255)
+                        g = ((hg + vg) * 0.5f).toInt().coerceIn(0, 255)
+                        b = ((hb + vb) * 0.5f).toInt().coerceIn(0, 255)
+                    } else {
+                        r = hr.toInt().coerceIn(0, 255)
+                        g = hg.toInt().coerceIn(0, 255)
+                        b = hb.toInt().coerceIn(0, 255)
+                    }
+                    out[row + ix] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+        }
+
+        // Smooth filled regions so transitions look natural
+        val rawFilled = Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+        val blurred = fastBoxBlur(rawFilled, 10)
+        val bPx = IntArray(w * h)
+        blurred.getPixels(bPx, 0, w, 0, 0, w, h)
+        if (!rawFilled.isRecycled) rawFilled.recycle()
+        if (!blurred.isRecycled) blurred.recycle()
+        for (i in mask.indices) {
+            if (mask[i]) out[i] = bPx[i] else out[i] = px[i]
+        }
+        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    suspend fun removeBackgroundViaApi(config: AiConfig, source: Bitmap): Result<Bitmap> = withContext(Dispatchers.IO) {
+        if (config.bgApiKey.isBlank()) return@withContext Result.failure(IllegalStateException("NO_BG_KEY"))
+        runCatching {
+            val endpoint = if (config.bgProvider == BgRemoveProvider.CUSTOM_BG) {
+                config.bgCustomUrl.ifBlank { error("Custom BG Remove URL is empty") }
+            } else config.bgProvider.defaultUrl
+            val pngOut = ByteArrayOutputStream()
+            source.compress(Bitmap.CompressFormat.PNG, 92, pngOut)
+            val pngBytes = pngOut.toByteArray()
+            val boundary = "----LumaLabBoundary${System.currentTimeMillis()}"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"; doOutput = true; connectTimeout = 20000; readTimeout = 45000
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                val hdrVal = if (config.bgProvider == BgRemoveProvider.CUSTOM_BG && !config.bgApiKey.startsWith("Bearer ")) {
+                    "Bearer ${config.bgApiKey.trim()}"
+                } else config.bgApiKey.trim()
+                setRequestProperty(config.bgProvider.headerName, hdrVal)
+            }
+            DataOutputStream(conn.outputStream).use { dos ->
+                dos.writeBytes("--$boundary\r\n")
+                dos.writeBytes("Content-Disposition: form-data; name=\"${config.bgProvider.fieldName}\"; filename=\"layer.png\"\r\n")
+                dos.writeBytes("Content-Type: image/png\r\n\r\n")
+                dos.write(pngBytes)
+                dos.writeBytes("\r\n--$boundary--\r\n")
+                dos.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val respBytes = stream?.readBytes() ?: ByteArray(0)
+            conn.disconnect()
+            if (code !in 200..299) error("HTTP $code: ${String(respBytes).take(220)}")
+            decodeAiBytesSafe(respBytes) ?: error("Invalid PNG returned")
+        }
+    }
+
+    fun fastBoxBlur(src: Bitmap, radius: Int): Bitmap {
+        val r = radius.coerceIn(2, 36)
+        val w = src.width.coerceAtLeast(1); val h = src.height.coerceAtLeast(1)
+        val px = IntArray(w * h); src.getPixels(px, 0, w, 0, 0, w, h)
+        val tmp = IntArray(w * h); val div = r * 2 + 1
+        for (y in 0 until h) {
+            val row = y * w; var sa = 0; var sr = 0; var sg = 0; var sb = 0
+            for (k in -r..r) {
+                val c = px[row + k.coerceIn(0, w - 1)]
+                sa += (c ushr 24) and 0xFF; sr += (c ushr 16) and 0xFF; sg += (c ushr 8) and 0xFF; sb += c and 0xFF
+            }
+            for (x in 0 until w) {
+                tmp[row + x] = ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+                val add = px[row + (x + r + 1).coerceIn(0, w - 1)]; val sub = px[row + (x - r).coerceIn(0, w - 1)]
+                sa += ((add ushr 24) and 0xFF) - ((sub ushr 24) and 0xFF); sr += ((add ushr 16) and 0xFF) - ((sub ushr 16) and 0xFF)
+                sg += ((add ushr 8) and 0xFF) - ((sub ushr 8) and 0xFF); sb += (add and 0xFF) - (sub and 0xFF)
+            }
+        }
+        for (x in 0 until w) {
+            var sa = 0; var sr = 0; var sg = 0; var sb = 0
+            for (k in -r..r) {
+                val c = tmp[k.coerceIn(0, h - 1) * w + x]
+                sa += (c ushr 24) and 0xFF; sr += (c ushr 16) and 0xFF; sg += (c ushr 8) and 0xFF; sb += c and 0xFF
+            }
+            for (y in 0 until h) {
+                px[y * w + x] = ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+                val add = tmp[(y + r + 1).coerceIn(0, h - 1) * w + x]; val sub = tmp[(y - r).coerceIn(0, h - 1) * w + x]
+                sa += ((add ushr 24) and 0xFF) - ((sub ushr 24) and 0xFF); sr += ((add ushr 16) and 0xFF) - ((sub ushr 16) and 0xFF)
+                sg += ((add ushr 8) and 0xFF) - ((sub ushr 8) and 0xFF); sb += (add and 0xFF) - (sub and 0xFF)
+            }
+        }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /**
+     * Live Full Health Check across ALL Local, Offline & Online AI systems.
+     */
+    suspend fun runFullSystemCheck(context: Context): List<AiHealthCheckItem> = withContext(Dispatchers.IO) {
+        val out = ArrayList<AiHealthCheckItem>()
+
+        // 1. Offline / Local Systems
+        val ocvOk = org.lumalab.app.LumaLabApplication.isOpenCvReady
+        out.add(AiHealthCheckItem("Offline", "OpenCV Inpaint & Shapes", ocvOk, detail = if (ocvOk) "Ready (TELEA Inpaint + Contours)" else "OpenCV not initialized"))
+
+        out.add(AiHealthCheckItem("Offline", "Subject Cutout (ML Kit + OpenCV)", true, detail = "Ready (100% Offline Portrait & BG Cutout)"))
+
+        val ocrLangs = LocalPosterDecomposer.listInstalledOfflineOcrLangs(context)
+        out.add(
+            AiHealthCheckItem(
+                "Offline",
+                "Offline Multi-Lang OCR (Tesseract)",
+                ocrLangs.isNotEmpty(),
+                warning = ocrLangs.isNotEmpty() && "mal" !in ocrLangs,
+                detail = if (ocrLangs.isNotEmpty()) "Ready: ${ocrLangs.joinToString(" + ").uppercase()} (100% Offline)" else "No .traineddata bundled in assets/tessdata"
+            )
+        )
+
+        val dlModels = LocalAiManager.allModels(context).filter { LocalAiManager.isDownloaded(context, it) }
+        out.add(
+            AiHealthCheckItem(
+                "Local",
+                "Local AI Full Editable & Edits",
+                true,
+                warning = dlModels.isEmpty(),
+                detail = if (dlModels.isNotEmpty())
+                    "Offline Full Editable + Instant Controls Ready (${dlModels.size} GGUF stored; CV+OCR handles images)"
+                else
+                    "Offline Full Editable + Instant Controls Ready"
+            )
+        )
+
+        // 2. Online Cloud Providers (Parallel Live Verification)
+        val cloudResults = coroutineScope {
+            val jobs = ArrayList<kotlinx.coroutines.Deferred<AiHealthCheckItem>>()
+
+            // Gemini
+            val gemCfg = loadConfigForProvider(context, AiProvider.GEMINI)
+            jobs.add(async {
+                if (gemCfg.apiKey.isBlank()) {
+                    AiHealthCheckItem("Online", "Google Gemini", false, warning = true, detail = "No API key saved")
+                } else {
+                    runCatching {
+                        val base = gemCfg.customBaseUrl.ifBlank { AiProvider.GEMINI.defaultBaseUrl }.trimEnd('/')
+                        val vis = discoverLiveGeminiModels(base, gemCfg.apiKey, wantImageGen = false)
+                        val img = discoverLiveGeminiModels(base, gemCfg.apiKey, wantImageGen = true)
+                        if (vis.isNotEmpty()) {
+                            AiHealthCheckItem("Online", "Google Gemini", true, detail = "Live: ${vis.first()} (+${img.size} img models)")
+                        } else {
+                            // Verify key directly to surface exact error
+                            getJson(URL("$base/models?key=${gemCfg.apiKey.trim()}&pageSize=5"))
+                            AiHealthCheckItem("Online", "Google Gemini", false, detail = "Key valid but no generateContent models")
+                        }
+                    }.getOrElse { t ->
+                        AiHealthCheckItem("Online", "Google Gemini", false, detail = (t.message ?: "Failed").take(95))
+                    }
+                }
+            })
+
+            // OpenRouter
+            val orCfg = loadConfigForProvider(context, AiProvider.OPENROUTER)
+            jobs.add(async {
+                if (orCfg.apiKey.isBlank()) {
+                    AiHealthCheckItem("Online", "OpenRouter", false, warning = true, detail = "No API key saved")
+                } else {
+                    runCatching {
+                        getJson(URL("https://openrouter.ai/api/v1/auth/key"), mapOf("Authorization" to "Bearer ${orCfg.apiKey.trim()}"))
+                        val vis = discoverLiveOpenRouterFreeModels(wantVision = true)
+                        AiHealthCheckItem("Online", "OpenRouter", true, warning = vis.isEmpty(), detail = "Key valid • ${vis.size} free vision models (${vis.firstOrNull() ?: "text only"})")
+                    }.getOrElse { t ->
+                        AiHealthCheckItem("Online", "OpenRouter", false, detail = (t.message ?: "Failed").take(95))
+                    }
+                }
+            })
+
+            // Groq
+            val groqCfg = loadConfigForProvider(context, AiProvider.GROQ)
+            jobs.add(async {
+                if (groqCfg.apiKey.isBlank()) {
+                    AiHealthCheckItem("Online", "Groq", false, warning = true, detail = "No API key saved")
+                } else {
+                    runCatching {
+                        val vis = discoverLiveGroqModels(groqCfg.apiKey, wantVision = true)
+                        val txt = discoverLiveGroqModels(groqCfg.apiKey, wantVision = false)
+                        when {
+                            vis.isNotEmpty() -> AiHealthCheckItem("Online", "Groq", true, detail = "Vision Ready: ${vis.first()}")
+                            txt.isNotEmpty() -> AiHealthCheckItem("Online", "Groq", true, warning = true, detail = "Text Only (${txt.first()}) — No Vision on this key")
+                            else -> AiHealthCheckItem("Online", "Groq", false, detail = "Key failed or no active models")
+                        }
+                    }.getOrElse { t ->
+                        AiHealthCheckItem("Online", "Groq", false, detail = (t.message ?: "Failed").take(95))
+                    }
+                }
+            })
+
+            // Hugging Face (only if key configured)
+            val hfCfg = loadConfigForProvider(context, AiProvider.HUGGINGFACE)
+            if (hfCfg.apiKey.isNotBlank()) {
+                jobs.add(async {
+                    runCatching {
+                        val resp = getJson(URL("https://huggingface.co/api/whoami-v2"), mapOf("Authorization" to "Bearer ${hfCfg.apiKey.trim()}"))
+                        val user = JSONObject(resp).optString("name", "ok")
+                        AiHealthCheckItem("Online", "Hugging Face", true, warning = true, detail = "Token valid ($user) — Free inference credits may be limited")
+                    }.getOrElse { t ->
+                        AiHealthCheckItem("Online", "Hugging Face", false, detail = (t.message ?: "Failed").take(95))
+                    }
+                })
+            }
+
+            // Other configured Cloud Keys (OpenAI, Claude, DeepSeek, Mistral, Together, xAI, Custom)
+            listOf(AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.DEEPSEEK, AiProvider.MISTRAL, AiProvider.TOGETHER, AiProvider.XAI, AiProvider.CUSTOM).forEach { p ->
+                val pc = loadConfigForProvider(context, p)
+                if (pc.apiKey.isNotBlank()) {
+                    jobs.add(async {
+                        AiHealthCheckItem("Online", p.displayName, true, detail = "Key configured (${pc.model})")
+                    })
+                }
+            }
+
+            // Pollinations Free Image Ping
+            jobs.add(async {
+                runCatching {
+                    val conn = (URL("https://image.pollinations.ai/").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "HEAD"; connectTimeout = 7000; readTimeout = 7000
+                    }
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    AiHealthCheckItem("Online", "Pollinations (Free Img)", code in 200..499, detail = if (code in 200..499) "Reachable (HTTP $code)" else "HTTP $code")
+                }.getOrElse { t ->
+                    AiHealthCheckItem("Online", "Pollinations (Free Img)", false, detail = "Offline / unreachable")
+                }
+            })
+
+            // BG Remove API status
+            val curCfg = loadConfig(context)
+            jobs.add(async {
+                if (curCfg.bgApiKey.isNotBlank()) {
+                    AiHealthCheckItem("Online", "BG API (${curCfg.bgProvider.displayName})", true, detail = "Key saved + Auto Offline fallback active")
+                } else {
+                    AiHealthCheckItem("Offline", "Remove BG Engine", true, detail = "Using Built-in Offline ML Kit + OpenCV")
+                }
+            })
+
+            jobs.awaitAll()
+        }
+        out.addAll(cloudResults)
+        out
+    }
+
+    private fun postJson(url: URL, jsonBody: String, headers: Map<String, String>): String {
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true; connectTimeout = 12000; readTimeout = 28000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (code !in 200..299) error("HTTP $code: ${text.take(260)}")
+        return text
+    }
+
+    private fun parseDesignJson(raw: String): AiCommandResult {
+        val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val start = cleaned.indexOf('{'); val end = cleaned.lastIndexOf('}')
+        if (start < 0 || end <= start) return AiCommandResult(true, cleaned.take(400), emptyList(), "Replied")
+        val obj = JSONObject(cleaned.substring(start, end + 1))
+        val msg = obj.optString("message", "Done")
+        val stepSum = obj.optString("stepSummary", "Updated design")
+        val arr = obj.optJSONArray("actions") ?: JSONArray()
+        val actions = ArrayList<AiDesignAction>()
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            when (a.optString("type").lowercase()) {
+                "clear_canvas" -> actions.add(AiDesignAction.ClearCanvas(true))
+                "set_bg_color" -> actions.add(AiDesignAction.SetBackgroundColor(a.optString("color", "#111827")))
+                "add_text" -> actions.add(
+                    AiDesignAction.AddText(
+                        text = a.optString("text", "Text"), xNorm = a.optDouble("x", 0.5).toFloat(),
+                        yNorm = a.optDouble("y", 0.5).toFloat(), widthNorm = a.optDouble("w", 0.8).toFloat(),
+                        fontSize = a.optDouble("fontSize", 72.0).toFloat(), hexColor = a.optString("color", "#FFFFFF"),
+                        isBold = a.optBoolean("bold", true), alignment = a.optString("align", "CENTER"),
+                        lineSpacing = a.optDouble("lineSpacing", 1.15).toFloat(), shadowEnabled = a.optBoolean("shadow", false)
+                    )
+                )
+                "add_shape" -> actions.add(
+                    AiDesignAction.AddShape(
+                        shapeType = a.optString("shape", "RECTANGLE"), xNorm = a.optDouble("x", 0.5).toFloat(),
+                        yNorm = a.optDouble("y", 0.5).toFloat(), widthNorm = a.optDouble("w", 0.5).toFloat(),
+                        heightNorm = a.optDouble("h", 0.25).toFloat(), hexColor = a.optString("color", "#2680EB"),
+                        cornerRadius = a.optDouble("cornerRadius", 0.0).toFloat(),
+                        opacity = a.optDouble("opacity", 1.0).toFloat(), rotation = a.optDouble("rotation", 0.0).toFloat()
+                    )
+                )
+                "update_selected_text" -> actions.add(
+                    AiDesignAction.UpdateSelectedText(
+                        targetName = if (a.has("targetName")) a.optString("targetName") else null,
+                        text = if (a.has("text")) a.optString("text") else null,
+                        hexColor = if (a.has("color")) a.optString("color") else null,
+                        fontSize = if (a.has("fontSize")) a.optDouble("fontSize").toFloat() else null,
+                        lineSpacing = if (a.has("lineSpacing")) a.optDouble("lineSpacing").toFloat() else null,
+                        letterSpacing = if (a.has("letterSpacing")) a.optDouble("letterSpacing").toFloat() else null,
+                        isBold = if (a.has("bold")) a.optBoolean("bold") else null
+                    )
+                )
+                "update_selected_transform" -> actions.add(
+                    AiDesignAction.UpdateSelectedTransform(
+                        targetName = if (a.has("targetName")) a.optString("targetName") else null,
+                        xNorm = if (a.has("x")) a.optDouble("x").toFloat() else null,
+                        yNorm = if (a.has("y")) a.optDouble("y").toFloat() else null,
+                        scale = if (a.has("scale")) a.optDouble("scale").toFloat() else null,
+                        rotation = if (a.has("rotation")) a.optDouble("rotation").toFloat() else null,
+                        opacity = if (a.has("opacity")) a.optDouble("opacity").toFloat() else null
+                    )
+                )
+                "move_relative" -> actions.add(AiDesignAction.MoveSelectedRelative(a.optDouble("dx", 0.0).toFloat(), a.optDouble("dy", 0.0).toFloat(), if (a.has("targetName")) a.optString("targetName") else null))
+                "scale_relative" -> actions.add(AiDesignAction.ScaleSelectedRelative(a.optDouble("factor", 1.15).toFloat(), if (a.has("targetName")) a.optString("targetName") else null))
+                "rotate_relative" -> actions.add(AiDesignAction.RotateSelectedRelative(a.optDouble("deltaDeg", 15.0).toFloat(), if (a.has("targetName")) a.optString("targetName") else null))
+                "generate_image" -> actions.add(AiDesignAction.GenerateImage(a.optString("prompt", ""), a.optDouble("x", 0.5).toFloat(), a.optDouble("y", 0.5).toFloat(), a.optDouble("w", 0.72).toFloat(), a.optDouble("h", 0.72).toFloat()))
+                "apply_blur" -> actions.add(AiDesignAction.ApplyBlur(a.optInt("radius", 16)))
+                "adjust_image" -> actions.add(
+                    AiDesignAction.AdjustSelectedImage(
+                        exposure = if (a.has("exposure")) a.optDouble("exposure").toFloat() else null,
+                        contrast = if (a.has("contrast")) a.optDouble("contrast").toFloat() else null,
+                        saturation = if (a.has("saturation")) a.optDouble("saturation").toFloat() else null,
+                        hue = if (a.has("hue")) a.optDouble("hue").toFloat() else null
+                    )
+                )
+                "set_stroke" -> actions.add(AiDesignAction.SetSelectedStroke(a.optBoolean("enabled", true), a.optString("color", "#FFFFFF"), a.optDouble("width", 8.0).toFloat()))
+                "set_shadow" -> actions.add(AiDesignAction.SetSelectedShadow(a.optBoolean("enabled", true), a.optString("color", "#AA000000"), a.optDouble("blur", 14.0).toFloat()))
+                "flip_selected" -> actions.add(AiDesignAction.FlipSelected(a.optBoolean("horizontal", true)))
+                "circle_mask" -> actions.add(AiDesignAction.SetSelectedCircleMask(a.optBoolean("enabled", true)))
+                "duplicate_selected" -> actions.add(AiDesignAction.DuplicateSelected)
+                "reorder_selected" -> actions.add(AiDesignAction.ReorderSelected(a.optBoolean("toFront", true)))
+                "remove_bg_api" -> actions.add(AiDesignAction.RemoveSelectedBgApi)
+                "delete_selected" -> actions.add(AiDesignAction.DeleteSelected)
+            }
+        }
+        return AiCommandResult(true, msg, actions, stepSum)
+    }
+}
+
+private fun decodeAiBytesSafe(data: ByteArray, maxDim: Int = 2048): android.graphics.Bitmap? {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+    var sample = 1
+    val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+    while (maxSide > 0 && maxSide / sample > maxDim) sample *= 2
+    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+}
