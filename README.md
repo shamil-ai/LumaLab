@@ -7,6 +7,10 @@
   <a href="./README.ur.md"><b>🌐 اردو</b></a>
 </p>
 
+<!-- LUMALAB_UPDATED_START -->
+> **Last Updated:** `21 Dec 2026, 01:08 PM IST` | **Version:** `v1.0.1` | **APK Size:** `128.5 MB` | **SHA-256:** `5270448986a5…`
+<!-- LUMALAB_UPDATED_END -->
+
 <div align="center">
 
 <img src="docs/assets/lumalab-logo.png" alt="LumaLab Logo" width="120" height="120" />
