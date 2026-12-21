@@ -1,3 +1,20 @@
+
+<p align="center">
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/LumaLab-v1.0.0.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.0%20APK%20(128%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  </a>
+</p>
+
+### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.0`)
+
+| ഫയൽ | വലിപ്പം | നേരിട്ട് ഡൗൺലോഡ് |
+| :--- | :---: | :--- |
+| 📱 **`LumaLab-v1.0.0.apk`** (`arm64-v8a`) | 128 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/LumaLab-v1.0.0.apk) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.0.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.0.tar.gz) |
+
+
 <p align="center">
   <b>Language / ഭാഷ / اللغة:</b>
   <a href="./README.md"><b>🇬🇧 English</b></a> •

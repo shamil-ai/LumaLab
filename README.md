@@ -121,6 +121,23 @@ flowchart TD
 <a name="download"></a>
 ## Getting Started & Download
 
+<p align="center">
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/LumaLab-v1.0.0.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.0%20APK%20(128%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  </a>
+</p>
+
+### 📦 Release Assets (`v1.0.0`)
+
+| Asset | Size | Direct Download |
+| :--- | :---: | :--- |
+| 📱 **`LumaLab-v1.0.0.apk`** (`arm64-v8a`) | 128 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/LumaLab-v1.0.0.apk) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Download Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ Download ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.0.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ Download TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.0.tar.gz) |
+
+
+
 1. Open the [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) section on GitHub.
 2. Download **`LumaLab-v1.0.0.apk`** (and optionally `checksums.sha256` to verify integrity).
 3. Verify the checksum (optional):

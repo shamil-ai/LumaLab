@@ -131,6 +131,23 @@ flowchart TD
 <a name="download"></a>
 ## البدء والتحميل
 
+<p align="center">
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/LumaLab-v1.0.0.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.0%20APK%20(128%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  </a>
+</p>
+
+### 📦 ملفات الإصدار (`v1.0.0`)
+
+| الملف | الحجم | تنزيل مباشر |
+| :--- | :---: | :--- |
+| 📱 **`LumaLab-v1.0.0.apk`** (`arm64-v8a`) | 128 MB | [⬇️ تنزيل APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/LumaLab-v1.0.0.apk) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ تنزيل Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.0/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ تنزيل ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.0.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ تنزيل TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.0.tar.gz) |
+
+
+
 1. افتح قسم [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) على GitHub.
 2. قم بتحميل ملف **`LumaLab-v1.0.0.apk`** (ويمكنك أيضاً تحميل `checksums.sha256` للتحقق من سلامة الملف).
 3. تحقق من بصمة SHA-256 (اختياري):
