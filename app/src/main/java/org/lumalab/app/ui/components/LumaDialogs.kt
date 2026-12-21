@@ -1,4 +1,6 @@
 package org.lumalab.app.ui.components
+import android.net.Uri
+import android.content.Intent
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.runtime.CompositionLocalProvider
@@ -3584,6 +3586,7 @@ private fun CropBottomBtn(
 @Composable
 private fun GetFontsGuideBanner() {
     var langIndex by remember { mutableIntStateOf(0) }
+    val ctx = LocalContext.current
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -3599,10 +3602,33 @@ private fun GetFontsGuideBanner() {
         "LumaLab Fonts • مكتبة الخطوط المخصصة"
     )
     val messages = listOf(
-        "മലയാളം, ഇംഗ്ലീഷ്, അറബി ഫോണ്ടുകൾ (.ttf, .otf, .woff) ചേർക്കാൻ മുകളിലുള്ള +T / +📁 ബട്ടണുകൾ ഉപയോഗിക്കുക, അല്ലെങ്കിൽ LumaLab/fonts ഫോൾഡറിൽ സേവ് ചെയ്യുക.",
-        "Import Malayalam, English, or Arabic fonts (.ttf, .otf, .woff) using the +T or +📁 buttons above, or place extracted font files inside LumaLab/fonts/ for automatic detection.",
-        "أضف خطوطك المخصصة (.ttf, .otf, .woff) عبر أزرار +T أو +📁 أعلاه، أو ضعها داخل مجلد LumaLab/fonts/ ليتم التعرف عليها تلقائياً."
+        "മലയാളം, ഇംഗ്ലീഷ്, അറബി ഫോണ്ടുകൾ (.ttf, .otf, .woff) ചേർക്കാൻ മുകളിലുള്ള +T / +📁 ബട്ടണുകൾ ഉപയോഗിക്കുക, അല്ലെങ്കിൽ താഴെയുള്ള സ്രോതസ്സുകളിൽ നിന്ന് ഡൗൺലോഡ് ചെയ്യുക.",
+        "Import Malayalam, English, or Arabic fonts (.ttf, .otf, .woff) using +T / +📁 above, or download from the sources below.",
+        "أضف خطوطك المخصصة (.ttf, .otf, .woff) عبر أزرار +T أو +📁 أعلاه، أو حمّلها من المصادر أدناه."
     )
+    val linkLabels = listOf(
+        listOf("Malayalam Font Finder", "Kalkandam", "Pencemode Design", "Fonts Store"),
+        listOf("Malayalam Font Finder", "Kalkandam", "Pencemode Design", "Fonts Store"),
+        listOf("باحث الخطوط", "كلكندام", "بينسيمود", "متجر الخطوط")
+    )
+    val linkUrls = listOf(
+        "https://malayalamfontfinder.in/",
+        "https://kalkandam.in/",
+        "https://t.me/pencemodesign",
+        "https://t.me/fontsstore"
+    )
+
+    fun openExternalLink(rawUrl: String) {
+        val normalized = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        }.onFailure {
+            Toast.makeText(ctx, "ലിങ്ക് തുറക്കാനായില്ല: $normalized", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -3671,14 +3697,42 @@ private fun GetFontsGuideBanner() {
             CompositionLocalProvider(
                 LocalLayoutDirection provides if (idx == 2) LayoutDirection.Rtl else LayoutDirection.Ltr
             ) {
-                Text(
-                    text = messages[idx],
-                    color = Color(0xFFE2E8F0),
-                    fontSize = 10.5.sp,
-                    lineHeight = 14.5.sp,
-                    textAlign = if (idx == 2) TextAlign.End else TextAlign.Start,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = messages[idx],
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.5.sp,
+                        textAlign = if (idx == 2) TextAlign.End else TextAlign.Start,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        linkUrls.forEachIndexed { lIdx, url ->
+                            val lbl = linkLabels[idx].getOrElse(lIdx) { url }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(Color(0xFF1B273B))
+                                    .border(1.dp, Color(0xFF334E78), RoundedCornerShape(7.dp))
+                                    .clickable { openExternalLink(url) }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "⬇ $lbl",
+                                    color = Color(0xFF7DD3FC),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

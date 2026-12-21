@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -1192,6 +1193,32 @@ private fun ToolStripButton(
     }
 }
 
+
+@Composable
+private fun rememberStickerPlusIcon(): ImageVector = remember {
+    val parser = PathParser()
+    val starNodes = parser.parsePathString(
+        "M12 2.4L14.95 8.38L21.55 9.34L16.77 14.0L17.9 20.57L12 17.47L6.1 20.57L7.23 14.0L2.45 9.34L9.05 8.38Z"
+    ).toNodes()
+    val badgeNodes = parser.parsePathString(
+        "M18.2 13.8A4.4 4.4 0 1 0 18.2 22.6A4.4 4.4 0 1 0 18.2 13.8Z"
+    ).toNodes()
+    val plusNodes = parser.parsePathString(
+        "M17.45 15.8V17.45H15.8V18.95H17.45V20.6H18.95V18.95H20.6V17.45H18.95V15.8Z"
+    ).toNodes()
+    ImageVector.Builder(
+        name = "StickerPlus",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        addPath(pathData = starNodes, fill = androidx.compose.ui.graphics.SolidColor(Color.White))
+        addPath(pathData = badgeNodes, fill = androidx.compose.ui.graphics.SolidColor(Color(0xFF141414)))
+        addPath(pathData = plusNodes, fill = androidx.compose.ui.graphics.SolidColor(Color.White))
+    }.build()
+}
+
 @Composable
 private fun ToolStripVectorButton(
     label: String,
@@ -1481,7 +1508,12 @@ private fun ElementToolsStrip(
     ) {
         if (!isElementSelected) {
             // Exact Tab 3 unselected order: stickers, import, draw, shapes, bezier, arrow
-            ToolStripButton("stickers", R.drawable.pl_controls_add, activeTool == ToolKey.STICKER_PICKER, onClick = onOpenStickers)
+            ToolStripVectorButton(
+                label = "stickers",
+                icon = rememberStickerPlusIcon(),
+                active = activeTool == ToolKey.STICKER_PICKER,
+                onClick = onOpenStickers
+            )
             ToolStripButton("import", R.drawable.pl_controls_gallery, onClick = onImportImage)
             ToolStripButton("draw", R.drawable.pl_controls_draw, onClick = onEnterDrawMode)
             ToolStripButton("shapes", R.drawable.pl_controls_shape_add, activeTool == ToolKey.SHAPE_PICKER) { onToggleTool(ToolKey.SHAPE_PICKER) }
@@ -2086,20 +2118,20 @@ private fun ToolParameterContent(
                     onSelectSolid = { c -> onUpdateText(false) { it.copy(textBgColor = c, textBgGradient = null) } },
                     onSelectGradient = { g -> onUpdateText(false) { it.copy(textBgColor = null, textBgGradient = g) } }
                 )
-                PixelLabSlider("Left Padding", textLayer.paddingLeft, 0f..100f, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Left Padding", textLayer.paddingLeft.coerceIn(-500f, 500f), -500f..500f, "${textLayer.paddingLeft.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(paddingLeft = it) }
                 }
-                PixelLabSlider("Right Padding", textLayer.paddingRight, 0f..100f, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Right Padding", textLayer.paddingRight.coerceIn(-500f, 500f), -500f..500f, "${textLayer.paddingRight.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(paddingRight = it) }
                 }
-                PixelLabSlider("Top Padding", textLayer.paddingTop, 0f..100f, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Top Padding", textLayer.paddingTop.coerceIn(-500f, 500f), -500f..500f, "${textLayer.paddingTop.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(paddingTop = it) }
                 }
-                PixelLabSlider("Bottom Padding", textLayer.paddingBottom, 0f..100f, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Bottom Padding", textLayer.paddingBottom.coerceIn(-500f, 500f), -500f..500f, "${textLayer.paddingBottom.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(paddingBottom = it) }
                 }
-                PixelLabSlider("Radius", textLayer.textBgRadius, 0f..80f, onValueChangeFinished = onEndGesture) {
-                    onBeginGesture(); onUpdateText(false) { l -> l.copy(textBgRadius = it) }
+                PixelLabSlider("Radius", textLayer.textBgRadius.coerceIn(0f, 100f), 0f..100f, "${textLayer.textBgRadius.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
+                    onBeginGesture(); onUpdateText(false) { l -> l.copy(textBgRadius = it.coerceAtLeast(0f)) }
                 }
             }
         }
