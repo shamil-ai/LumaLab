@@ -1375,8 +1375,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             val cw = _project.value.canvasWidth.toFloat()
             val ch = _project.value.canvasHeight.toFloat()
             val fitScale = minOf((cw * 0.42f) / imgW, (ch * 0.42f) / imgH)
-            val w = (imgW * fitScale).coerceAtLeast(80f)
-            val h = (imgH * fitScale).coerceAtLeast(80f)
+            val minScale = minOf(80f / imgW, 80f / imgH)
+            val finalScale = fitScale.coerceAtLeast(minScale)
+            val w = (imgW * finalScale).coerceAtLeast(1f)
+            val h = (imgH * finalScale).coerceAtLeast(1f)
 
             val imgLayer = ImageLayer(
                 name = title,
@@ -2653,18 +2655,117 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun commitCropResult(isForBackground: Boolean, cropRect: NormalizedRect, transformedBitmap: Bitmap?) {
         val ctx = getApplication<Application>()
         if (transformedBitmap == null && !isForBackground) {
-            updateSelectedImage(true) { it.copy(cropRect = cropRect) }
+            val newCrop = cropRect.clamped()
+            val targetLayer = _project.value.selectedLayer as? ImageLayer
+            if (targetLayer == null) {
+                _ui.update { it.copy(showCropDialog = false) }
+                return
+            }
+            val targetLayerId = targetLayer.id
+            val targetPath = targetLayer.imagePath
             _ui.update { it.copy(showCropDialog = false) }
+            viewModelScope.launch {
+                val cachedDims = BitmapUtils.getCachedBitmap(targetPath, 1536, allowSyncDecode = false)
+                    ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                    ?.let { it.width to it.height }
+                val dims = cachedDims ?: withContext(Dispatchers.IO) {
+                    BitmapUtils.getSourceDimensions(targetPath)
+                }
+                commitProjectChange(recordHistory = true) { state ->
+                    state.copy(
+                        layers = state.layers.map { l ->
+                            if (l.id != targetLayerId || l !is ImageLayer) {
+                                l
+                            } else {
+                                val oldCrop = l.cropRect.clamped()
+                                val oldCW = (oldCrop.right - oldCrop.left).coerceAtLeast(0.001f)
+                                val oldCH = (oldCrop.bottom - oldCrop.top).coerceAtLeast(0.001f)
+                                val newCW = (newCrop.right - newCrop.left).coerceAtLeast(0.001f)
+                                val newCH = (newCrop.bottom - newCrop.top).coerceAtLeast(0.001f)
+
+                                val absSX = kotlin.math.abs(l.scaleX).coerceAtLeast(0.01f)
+                                val absSY = kotlin.math.abs(l.scaleY).coerceAtLeast(0.01f)
+                                val signX = if (l.scaleX < 0f) -1f else 1f
+                                val signY = if (l.scaleY < 0f) -1f else 1f
+                                val isUnequalScale = kotlin.math.abs(absSX - absSY) / maxOf(absSX, absSY) >= 0.02f
+                                val uniScaleMag = if (isUnequalScale) kotlin.math.sqrt(absSX * absSY) else absSX
+                                val effOldW = (l.width.coerceAtLeast(1f) * absSX) / uniScaleMag
+                                val effOldH = (l.height.coerceAtLeast(1f) * absSY) / uniScaleMag
+
+                                val srcW = dims?.first?.takeIf { it > 0 }?.toFloat()
+                                val srcH = dims?.second?.takeIf { it > 0 }?.toFloat()
+
+                                val newW: Float
+                                val newH: Float
+                                var nextX = l.x
+                                var nextY = l.y
+
+                                val oldCx = (oldCrop.left + oldCrop.right) * 0.5f
+                                val oldCy = (oldCrop.top + oldCrop.bottom) * 0.5f
+                                val newCx = (newCrop.left + newCrop.right) * 0.5f
+                                val newCy = (newCrop.top + newCrop.bottom) * 0.5f
+                                val rad = Math.toRadians(l.rotation.toDouble())
+                                val cosR = kotlin.math.cos(rad).toFloat()
+                                val sinR = kotlin.math.sin(rad).toFloat()
+
+                                if (srcW != null && srcH != null) {
+                                    val oldCropPxW = (srcW * oldCW).coerceAtLeast(1f)
+                                    val oldCropPxH = (srcH * oldCH).coerceAtLeast(1f)
+                                    val newCropPxW = (srcW * newCW).coerceAtLeast(1f)
+                                    val newCropPxH = (srcH * newCH).coerceAtLeast(1f)
+                                    val pxScaleX = effOldW / oldCropPxW
+                                    val pxScaleY = effOldH / oldCropPxH
+                                    val wasDistorted = kotlin.math.abs(pxScaleX - pxScaleY) / maxOf(pxScaleX, pxScaleY) >= 0.03f
+                                    val pxScale = if (wasDistorted) {
+                                        kotlin.math.sqrt((pxScaleX * pxScaleY).coerceAtLeast(0.000001f))
+                                    } else {
+                                        (pxScaleX + pxScaleY) * 0.5f
+                                    }
+                                    newW = (newCropPxW * pxScale).coerceAtLeast(1f)
+                                    newH = (newCropPxH * pxScale).coerceAtLeast(1f)
+                                    if (!wasDistorted) {
+                                        val sDx = (newCx - oldCx) * srcW * pxScale * uniScaleMag * signX
+                                        val sDy = (newCy - oldCy) * srcH * pxScale * uniScaleMag * signY
+                                        nextX = l.x + (sDx * cosR - sDy * sinR)
+                                        nextY = l.y + (sDx * sinR + sDy * cosR)
+                                    }
+                                } else {
+                                    newW = (effOldW * (newCW / oldCW)).coerceAtLeast(1f)
+                                    newH = (effOldH * (newCH / oldCH)).coerceAtLeast(1f)
+                                    val sDx = ((newCx - oldCx) / oldCW) * effOldW * uniScaleMag * signX
+                                    val sDy = ((newCy - oldCy) / oldCH) * effOldH * uniScaleMag * signY
+                                    nextX = l.x + (sDx * cosR - sDy * sinR)
+                                    nextY = l.y + (sDx * sinR + sDy * cosR)
+                                }
+
+                                val minTouch = 48f
+                                val curMaxVis = maxOf(newW, newH) * uniScaleMag
+                                val upScale = if (curMaxVis < minTouch && curMaxVis > 0f) minTouch / curMaxVis else 1f
+                                l.copy(
+                                    x = nextX,
+                                    y = nextY,
+                                    width = (newW * upScale).coerceAtLeast(1f),
+                                    height = (newH * upScale).coerceAtLeast(1f),
+                                    scaleX = if (isUnequalScale) uniScaleMag * signX else l.scaleX,
+                                    scaleY = if (isUnequalScale) uniScaleMag * signY else l.scaleY,
+                                    cropRect = newCrop
+                                )
+                            }
+                        }
+                    )
+                }
+            }
             return
         }
+        val targetLayerId = if (!isForBackground) (_project.value.selectedLayer as? ImageLayer)?.id else null
         val bmp = transformedBitmap ?: run {
             val bgPath = (_project.value.background as? CanvasBackground.Image)?.imagePath
             val raw = bgPath?.let { BitmapUtils.getCachedBitmap(it) }
-            if (raw != null) {
-                val sx = (cropRect.left * raw.width).toInt().coerceIn(0, raw.width - 1)
-                val sy = (cropRect.top * raw.height).toInt().coerceIn(0, raw.height - 1)
-                val sw = ((cropRect.right - cropRect.left) * raw.width).toInt().coerceIn(1, raw.width - sx)
-                val sh = ((cropRect.bottom - cropRect.top) * raw.height).toInt().coerceIn(1, raw.height - sy)
+            if (raw != null && raw.width > 0 && raw.height > 0) {
+                val sx = (cropRect.left * raw.width).toInt().coerceIn(0, (raw.width - 1).coerceAtLeast(0))
+                val sy = (cropRect.top * raw.height).toInt().coerceIn(0, (raw.height - 1).coerceAtLeast(0))
+                val sw = ((cropRect.right - cropRect.left) * raw.width).toInt().coerceIn(1, (raw.width - sx).coerceAtLeast(1))
+                val sh = ((cropRect.bottom - cropRect.top) * raw.height).toInt().coerceIn(1, (raw.height - sy).coerceAtLeast(1))
                 Bitmap.createBitmap(raw, sx, sy, sw, sh)
             } else null
         } ?: run {
@@ -2682,8 +2783,52 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     commitProjectChange { state ->
                         resizeProjectCanvasToImageAspect(state, imgW, imgH, newPath)
                     }
-                } else {
-                    updateSelectedImage(true) { it.copy(imagePath = newPath, cropRect = NormalizedRect()) }
+                } else if (targetLayerId != null) {
+                    commitProjectChange(recordHistory = true) { state ->
+                        state.copy(
+                            layers = state.layers.map { l ->
+                                if (l.id != targetLayerId || l !is ImageLayer) {
+                                    l
+                                } else {
+                                    val absSX = kotlin.math.abs(l.scaleX).coerceAtLeast(0.01f)
+                                    val absSY = kotlin.math.abs(l.scaleY).coerceAtLeast(0.01f)
+                                    val signX = if (l.scaleX < 0f) -1f else 1f
+                                    val signY = if (l.scaleY < 0f) -1f else 1f
+                                    val isUnequalScale = kotlin.math.abs(absSX - absSY) / maxOf(absSX, absSY) >= 0.02f
+                                    val uniScaleMag = if (isUnequalScale) kotlin.math.sqrt(absSX * absSY) else absSX
+                                    val effOldW = (l.width.coerceAtLeast(1f) * absSX) / uniScaleMag
+                                    val effOldH = (l.height.coerceAtLeast(1f) * absSY) / uniScaleMag
+
+                                    val newAspect = (imgW.toFloat() / imgH.toFloat()).coerceIn(0.05f, 20f)
+                                    val oldArea = (effOldW * effOldH).coerceAtLeast(1f)
+                                    var newW = kotlin.math.sqrt(oldArea * newAspect)
+                                    var newH = newW / newAspect
+                                    val maxCap = maxOf(effOldW, effOldH).coerceAtLeast(80f)
+                                    val maxNew = maxOf(newW, newH)
+                                    if (maxNew > maxCap && maxNew > 0f) {
+                                        val fit = maxCap / maxNew
+                                        newW *= fit
+                                        newH *= fit
+                                    }
+                                    val minTouch = 48f
+                                    val curMaxVis = maxOf(newW, newH) * uniScaleMag
+                                    if (curMaxVis < minTouch && curMaxVis > 0f) {
+                                        val up = minTouch / curMaxVis
+                                        newW *= up
+                                        newH *= up
+                                    }
+                                    l.copy(
+                                        width = newW.coerceAtLeast(1f),
+                                        height = newH.coerceAtLeast(1f),
+                                        scaleX = if (isUnequalScale) uniScaleMag * signX else l.scaleX,
+                                        scaleY = if (isUnequalScale) uniScaleMag * signY else l.scaleY,
+                                        imagePath = newPath,
+                                        cropRect = NormalizedRect()
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
             }
             _ui.update { it.copy(isBusy = false, showCropDialog = false) }

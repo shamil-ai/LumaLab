@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -2868,15 +2869,15 @@ private fun gcd(a: Int, b: Int): Int {
 
 private enum class CropAspectPreset(val label: String, val ratio: Float?) {
     FREE("Free", null),
-    R1_1("1:1", 1f),
-    R16_9("16:9", 16f / 9f),
-    R4_3("4:3", 4f / 3f),
-    R3_2("3:2", 3f / 2f),
-    R9_16("9:16", 9f / 16f),
-    R3_4("3:4", 3f / 4f),
-    R2_3("2:3", 2f / 3f),
-    R4_6("4:6", 4f / 6f),
-    R6_8("6:8", 6f / 8f)
+    RATIO_1_1("1:1", 1f),
+    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_4_3("4:3", 4f / 3f),
+    RATIO_3_2("3:2", 3f / 2f),
+    RATIO_9_16("9:16", 9f / 16f),
+    RATIO_3_4("3:4", 3f / 4f),
+    RATIO_2_3("2:3", 2f / 3f),
+    RATIO_4_5("4:5", 4f / 5f),
+    RATIO_6_9("6:9", 6f / 9f)
 }
 
 @Composable
@@ -2891,7 +2892,7 @@ fun ImageCropDialog(
     var flipH by remember { mutableStateOf(false) }
     var flipV by remember { mutableStateOf(false) }
     var circleCrop by remember { mutableStateOf(false) }
-    var showGrid by remember { mutableStateOf(true) }
+    var showGrid by remember { mutableStateOf(false) }
     var lockAspect by remember { mutableStateOf(false) }
     var selectedPreset by remember { mutableStateOf(CropAspectPreset.FREE) }
     var isZoomed by remember { mutableStateOf(false) }
@@ -2908,31 +2909,52 @@ fun ImageCropDialog(
         }
     }
 
-    var left by remember(sourceBitmap) { mutableFloatStateOf(initialCrop.left) }
-    var top by remember(sourceBitmap) { mutableFloatStateOf(initialCrop.top) }
-    var right by remember(sourceBitmap) { mutableFloatStateOf(initialCrop.right) }
-    var bottom by remember(sourceBitmap) { mutableFloatStateOf(initialCrop.bottom) }
+    val safeInit = remember(initialCrop) { initialCrop.clamped() }
+    var left by remember(sourceBitmap) { mutableFloatStateOf(safeInit.left) }
+    var top by remember(sourceBitmap) { mutableFloatStateOf(safeInit.top) }
+    var right by remember(sourceBitmap) { mutableFloatStateOf(safeInit.right) }
+    var bottom by remember(sourceBitmap) { mutableFloatStateOf(safeInit.bottom) }
 
     val bw = orientedBmp.width.coerceAtLeast(1)
     val bh = orientedBmp.height.coerceAtLeast(1)
-    val cropPxW = ((right - left) * bw).roundToInt().coerceAtLeast(1)
-    val cropPxH = ((bottom - top) * bh).roundToInt().coerceAtLeast(1)
+
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val checkerCellPx = with(density) { 6.dp.toPx().roundToInt().coerceAtLeast(4) }
+    val checkerPaint = remember(checkerCellPx) {
+        val tileSize = checkerCellPx * 2
+        val tile = Bitmap.createBitmap(tileSize, tileSize, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(tile)
+        val pLight = android.graphics.Paint().apply { color = android.graphics.Color.WHITE }
+        val pDark = android.graphics.Paint().apply { color = android.graphics.Color.rgb(203, 203, 203) }
+        c.drawRect(0f, 0f, tileSize.toFloat(), tileSize.toFloat(), pLight)
+        c.drawRect(checkerCellPx.toFloat(), 0f, tileSize.toFloat(), checkerCellPx.toFloat(), pDark)
+        c.drawRect(0f, checkerCellPx.toFloat(), checkerCellPx.toFloat(), tileSize.toFloat(), pDark)
+        android.graphics.Paint().apply {
+            shader = android.graphics.BitmapShader(
+                tile,
+                android.graphics.Shader.TileMode.REPEAT,
+                android.graphics.Shader.TileMode.REPEAT
+            )
+        }
+    }
+
+    val aspectPresets = remember { CropAspectPreset.entries.filter { it.ratio != null } }
 
     fun applyAspect(ratio: Float?) {
         if (ratio == null) return
         val curCx = (left + right) / 2f
         val curCy = (top + bottom) / 2f
-        val imgAspect = bw.toFloat() / bh.toFloat()
-        val normRatio = ratio / imgAspect // (right-left)/(bottom-top)
+        val imgAspect = (bw.toFloat() / bh.toFloat()).coerceAtLeast(0.05f)
+        val normRatio = (ratio / imgAspect).coerceAtLeast(0.05f)
         var nh = (bottom - top).coerceIn(0.15f, 1f)
         var nw = nh * normRatio
         if (nw > 1f) {
             nw = 1f
             nh = (nw / normRatio).coerceIn(0.15f, 1f)
         }
-        val nl = (curCx - nw / 2f).coerceIn(0f, 1f - nw)
-        val nt = (curCy - nh / 2f).coerceIn(0f, 1f - nh)
-        left = nl; top = nt; right = nl + nw; bottom = nt + nh
+        val nl = (curCx - nw / 2f).coerceIn(0f, (1f - nw).coerceAtLeast(0f))
+        val nt = (curCy - nh / 2f).coerceIn(0f, (1f - nh).coerceAtLeast(0f))
+        left = nl; top = nt; right = (nl + nw).coerceAtMost(1f); bottom = (nt + nh).coerceAtMost(1f)
     }
 
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
@@ -2941,23 +2963,23 @@ fun ImageCropDialog(
         onBack = onDismiss,
         containerColor = Color.Black,
         topBar = {
-            // Pure #000000 top bar (52.dp) with centered Zoom button
+            // Pure black PixelLab-style top bar with centered minimalist Zoom button
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
-                        .background(if (isZoomed) Color(0xFF162B4D) else Color(0xFF181818))
+                        .size(38.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                        .background(if (isZoomed) Color(0xFF162B4D) else Color(0xFF141414))
                         .border(
                             1.dp,
-                            if (isZoomed) Color(0xFF2680EB) else Color(0xFF2A2A2A),
-                            androidx.compose.foundation.shape.RoundedCornerShape(4.dp)
+                            if (isZoomed) Color(0xFF2680EB) else Color(0xFF8E8E8E),
+                            androidx.compose.foundation.shape.RoundedCornerShape(6.dp)
                         )
                         .clickable { isZoomed = !isZoomed },
                     contentAlignment = Alignment.Center
@@ -2966,138 +2988,117 @@ fun ImageCropDialog(
                         LumaLabIcons.Zoom,
                         "Zoom",
                         tint = if (isZoomed) Color(0xFF2680EB) else Color.White,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
         },
         bottomBar = {
-            // Fixed compact 3-row dock (#0A0A0A) strictly inside Scaffold bottomBar above navigation bar
+            // Seamless pure #000000 3-row PixelLab-style dock (no dividers, no boxed ratio cards)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0A0A0A))
+                    .background(Color.Black)
+                    .padding(top = 4.dp, bottom = 2.dp)
             ) {
-                FlatHDivider()
-                // Row 1: Aspect Ratios (48.dp)
+                // Row 1: All 9 ratio presets visible edge-to-edge without scrolling
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .height(50.dp)
+                        .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CropAspectPreset.entries.forEach { preset ->
+                    aspectPresets.forEach { preset ->
                         val active = selectedPreset == preset
-                        val tintColor = if (active) Color(0xFF2680EB) else Color.White
+                        val tintColor = if (active) Color(0xFF2680EB) else Color(0xFFE6E6E6)
                         Column(
                             modifier = Modifier
-                                .width(52.dp)
-                                .height(42.dp)
-                                .background(if (active) Color(0xFF162B4D) else Color(0xFF141414))
-                                .border(1.dp, if (active) Color(0xFF2680EB) else Color(0xFF262626))
+                                .weight(1f)
+                                .height(46.dp)
                                 .clickable {
-                                    selectedPreset = preset
-                                    if (preset.ratio != null) {
+                                    if (active) {
+                                        selectedPreset = CropAspectPreset.FREE
+                                        lockAspect = false
+                                    } else {
+                                        selectedPreset = preset
                                         lockAspect = true
                                         applyAspect(preset.ratio)
-                                    } else {
-                                        lockAspect = false
                                     }
                                 },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Canvas(modifier = Modifier.size(width = 22.dp, height = 16.dp)) {
-                                val r = preset.ratio
-                                if (r == null) {
-                                    val wPx = size.width * 0.78f
-                                    val hPx = size.height * 0.78f
-                                    val ox = (size.width - wPx) / 2f
-                                    val oy = (size.height - hPx) / 2f
-                                    val cl = 4.dp.toPx()
-                                    val sw = 1.dp.toPx()
-                                    drawLine(tintColor, Offset(ox, oy), Offset(ox + cl, oy), sw)
-                                    drawLine(tintColor, Offset(ox, oy), Offset(ox, oy + cl), sw)
-                                    drawLine(tintColor, Offset(ox + wPx, oy), Offset(ox + wPx - cl, oy), sw)
-                                    drawLine(tintColor, Offset(ox + wPx, oy), Offset(ox + wPx, oy + cl), sw)
-                                    drawLine(tintColor, Offset(ox, oy + hPx), Offset(ox + cl, oy + hPx), sw)
-                                    drawLine(tintColor, Offset(ox, oy + hPx), Offset(ox, oy + hPx - cl), sw)
-                                    drawLine(tintColor, Offset(ox + wPx, oy + hPx), Offset(ox + wPx - cl, oy + hPx), sw)
-                                    drawLine(tintColor, Offset(ox + wPx, oy + hPx), Offset(ox + wPx, oy + hPx - cl), sw)
+                            Canvas(modifier = Modifier.size(width = 22.dp, height = 18.dp)) {
+                                val r = preset.ratio ?: 1f
+                                val maxW = size.width * 0.90f
+                                val maxH = size.height * 0.90f
+                                val boxW: Float
+                                val boxH: Float
+                                if (r >= maxW / maxH) {
+                                    boxW = maxW
+                                    boxH = (maxW / r).coerceAtLeast(5f)
                                 } else {
-                                    val maxW = size.width * 0.88f
-                                    val maxH = size.height * 0.88f
-                                    val boxW: Float
-                                    val boxH: Float
-                                    if (r >= maxW / maxH) {
-                                        boxW = maxW
-                                        boxH = (maxW / r).coerceAtLeast(5f)
-                                    } else {
-                                        boxH = maxH
-                                        boxW = (maxH * r).coerceAtLeast(5f)
-                                    }
-                                    drawRect(
-                                        color = tintColor,
-                                        topLeft = Offset((size.width - boxW) / 2f, (size.height - boxH) / 2f),
-                                        size = Size(boxW, boxH),
-                                        style = Stroke(width = 1.dp.toPx())
-                                    )
+                                    boxH = maxH
+                                    boxW = (maxH * r).coerceAtLeast(5f)
                                 }
+                                drawRect(
+                                    color = tintColor,
+                                    topLeft = Offset((size.width - boxW) / 2f, (size.height - boxH) / 2f),
+                                    size = Size(boxW, boxH),
+                                    style = Stroke(width = if (active) 1.6.dp.toPx() else 1.2.dp.toPx())
+                                )
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = preset.label,
-                                color = if (active) Color(0xFF2680EB) else Color(0xFFCCCCCC),
-                                fontSize = 10.5.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
+                                color = tintColor,
+                                fontSize = 10.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
-                FlatHDivider()
 
-                // Row 2: 5 Transform & Mode Icons (44.dp): ↺ | ↻ | Full Size (⤢) | Lock | ○
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    CropBottomBtn(LumaLabIcons.RotateLeft, "Rotate 90° CCW", iconSize = 22.dp) { rotSteps = (rotSteps + 270) % 360 }
-                    CropBottomBtn(LumaLabIcons.Rotate, "Rotate 90° CW", iconSize = 22.dp) { rotSteps = (rotSteps + 90) % 360 }
-                    CropBottomBtn(LumaLabIcons.FullSizeArrows, "Full Size / Reset Fit", iconSize = 22.dp) {
-                        left = 0f; top = 0f; right = 1f; bottom = 1f
-                        selectedPreset = CropAspectPreset.FREE; lockAspect = false
-                    }
-                    CropBottomBtn(if (lockAspect) LumaLabIcons.Lock else LumaLabIcons.Unlock, "Lock Aspect Ratio", lockAspect, iconSize = 22.dp) {
-                        lockAspect = !lockAspect
-                    }
-                    CropBottomBtn(LumaLabIcons.ShapeCircle, "Circle Crop", circleCrop, iconSize = 22.dp) {
-                        circleCrop = !circleCrop
-                    }
-                }
-                FlatHDivider()
-
-                // Row 3: 4 Flip & Confirm Icons (48.dp, #0D0D0D): Flip V | Flip H | × | ✓
+                // Row 2: Rotate CCW | Rotate CW | Full Size | Lock | Circle
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .background(Color(0xFF0D0D0D))
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    CropBottomBtn(LumaLabIcons.FlipV, "Flip Vertical", flipV, iconSize = 24.dp) { flipV = !flipV }
-                    CropBottomBtn(LumaLabIcons.FlipH, "Flip Horizontal", flipH, iconSize = 24.dp) { flipH = !flipH }
-                    CropBottomBtn(LumaLabIcons.Close, "Cancel", iconSize = 24.dp) { onDismiss() }
-                    CropBottomBtn(LumaLabIcons.Check, "Confirm", active = false, iconSize = 24.dp) {
+                    CropBottomBtn(LumaLabIcons.RotateLeft, "Rotate 90° CCW", iconSize = 24.dp) { rotSteps = (rotSteps + 270) % 360 }
+                    CropBottomBtn(LumaLabIcons.Rotate, "Rotate 90° CW", iconSize = 24.dp) { rotSteps = (rotSteps + 90) % 360 }
+                    CropBottomBtn(LumaLabIcons.FullSizeArrows, "Full Size / Reset Fit", iconSize = 24.dp) {
+                        left = 0f; top = 0f; right = 1f; bottom = 1f
+                        selectedPreset = CropAspectPreset.FREE; lockAspect = false
+                    }
+                    CropBottomBtn(if (lockAspect) LumaLabIcons.Lock else LumaLabIcons.Unlock, "Lock Aspect Ratio", lockAspect, iconSize = 24.dp) {
+                        lockAspect = !lockAspect
+                    }
+                    CropBottomBtn(LumaLabIcons.ShapeCircle, "Circle Crop", circleCrop, iconSize = 24.dp) {
+                        circleCrop = !circleCrop
+                    }
+                }
+
+                // Row 3: Flip V | Flip H | Cancel | Confirm
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .background(Color.Black)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    CropBottomBtn(LumaLabIcons.FlipV, "Flip Vertical", flipV, iconSize = 26.dp) { flipV = !flipV }
+                    CropBottomBtn(LumaLabIcons.FlipH, "Flip Horizontal", flipH, iconSize = 26.dp) { flipH = !flipH }
+                    CropBottomBtn(LumaLabIcons.Close, "Cancel", iconSize = 26.dp) { onDismiss() }
+                    CropBottomBtn(LumaLabIcons.Check, "Confirm", active = false, iconSize = 26.dp) {
                         try {
                             val norm = NormalizedRect(left, top, right, bottom).clamped()
                             val needsCropBitmap = alwaysReturnCroppedBitmap || rotSteps != 0 || flipH || flipV || circleCrop
@@ -3143,228 +3144,256 @@ fun ImageCropDialog(
                 .fillMaxSize()
                 .background(Color.Black)
                 .clipToBounds()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
                 .onSizeChanged { boxSize = it },
             contentAlignment = Alignment.Center
         ) {
-                val aspectScale = if (boxSize.width > 0 && boxSize.height > 0) {
-                    val base = minOf(boxSize.width.toFloat() / bw, boxSize.height.toFloat() / bh)
-                    if (isZoomed) base * 1.45f else base
-                } else 1f
-                val drawW = bw * aspectScale
-                val drawH = bh * aspectScale
-                val origX = (boxSize.width - drawW) / 2f
-                val origY = (boxSize.height - drawH) / 2f
+            val aspectScale = if (boxSize.width > 0 && boxSize.height > 0) {
+                val base = minOf(boxSize.width.toFloat() / bw, boxSize.height.toFloat() / bh)
+                if (isZoomed) base * 1.45f else base
+            } else 1f
+            val drawW = (bw * aspectScale).coerceAtLeast(1f)
+            val drawH = (bh * aspectScale).coerceAtLeast(1f)
+            val origX = (boxSize.width - drawW) / 2f
+            val origY = (boxSize.height - drawH) / 2f
 
-                val curL by rememberUpdatedState(left)
-                val curT by rememberUpdatedState(top)
-                val curR by rememberUpdatedState(right)
-                val curB by rememberUpdatedState(bottom)
-                val curOrigX by rememberUpdatedState(origX)
-                val curOrigY by rememberUpdatedState(origY)
-                val curDrawW by rememberUpdatedState(drawW)
-                val curDrawH by rememberUpdatedState(drawH)
-                val curLock by rememberUpdatedState(lockAspect)
-                val curPreset by rememberUpdatedState(selectedPreset)
+            val curL by rememberUpdatedState(left)
+            val curT by rememberUpdatedState(top)
+            val curR by rememberUpdatedState(right)
+            val curB by rememberUpdatedState(bottom)
+            val curOrigX by rememberUpdatedState(origX)
+            val curOrigY by rememberUpdatedState(origY)
+            val curDrawW by rememberUpdatedState(drawW)
+            val curDrawH by rememberUpdatedState(drawH)
+            val curLock by rememberUpdatedState(lockAspect)
+            val curPreset by rememberUpdatedState(selectedPreset)
 
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(orientedBmp) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                val lPx = curOrigX + curL * curDrawW
-                                val tPx = curOrigY + curT * curDrawH
-                                val rPx = curOrigX + curR * curDrawW
-                                val bPx = curOrigY + curB * curDrawH
-                                val cxPx = (lPx + rPx) / 2f
-                                val cyPx = (tPx + bPx) / 2f
-                                val hitR = 48f
-                                val pos = down.position
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(orientedBmp) {
+                        val hitR = 28.dp.toPx()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            val lPx = curOrigX + curL * curDrawW
+                            val tPx = curOrigY + curT * curDrawH
+                            val rPx = curOrigX + curR * curDrawW
+                            val bPx = curOrigY + curB * curDrawH
+                            val cxPx = (lPx + rPx) / 2f
+                            val cyPx = (tPx + bPx) / 2f
+                            val pos = down.position
 
-                                val handle = when {
-                                    hypot(pos.x - lPx, pos.y - tPx) <= hitR -> 1 // TL
-                                    hypot(pos.x - rPx, pos.y - tPx) <= hitR -> 2 // TR
-                                    hypot(pos.x - lPx, pos.y - bPx) <= hitR -> 3 // BL
-                                    hypot(pos.x - rPx, pos.y - bPx) <= hitR -> 4 // BR
-                                    hypot(pos.x - cxPx, pos.y - tPx) <= hitR -> 5 // T
-                                    hypot(pos.x - cxPx, pos.y - bPx) <= hitR -> 6 // B
-                                    hypot(pos.x - lPx, pos.y - cyPx) <= hitR -> 7 // L
-                                    hypot(pos.x - rPx, pos.y - cyPx) <= hitR -> 8 // R
-                                    pos.x in lPx..rPx && pos.y in tPx..bPx -> 9 // Move box
-                                    else -> 0
-                                }
-                                if (handle == 0) return@awaitEachGesture
+                            val handle = when {
+                                hypot(pos.x - lPx, pos.y - tPx) <= hitR -> 1 // TL
+                                hypot(pos.x - rPx, pos.y - tPx) <= hitR -> 2 // TR
+                                hypot(pos.x - lPx, pos.y - bPx) <= hitR -> 3 // BL
+                                hypot(pos.x - rPx, pos.y - bPx) <= hitR -> 4 // BR
+                                hypot(pos.x - cxPx, pos.y - tPx) <= hitR -> 5 // T
+                                hypot(pos.x - cxPx, pos.y - bPx) <= hitR -> 6 // B
+                                hypot(pos.x - lPx, pos.y - cyPx) <= hitR -> 7 // L
+                                hypot(pos.x - rPx, pos.y - cyPx) <= hitR -> 8 // R
+                                pos.x in lPx..rPx && pos.y in tPx..bPx -> 9 // Move box
+                                else -> 0
+                            }
+                            if (handle == 0) return@awaitEachGesture
 
-                                val startL = curL; val startT = curT; val startR = curR; val startB = curB
-                                val lockedNormRatio = if (curLock || curPreset.ratio != null) {
-                                    (startR - startL) / (startB - startT).coerceAtLeast(0.05f)
-                                } else null
+                            val startL = curL; val startT = curT; val startR = curR; val startB = curB
+                            val maxL = (startR - 0.08f).coerceAtLeast(0f)
+                            val minR = (startL + 0.08f).coerceAtMost(1f)
+                            val maxT = (startB - 0.08f).coerceAtLeast(0f)
+                            val minB = (startT + 0.08f).coerceAtMost(1f)
+                            val lockedNormRatio = if (curLock || curPreset.ratio != null) {
+                                ((startR - startL) / (startB - startT).coerceAtLeast(0.05f)).coerceAtLeast(0.05f)
+                            } else null
 
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) { ch.consume(); break }
-                                    val dx = (ch.position.x - pos.x) / curDrawW.coerceAtLeast(1f)
-                                    val dy = (ch.position.y - pos.y) / curDrawH.coerceAtLeast(1f)
-                                    ch.consume()
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) { ch.consume(); break }
+                                val dx = (ch.position.x - pos.x) / curDrawW.coerceAtLeast(1f)
+                                val dy = (ch.position.y - pos.y) / curDrawH.coerceAtLeast(1f)
+                                ch.consume()
 
-                                    when (handle) {
-                                        9 -> {
-                                            val nw = startR - startL; val nh = startB - startT
-                                            val nl = (startL + dx).coerceIn(0f, 1f - nw)
-                                            val nt = (startT + dy).coerceIn(0f, 1f - nh)
-                                            left = nl; top = nt; right = nl + nw; bottom = nt + nh
+                                when (handle) {
+                                    9 -> {
+                                        val nw = startR - startL; val nh = startB - startT
+                                        val nl = (startL + dx).coerceIn(0f, (1f - nw).coerceAtLeast(0f))
+                                        val nt = (startT + dy).coerceIn(0f, (1f - nh).coerceAtLeast(0f))
+                                        left = nl; top = nt; right = (nl + nw).coerceAtMost(1f); bottom = (nt + nh).coerceAtMost(1f)
+                                    }
+                                    1 -> {
+                                        var nl = (startL + dx).coerceIn(0f, maxL)
+                                        var nt = (startT + dy).coerceIn(0f, maxT)
+                                        if (lockedNormRatio != null) {
+                                            val nw = startR - nl
+                                            val maxH = startB.coerceAtLeast(0.08f)
+                                            val nh = (nw / lockedNormRatio).coerceIn(minOf(0.08f, maxH), maxH)
+                                            nt = (startB - nh).coerceIn(0f, maxT)
+                                            nl = startR - (startB - nt) * lockedNormRatio
                                         }
-                                        1 -> {
-                                            var nl = (startL + dx).coerceIn(0f, startR - 0.08f)
-                                            var nt = (startT + dy).coerceIn(0f, startB - 0.08f)
-                                            if (lockedNormRatio != null) {
-                                                val nw = startR - nl
-                                                val nh = (nw / lockedNormRatio).coerceIn(0.08f, startB)
-                                                nt = (startB - nh).coerceIn(0f, startB - 0.08f)
-                                                nl = startR - (startB - nt) * lockedNormRatio
+                                        left = nl.coerceIn(0f, maxL); top = nt.coerceIn(0f, maxT)
+                                    }
+                                    2 -> {
+                                        var nr = (startR + dx).coerceIn(minR, 1f)
+                                        var nt = (startT + dy).coerceIn(0f, maxT)
+                                        if (lockedNormRatio != null) {
+                                            val nw = nr - startL
+                                            val maxH = startB.coerceAtLeast(0.08f)
+                                            val nh = (nw / lockedNormRatio).coerceIn(minOf(0.08f, maxH), maxH)
+                                            nt = (startB - nh).coerceIn(0f, maxT)
+                                            nr = startL + (startB - nt) * lockedNormRatio
+                                        }
+                                        right = nr.coerceIn(minR, 1f); top = nt.coerceIn(0f, maxT)
+                                    }
+                                    3 -> {
+                                        var nl = (startL + dx).coerceIn(0f, maxL)
+                                        var nb = (startB + dy).coerceIn(minB, 1f)
+                                        if (lockedNormRatio != null) {
+                                            val nw = startR - nl
+                                            val maxH = (1f - startT).coerceAtLeast(0.08f)
+                                            val nh = (nw / lockedNormRatio).coerceIn(minOf(0.08f, maxH), maxH)
+                                            nb = (startT + nh).coerceIn(minB, 1f)
+                                            nl = startR - (nb - startT) * lockedNormRatio
+                                        }
+                                        left = nl.coerceIn(0f, maxL); bottom = nb.coerceIn(minB, 1f)
+                                    }
+                                    4 -> {
+                                        var nr = (startR + dx).coerceIn(minR, 1f)
+                                        var nb = (startB + dy).coerceIn(minB, 1f)
+                                        if (lockedNormRatio != null) {
+                                            val nw = nr - startL
+                                            val maxH = (1f - startT).coerceAtLeast(0.08f)
+                                            val nh = (nw / lockedNormRatio).coerceIn(minOf(0.08f, maxH), maxH)
+                                            nb = (startT + nh).coerceIn(minB, 1f)
+                                            nr = startL + (nb - startT) * lockedNormRatio
+                                        }
+                                        right = nr.coerceIn(minR, 1f); bottom = nb.coerceIn(minB, 1f)
+                                    }
+                                    5 -> {
+                                        val nt = (startT + dy).coerceIn(0f, maxT)
+                                        if (lockedNormRatio != null) {
+                                            val nh = startB - nt
+                                            val nw = nh * lockedNormRatio
+                                            val midX = (startL + startR) / 2f
+                                            if (nw <= 1f) {
+                                                left = (midX - nw / 2f).coerceIn(0f, (1f - nw).coerceAtLeast(0f))
+                                                right = (left + nw).coerceAtMost(1f)
+                                                top = nt
                                             }
-                                            left = nl.coerceIn(0f, startR - 0.08f); top = nt.coerceIn(0f, startB - 0.08f)
-                                        }
-                                        2 -> {
-                                            var nr = (startR + dx).coerceIn(startL + 0.08f, 1f)
-                                            var nt = (startT + dy).coerceIn(0f, startB - 0.08f)
-                                            if (lockedNormRatio != null) {
-                                                val nw = nr - startL
-                                                val nh = (nw / lockedNormRatio).coerceIn(0.08f, startB)
-                                                nt = (startB - nh).coerceIn(0f, startB - 0.08f)
-                                                nr = startL + (startB - nt) * lockedNormRatio
+                                        } else top = nt
+                                    }
+                                    6 -> {
+                                        val nb = (startB + dy).coerceIn(minB, 1f)
+                                        if (lockedNormRatio != null) {
+                                            val nh = nb - startT
+                                            val nw = nh * lockedNormRatio
+                                            val midX = (startL + startR) / 2f
+                                            if (nw <= 1f) {
+                                                left = (midX - nw / 2f).coerceIn(0f, (1f - nw).coerceAtLeast(0f))
+                                                right = (left + nw).coerceAtMost(1f)
+                                                bottom = nb
                                             }
-                                            right = nr.coerceIn(startL + 0.08f, 1f); top = nt.coerceIn(0f, startB - 0.08f)
-                                        }
-                                        3 -> {
-                                            var nl = (startL + dx).coerceIn(0f, startR - 0.08f)
-                                            var nb = (startB + dy).coerceIn(startT + 0.08f, 1f)
-                                            if (lockedNormRatio != null) {
-                                                val nw = startR - nl
-                                                val nh = (nw / lockedNormRatio).coerceIn(0.08f, 1f - startT)
-                                                nb = (startT + nh).coerceIn(startT + 0.08f, 1f)
-                                                nl = startR - (nb - startT) * lockedNormRatio
+                                        } else bottom = nb
+                                    }
+                                    7 -> {
+                                        val nl = (startL + dx).coerceIn(0f, maxL)
+                                        if (lockedNormRatio != null) {
+                                            val nw = startR - nl
+                                            val nh = nw / lockedNormRatio
+                                            val midY = (startT + startB) / 2f
+                                            if (nh <= 1f) {
+                                                top = (midY - nh / 2f).coerceIn(0f, (1f - nh).coerceAtLeast(0f))
+                                                bottom = (top + nh).coerceAtMost(1f)
+                                                left = nl
                                             }
-                                            left = nl.coerceIn(0f, startR - 0.08f); bottom = nb.coerceIn(startT + 0.08f, 1f)
-                                        }
-                                        4 -> {
-                                            var nr = (startR + dx).coerceIn(startL + 0.08f, 1f)
-                                            var nb = (startB + dy).coerceIn(startT + 0.08f, 1f)
-                                            if (lockedNormRatio != null) {
-                                                val nw = nr - startL
-                                                val nh = (nw / lockedNormRatio).coerceIn(0.08f, 1f - startT)
-                                                nb = (startT + nh).coerceIn(startT + 0.08f, 1f)
-                                                nr = startL + (nb - startT) * lockedNormRatio
+                                        } else left = nl
+                                    }
+                                    8 -> {
+                                        val nr = (startR + dx).coerceIn(minR, 1f)
+                                        if (lockedNormRatio != null) {
+                                            val nw = nr - startL
+                                            val nh = nw / lockedNormRatio
+                                            val midY = (startT + startB) / 2f
+                                            if (nh <= 1f) {
+                                                top = (midY - nh / 2f).coerceIn(0f, (1f - nh).coerceAtLeast(0f))
+                                                bottom = (top + nh).coerceAtMost(1f)
+                                                right = nr
                                             }
-                                            right = nr.coerceIn(startL + 0.08f, 1f); bottom = nb.coerceIn(startT + 0.08f, 1f)
-                                        }
-                                        5 -> {
-                                            val nt = (startT + dy).coerceIn(0f, startB - 0.08f)
-                                            if (lockedNormRatio != null) {
-                                                val nh = startB - nt
-                                                val nw = nh * lockedNormRatio
-                                                val midX = (startL + startR) / 2f
-                                                if (nw <= 1f) {
-                                                    left = (midX - nw / 2f).coerceIn(0f, 1f - nw)
-                                                    right = left + nw
-                                                    top = nt
-                                                }
-                                            } else top = nt
-                                        }
-                                        6 -> {
-                                            val nb = (startB + dy).coerceIn(startT + 0.08f, 1f)
-                                            if (lockedNormRatio != null) {
-                                                val nh = nb - startT
-                                                val nw = nh * lockedNormRatio
-                                                val midX = (startL + startR) / 2f
-                                                if (nw <= 1f) {
-                                                    left = (midX - nw / 2f).coerceIn(0f, 1f - nw)
-                                                    right = left + nw
-                                                    bottom = nb
-                                                }
-                                            } else bottom = nb
-                                        }
-                                        7 -> {
-                                            val nl = (startL + dx).coerceIn(0f, startR - 0.08f)
-                                            if (lockedNormRatio != null) {
-                                                val nw = startR - nl
-                                                val nh = nw / lockedNormRatio
-                                                val midY = (startT + startB) / 2f
-                                                if (nh <= 1f) {
-                                                    top = (midY - nh / 2f).coerceIn(0f, 1f - nh)
-                                                    bottom = top + nh
-                                                    left = nl
-                                                }
-                                            } else left = nl
-                                        }
-                                        8 -> {
-                                            val nr = (startR + dx).coerceIn(startL + 0.08f, 1f)
-                                            if (lockedNormRatio != null) {
-                                                val nw = nr - startL
-                                                val nh = nw / lockedNormRatio
-                                                val midY = (startT + startB) / 2f
-                                                if (nh <= 1f) {
-                                                    top = (midY - nh / 2f).coerceIn(0f, 1f - nh)
-                                                    bottom = top + nh
-                                                    right = nr
-                                                }
-                                            } else right = nr
-                                        }
+                                        } else right = nr
                                     }
                                 }
                             }
                         }
-                ) {
-                    drawImage(
-                        image = orientedBmp.asImageBitmap(),
-                        srcOffset = IntOffset.Zero,
-                        srcSize = IntSize(bw, bh),
-                        dstOffset = IntOffset(origX.roundToInt(), origY.roundToInt()),
-                        dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), drawH.roundToInt().coerceAtLeast(1))
+                    }
+            ) {
+                // 1. PixelLab transparency checkerboard inside exact image bounds
+                drawContext.canvas.nativeCanvas.drawRect(
+                    origX,
+                    origY,
+                    origX + drawW,
+                    origY + drawH,
+                    checkerPaint
+                )
+
+                // 2. Oriented image bitmap
+                drawImage(
+                    image = orientedBmp.asImageBitmap(),
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(bw, bh),
+                    dstOffset = IntOffset(origX.roundToInt(), origY.roundToInt()),
+                    dstSize = IntSize(drawW.roundToInt().coerceAtLeast(1), drawH.roundToInt().coerceAtLeast(1))
+                )
+
+                val l = origX + left * drawW
+                val t = origY + top * drawH
+                val r = origX + right * drawW
+                val b = origY + bottom * drawH
+
+                // 3. Muted dark mask over cropped-out areas (matches PixelLab gray dim over checkerboard)
+                drawRect(Color(0x99000000), Offset(origX, origY), Size(drawW, (t - origY).coerceAtLeast(0f)))
+                drawRect(Color(0x99000000), Offset(origX, b), Size(drawW, (origY + drawH - b).coerceAtLeast(0f)))
+                drawRect(Color(0x99000000), Offset(origX, t), Size((l - origX).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
+                drawRect(Color(0x99000000), Offset(r, t), Size((origX + drawW - r).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
+
+                if (circleCrop) {
+                    drawOval(
+                        Color(0xFF2680EB),
+                        Offset(l, t),
+                        Size((r - l).coerceAtLeast(4f), (b - t).coerceAtLeast(4f)),
+                        style = Stroke(2.dp.toPx())
                     )
+                }
 
-                    val l = origX + left * drawW
-                    val t = origY + top * drawH
-                    val r = origX + right * drawW
-                    val b = origY + bottom * drawH
+                if (showGrid) {
+                    val cw = r - l; val ch = b - t
+                    drawLine(Color(0x55FFFFFF), Offset(l + cw / 3f, t), Offset(l + cw / 3f, b), 1f)
+                    drawLine(Color(0x55FFFFFF), Offset(l + cw * 2f / 3f, t), Offset(l + cw * 2f / 3f, b), 1f)
+                    drawLine(Color(0x55FFFFFF), Offset(l, t + ch / 3f), Offset(r, t + ch / 3f), 1f)
+                    drawLine(Color(0x55FFFFFF), Offset(l, t + ch * 2f / 3f), Offset(r, t + ch * 2f / 3f), 1f)
+                }
 
-                    // Dimmed mask outside crop rect
-                    drawRect(Color(0x99000000), Offset(origX, origY), Size(drawW, (t - origY).coerceAtLeast(0f)))
-                    drawRect(Color(0x99000000), Offset(origX, b), Size(drawW, (origY + drawH - b).coerceAtLeast(0f)))
-                    drawRect(Color(0x99000000), Offset(origX, t), Size((l - origX).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
-                    drawRect(Color(0x99000000), Offset(r, t), Size((origX + drawW - r).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
-
-                    if (circleCrop) {
-                        drawOval(Color(0xFF2680EB), Offset(l, t), Size((r - l).coerceAtLeast(4f), (b - t).coerceAtLeast(4f)), style = Stroke(2.dp.toPx()))
-                    }
-
-                    // 3x3 Rule-of-Thirds Grid
-                    if (showGrid) {
-                        val cw = r - l; val ch = b - t
-                        drawLine(Color(0x66FFFFFF), Offset(l + cw / 3f, t), Offset(l + cw / 3f, b), 1f)
-                        drawLine(Color(0x66FFFFFF), Offset(l + cw * 2f / 3f, t), Offset(l + cw * 2f / 3f, b), 1f)
-                        drawLine(Color(0x66FFFFFF), Offset(l, t + ch / 3f), Offset(r, t + ch / 3f), 1f)
-                        drawLine(Color(0x66FFFFFF), Offset(l, t + ch * 2f / 3f), Offset(r, t + ch * 2f / 3f), 1f)
-                    }
-
-                    // Crisp crop box + 8 circular 14.dp white handles
-                    drawRect(Color.White, Offset(l, t), Size((r - l).coerceAtLeast(4f), (b - t).coerceAtLeast(4f)), style = Stroke(1.5.dp.toPx()))
-                    val hR = 7.dp.toPx() // 14dp solid white circle handles
-                    listOf(
-                        Offset(l, t), Offset(r, t), Offset(l, b), Offset(r, b),
-                        Offset((l + r) / 2f, t), Offset((l + r) / 2f, b),
-                        Offset(l, (t + b) / 2f), Offset(r, (t + b) / 2f)
-                    ).forEach { pt ->
-                        drawCircle(Color(0xAA000000), radius = hR + 1.5f, center = pt)
-                        drawCircle(Color.White, radius = hR, center = pt)
-                    }
+                // 4. Crisp solid white PixelLab border + 8 clean circular white handles
+                drawRect(
+                    Color.White,
+                    Offset(l, t),
+                    Size((r - l).coerceAtLeast(4f), (b - t).coerceAtLeast(4f)),
+                    style = Stroke(2.dp.toPx())
+                )
+                val hR = 7.5.dp.toPx()
+                val outlineR = hR + 1.dp.toPx()
+                listOf(
+                    Offset(l, t), Offset(r, t), Offset(l, b), Offset(r, b),
+                    Offset((l + r) / 2f, t), Offset((l + r) / 2f, b),
+                    Offset(l, (t + b) / 2f), Offset(r, (t + b) / 2f)
+                ).forEach { pt ->
+                    drawCircle(Color(0x55000000), radius = outlineR, center = pt)
+                    drawCircle(Color.White, radius = hR, center = pt)
                 }
             }
         }
     }
+}
 
 @Composable
 fun PixelLabStoragePermissionDialog(
