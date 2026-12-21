@@ -109,28 +109,24 @@ object EmbossEngine {
             activeJobs[targetKey] = engineScope.launch {
                 try {
                     delay(35)
+                    if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
                     val out = withContext(Dispatchers.Default) {
                         applyEmboss(scaled, config)
                     }
-                    if (isActive && !out.isRecycled) {
+                    if (isActive && pendingKeys[targetKey] == fullKey && !out.isRecycled) {
                         embossCache.put(fullKey, out)
                         lastReady[targetKey] = out
                         _embossRevision.value = _embossRevision.value + 1
-                    } else if (!out.isRecycled && out !== scaled) {
-                        out.recycle()
                     }
                 } finally {
-                    if (!scaled.isRecycled) scaled.recycle()
                     pendingKeys.remove(targetKey, fullKey)
                 }
             }
         }
         return lastReady[targetKey]?.takeIf { cached ->
-            !cached.isRecycled && sourceBitmap.width > 0 && sourceBitmap.height > 0 &&
-                kotlin.math.abs(cached.width.toFloat() / cached.height.coerceAtLeast(1) - sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1)) < 0.15f &&
-                cached.width >= sourceBitmap.width * 0.15f &&
-                cached.height >= sourceBitmap.height * 0.15f
-        } ?: embossInstantCache.get(fullKey)?.takeIf { !it.isRecycled } ?: runCatching {
+            !cached.isRecycled && cached.width > 0 && cached.height > 0 && sourceBitmap.width > 0 && sourceBitmap.height > 0 &&
+                kotlin.math.abs(cached.width.toFloat() / cached.height.coerceAtLeast(1) - sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1)) < 0.35f
+        } ?: embossInstantCache.get(fullKey)?.takeIf { !it.isRecycled }?.also { lastReady[targetKey] = it } ?: runCatching {
             val sw = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
             val maxSide = maxOf(sw.width, sw.height).coerceAtLeast(1)
             val fastIn = if (maxSide > 240) {
@@ -138,10 +134,9 @@ object EmbossEngine {
                 Bitmap.createScaledBitmap(sw, (sw.width * r).roundToInt().coerceAtLeast(4), (sw.height * r).roundToInt().coerceAtLeast(4), true)
             } else sw
             val fastOut = applyEmboss(fastIn, config)
-            if (sw !== sourceBitmap && sw !== fastIn && !sw.isRecycled) sw.recycle()
-            if (fastIn !== sourceBitmap && fastIn !== fastOut && !fastIn.isRecycled) fastIn.recycle()
             if (!fastOut.isRecycled && fastOut !== sourceBitmap) {
                 embossInstantCache.put(fullKey, fastOut)
+                lastReady[targetKey] = fastOut
                 fastOut
             } else sourceBitmap
         }.getOrDefault(sourceBitmap)

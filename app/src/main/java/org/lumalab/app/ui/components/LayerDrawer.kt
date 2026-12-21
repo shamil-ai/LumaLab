@@ -17,7 +17,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,8 +46,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.lumalab.app.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.CanvasRenderer
 import org.lumalab.app.model.*
@@ -61,6 +66,8 @@ import kotlin.math.roundToInt
 
 private object LayerThumbCache {
     private val cache = LruCache<String, ImageBitmap>(400)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val decodeDispatcher = Dispatchers.IO.limitedParallelism(3)
     val semaphore = Semaphore(3)
     fun get(key: String): ImageBitmap? = cache.get(key)
     fun put(key: String, bmp: ImageBitmap) {
@@ -331,11 +338,11 @@ fun SlideOutLayerDrawer(
                             .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        itemsIndexed(
+                        items(
                             items = displayRows,
-                            key = { _, pair -> pair.first.id },
-                            contentType = { _, pair -> if (pair.first is GroupLayer) "group_row" else "layer_row" }
-                        ) { displayIdx, (layer, depth) ->
+                            key = { it.first.id },
+                            contentType = { if (it.first is GroupLayer) "group_row" else "layer_row" }
+                        ) { (layer, depth) ->
                             val actualIndex = layerIndexMap[layer.id] ?: 0
                             val isSelected = layer.id == selectedLayerId
                             val isChecked = layer.id in multiSelectedIds
@@ -346,7 +353,7 @@ fun SlideOutLayerDrawer(
                             PhotoshopLayerRow(
                                 layer = layer,
                                 depth = depth,
-                                availableGroups = allGroups.filter { it.id != layer.id },
+                                availableGroups = allGroups,
                                 canClipToBelow = canClip,
                                 isSelected = isSelected,
                                 isEffectivelyVisible = effVisible,
@@ -375,6 +382,8 @@ fun SlideOutLayerDrawer(
                                 onToFront = { onBringToFront(layer.id) },
                                 onToBack = { onSendToBack(layer.id) },
                                 onDragStep = { deltaSteps ->
+                                    val displayIdx = displayRows.indexOfFirst { it.first.id == layer.id }
+                                    if (displayIdx < 0) return@PhotoshopLayerRow
                                     val dir = if (deltaSteps > 0) 1 else -1
                                     val selfAndDescendants = if (layer is GroupLayer) {
                                         LayerGroupUtils.collectDescendantIds(layer.id, layers) + layer.id
@@ -750,8 +759,10 @@ private fun PhotoshopLayerRow(
             value = cached
         } else {
             val rendered = LayerThumbCache.semaphore.withPermit {
+                coroutineContext.ensureActive()
                 LayerThumbCache.get(thumbKey)?.let { return@withPermit it }
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                withContext(LayerThumbCache.decodeDispatcher) {
+                    coroutineContext.ensureActive()
                     if (layer is ImageLayer && layer.colorOverlay == null && layer.colorOverlayGradient == null &&
                         layer.adjustments.isIdentity() && !layer.psFilter.isActive() && !layer.eraseColorEnabled &&
                         layer.cropRect.left <= 0.01f && layer.cropRect.top <= 0.01f && layer.cropRect.right >= 0.99f && layer.cropRect.bottom >= 0.99f
@@ -760,7 +771,7 @@ private fun PhotoshopLayerRow(
                             ?: if (layer.imagePath.startsWith(BitmapUtils.ASSET_PREFIX)) BitmapUtils.decodeAssetSafe(layer.imagePath.removePrefix(BitmapUtils.ASSET_PREFIX), 72) else null
                         if (fast != null && !fast.isRecycled) return@withContext fast.asImageBitmap()
                     }
-                    runCatching { CanvasRenderer.renderLayerThumbnail(layer, 72)?.asImageBitmap() }.getOrNull()
+                    runCatching { CanvasRenderer.renderLayerThumbnail(layer, 72).asImageBitmap() }.getOrNull()
                 }
             }
             if (rendered != null) LayerThumbCache.put(thumbKey, rendered)
@@ -1023,14 +1034,12 @@ private fun LayerContextMenu(
                 onClick = { onDismiss(); onMoveToGroup(null) }
             )
         }
-        availableGroups.take(8).forEach { grp ->
-            if (grp.id != layer.parentGroupId) {
-                DropdownMenuItem(
-                    text = { Text("Move into ${grp.name}", color = Color(0xFF93C5FD), fontSize = 12.sp) },
-                    leadingIcon = { Icon(LumaLabIcons.FolderIcon, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(15.dp)) },
-                    onClick = { onDismiss(); onMoveToGroup(grp.id) }
-                )
-            }
+        availableGroups.asSequence().filter { it.id != layer.id && it.id != layer.parentGroupId }.take(8).forEach { grp ->
+            DropdownMenuItem(
+                text = { Text("Move into ${grp.name}", color = Color(0xFF93C5FD), fontSize = 12.sp) },
+                leadingIcon = { Icon(LumaLabIcons.FolderIcon, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(15.dp)) },
+                onClick = { onDismiss(); onMoveToGroup(grp.id) }
+            )
         }
         LayerPopupItem("Duplicate", resId = R.drawable.pl_controls_copy) {
             onDismiss(); onDuplicate()

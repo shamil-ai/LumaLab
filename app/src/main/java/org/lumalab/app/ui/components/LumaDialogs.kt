@@ -2367,17 +2367,24 @@ fun QuotesPickerDialog(
 
 @Composable
 fun AboutLumaLabDialog(onDismiss: () -> Unit) {
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     RootFullScreenOverlay(onBack = onDismiss) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0x99000000))
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center
         ) {
-            PixelLabDialogBox(modifier = Modifier.heightIn(max = 520.dp)) {
-                Text("LumaLab", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(14.dp))
+            PixelLabDialogBox(modifier = Modifier.heightIn(max = 580.dp)) {
+                Text(
+                    "About LumaLab",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(14.dp)
+                )
                 FlatHDivider()
                 Column(
                     modifier = Modifier
@@ -2385,33 +2392,99 @@ fun AboutLumaLabDialog(onDismiss: () -> Unit) {
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         "LumaLab v${org.lumalab.app.BuildConfig.VERSION_NAME} • By shamil-ai",
                         color = Color.White,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "Offline Graphic Design, Typography & Vector Studio",
+                        "Mobile-First, Offline-Capable Graphic Design, Typography & Vector Studio for Android.",
                         color = LumaColors.TextSecondary,
-                        fontSize = 12.sp
+                        fontSize = 11.5.sp
                     )
                     Text(
                         "MIT Open Source • Zero Watermarks • 100% Local Processing",
-                        color = LumaColors.TextMuted,
-                        fontSize = 11.sp
+                        color = LumaColors.AccentBlue,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         "OpenCV 4.10.0 Engine: ${if (LumaLabApplication.isOpenCvReady) "Active (ARM64)" else "Fallback"}",
                         color = LumaColors.TextMuted,
                         fontSize = 11.sp
                     )
+
+                    FlatHDivider()
                     Text(
-                        "github.com/shamil-ai/LumaLab",
-                        color = LumaColors.AccentBlue,
+                        "Why LumaLab — Our Promise",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "• 100% Offline-First Studio: Multi-layer canvas rendering, OpenCV adjustments, ML Kit segmentation, SVG vectorization, and Tesseract OCR run locally on your device.\n" +
+                            "• Zero Watermarks & Zero Paywalls: Export clean high-resolution PNG, JPG, WEBP, PDF (DeviceCMYK), SVG, EPS, AI, PSD, PSB, and .plp / .lb projects.\n" +
+                            "• Script-Respectful Typography: Purpose-built shaping and line breaking for Malayalam, Arabic (RTL), Indic, and Latin scripts.",
+                        color = LumaColors.TextSecondary,
                         fontSize = 11.sp
+                    )
+
+                    FlatHDivider()
+                    Text(
+                        "Key Features",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "• Multi-Format Project Browser (.lb, .plp, .psd, .psb, .ai, .eps, .svg) with fast RGB_565 thumbnail caching.\n" +
+                            "• Shape & 3-State Bezier Pen Tool (Sharp Corner → Smooth Curve → Independent Corner).\n" +
+                            "• Magazine Text Wrap & Custom Font Library (★ Favorites, MY FONTS, RECENT).\n" +
+                            "• Hybrid Alpha PNG Hit-Testing & 60 FPS Zero-Blink Rendering.",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+
+                    FlatHDivider()
+                    Text(
+                        "Creator & Studio — Grafyxora",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Muhammed Shamil VT — Freelance Graphic Designer based in Thathoor, Mavoor, Kozhikode. Founder of Grafyxora & Criovibe.",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        "3+ Years Exp. • 60+ Projects • Malayalam, English & Arabic\n" +
+                            "Specializing in brand identity, logos, posters, campaigns, banners, menus, and YouTube thumbnails.",
+                        color = LumaColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+
+                    FlatHDivider()
+                    Text(
+                        "Portfolio: grafyxora-shamil.vercel.app",
+                        color = LumaColors.AccentBlue,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable {
+                            runCatching { uriHandler.openUri("https://grafyxora-shamil.vercel.app/") }
+                        }
+                    )
+                    Text(
+                        "GitHub: github.com/shamil-ai/LumaLab",
+                        color = LumaColors.AccentBlue,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable {
+                            runCatching { uriHandler.openUri("https://github.com/shamil-ai/LumaLab") }
+                        }
                     )
                 }
                 FlatHDivider()

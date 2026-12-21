@@ -20,6 +20,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -1069,6 +1072,8 @@ fun LumaLabScreen(
             projects = ui.savedProjects,
             hasStorageAccess = ui.hasAllFilesAccessForFonts,
             isScanning = ui.isScanningProjects,
+            isOpeningProject = ui.isOpeningProject,
+            openingProjectName = ui.openingProjectName,
             onRefresh = { vm.refreshLibraries(force = true) },
             onRequestStorageAccess = {
                 runCatching { manageStorageLauncher.launch(PixelLabStorage.buildManageStorageIntent(context)) }
@@ -1088,8 +1093,51 @@ fun LumaLabScreen(
                 }
             },
             onImportExternal = { vm.setDialogFlags(showStorageImportDialog = true) },
-            onDismiss = { vm.setDialogFlags(showProjectBrowserDialog = false) }
+            onDismiss = { if (!ui.isOpeningProject) vm.setDialogFlags(showProjectBrowserDialog = false) }
         )
+    }
+
+    if (ui.isOpeningProject) {
+        RootFullScreenOverlay(onBack = {}) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xA6000000))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 210.dp, max = 300.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF16161B))
+                        .border(1.dp, Color(0xFF2E323D), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Color(0xFF2680EB),
+                        trackColor = Color(0xFF262A36),
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = "Opening ${ui.openingProjectName ?: "project"}...",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
     }
 
     if (ui.showStorageImportDialog) {

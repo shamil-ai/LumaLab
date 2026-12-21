@@ -620,6 +620,8 @@ object BitmapUtils {
         return quantizeProxyDim(target)
     }
 
+    private val lastValidByPath = ConcurrentHashMap<String, Bitmap>()
+
     private fun findBestFallbackProxy(path: String): Bitmap? {
         val prefix = "$path@"
         var best = pinnedProjectProxies.findBestByPrefix(prefix)
@@ -634,7 +636,8 @@ object BitmapUtils {
                 }
             }
         }
-        return best
+        return best ?: lastValidByPath[path]?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            ?: thumbnailCache.get("$path@thumb64")?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
     }
 
     fun getCachedBitmap(
@@ -670,6 +673,7 @@ object BitmapUtils {
                             decodeFileSafe(path, effectiveMax)
                         }
                         if (decoded != null && !decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
+                            lastValidByPath[path] = decoded
                             if (pinForProject) {
                                 pinnedProjectProxies.putPinned(cacheKey, decoded)
                             } else {
@@ -691,6 +695,7 @@ object BitmapUtils {
             decodeFileSafe(path, effectiveMax)
         } ?: return null
         if (!decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
+            lastValidByPath[path] = decoded
             if (pinForProject) {
                 pinnedProjectProxies.putPinned(cacheKey, decoded)
             } else {
@@ -809,6 +814,7 @@ object BitmapUtils {
         pinnedProjectProxies.removeByPrefix(prefix)
         memoryCache.remove("$path@$MAX_PREVIEW_DIM")
         memoryCache.remove("$path@$MAX_DISPLAY_PROXY_DIM")
+        lastValidByPath.remove(path)
         alphaTightBoundsCache.remove(path)
     }
 

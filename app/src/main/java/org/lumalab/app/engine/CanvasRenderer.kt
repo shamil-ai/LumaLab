@@ -28,6 +28,7 @@ object CanvasRenderer {
     private val compositeScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     private val pendingComposites = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val activeCompositeJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val lastImageCompositeByLayerId = java.util.concurrent.ConcurrentHashMap<String, Pair<Bitmap, RectF>>()
 
     private class ScratchDrawObjects {
         val matrix = Matrix()
@@ -36,14 +37,17 @@ object CanvasRenderer {
         val camera = Camera()
         val rectF = RectF()
         val rectF2 = RectF()
+        val rectF3 = RectF()
         val shapeRectF = RectF()
         val rect = Rect()
+        val rect2 = Rect()
         val path = Path()
         val path2 = Path()
         val float8Src = FloatArray(8)
         val float8Dst = FloatArray(8)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val paint2 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val paint3 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -74,6 +78,7 @@ object CanvasRenderer {
             textTightBoundsCache.evictAll()
             shapePathCache.evictAll()
             svgPathCache.evictAll()
+            lastImageCompositeByLayerId.clear()
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             textHeightCache.trimToSize(128)
             textTightBoundsCache.trimToSize(128)
@@ -145,7 +150,7 @@ object CanvasRenderer {
         val belowCanvas = Canvas(belowBmp)
         belowCanvas.save()
         belowCanvas.scale(sx, sy)
-        renderBaseComposition(belowCanvas, belowState, maxDim, synchronous = true)
+        renderBaseComposition(belowCanvas, belowState, maxDim, synchronous = false)
         belowCanvas.restore()
 
         val aboveBmp = BitmapUtils.safeCreateBitmap(cw, ch)
@@ -158,9 +163,9 @@ object CanvasRenderer {
                 if (!group.base.isVisible) continue
                 val visClipped = group.clipped.filter { it.isVisible }
                 if (visClipped.isEmpty()) {
-                    drawLayerWithBlend(aboveCanvas, group.base, w, h, maxDim, synchronous = true)
+                    drawLayerWithBlend(aboveCanvas, group.base, w, h, maxDim, synchronous = false)
                 } else {
-                    drawClippingGroupOnCanvas(aboveCanvas, group.base, visClipped, w, h, maxDim, synchronous = true)
+                    drawClippingGroupOnCanvas(aboveCanvas, group.base, visClipped, w, h, maxDim, synchronous = false)
                 }
             }
             aboveCanvas.restore()
@@ -170,7 +175,7 @@ object CanvasRenderer {
         val glassCfg = psCfg?.takeIf { it.isGlassLiquid() }
         val isCustomPixelBlend = BlendModeEngine.requiresPixelBuffer(activeLayer.blendMode)
 
-        // Render active layer once at max `maxDim` in its local unrotated space (fully filtered / synchronously!)
+        // Render active layer once at max `maxDim` in its local unrotated space (using cached proxies/filters!)
         val rawEffH = if (activeLayer is TextLayer) {
             maxOf(activeLayer.height, measureTextLayerHeight(activeLayer))
         } else {
@@ -178,8 +183,11 @@ object CanvasRenderer {
         }.coerceAtLeast(32f)
         val baseSX = if (abs(activeLayer.scaleX) < 0.05f) 1f else activeLayer.scaleX
         val baseSY = if (abs(activeLayer.scaleY) < 0.05f) 1f else activeLayer.scaleY
-        val effW = (activeLayer.width.coerceAtLeast(32f) * abs(baseSX))
-        val effH = (rawEffH * abs(baseSY))
+        val tightBounds = computeLocalTightBounds(activeLayer)
+        val tightW = maxOf(abs(tightBounds.left), abs(tightBounds.right)) * 2f * abs(baseSX)
+        val tightH = maxOf(abs(tightBounds.top), abs(tightBounds.bottom)) * 2f * abs(baseSY)
+        val effW = maxOf(activeLayer.width.coerceAtLeast(32f) * abs(baseSX), tightW)
+        val effH = maxOf(rawEffH * abs(baseSY), tightH)
         val filterPad = if (psCfg != null && psCfg.isActive()) {
             maxOf(psCfg.param1 * 1.6f, psCfg.param2 * 1.2f, 64f)
         } else 0f
@@ -202,7 +210,7 @@ object CanvasRenderer {
         } else {
             activeLayer.withTransform(x = 0f, y = 0f, rotation = 0f)
         }
-        drawLayer(activeCanvas, renderTarget, maxDim, synchronous = true)
+        drawLayer(activeCanvas, renderTarget, maxDim, synchronous = false)
 
         val needLiveCompositeBuffers = glassCfg != null || isCustomPixelBlend
         val liveMax = if (glassCfg != null) 220 else 360
@@ -375,6 +383,32 @@ object CanvasRenderer {
         canvas.restoreToCount(sc)
     }
 
+    fun renderWithDragCacheLiveLayer(
+        canvas: Canvas,
+        state: ProjectState,
+        cache: ThreeTierDragCache,
+        liveLayer: CanvasLayer
+    ) {
+        val w = state.canvasWidth.toFloat()
+        val h = state.canvasHeight.toFloat()
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+        val sc = canvas.save()
+        canvas.clipRect(0f, 0f, w, h)
+        val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+        val blitPaint = scratch.paint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+        }
+        if (!cache.belowBitmap.isRecycled) {
+            canvas.drawBitmap(cache.belowBitmap, null, dst, blitPaint)
+        }
+        drawLayerWithBlend(canvas, liveLayer, w, h, 1080, synchronous = false)
+        if (!cache.aboveBitmap.isRecycled) {
+            canvas.drawBitmap(cache.aboveBitmap, null, dst, blitPaint)
+        }
+        canvas.restoreToCount(sc)
+    }
+
     private val noiseBitmap: Bitmap by lazy {
         val size = 256
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -470,13 +504,19 @@ object CanvasRenderer {
                     val composited = MaskRenderer.compositeFilteredWithBrushMask(unfilteredBmp, filteredBmp, maskBmp)
                     canvas.save()
                     canvas.clipRect(0f, 0f, w, h)
-                    canvas.drawBitmap(composited, null, RectF(0f, 0f, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+                    val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+                    val blitP = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
+                    canvas.drawBitmap(composited, null, dst, blitP)
                     canvas.restore()
                     if (composited !== unfilteredBmp && !composited.isRecycled) composited.recycle()
                 } else {
+                    val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+                    val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+                    val blitP = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
                     canvas.save()
                     canvas.clipRect(0f, 0f, w, h)
-                    canvas.drawBitmap(unfilteredBmp, null, RectF(0f, 0f, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    canvas.drawBitmap(unfilteredBmp, null, dst, blitP)
                     canvas.restore()
                 }
             } finally {
@@ -503,9 +543,12 @@ object CanvasRenderer {
                 val postBmp = PhotoshopFilterEngine.applyGlobalPostEffects(adjBmp, effects, bitmapMaxDim)
                 if (postBmp !== adjBmp && !adjBmp.isRecycled) adjBmp.recycle()
 
+                val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+                val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+                val blitP = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
                 canvas.save()
                 canvas.clipRect(0f, 0f, w, h)
-                canvas.drawBitmap(postBmp, null, RectF(0f, 0f, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                canvas.drawBitmap(postBmp, null, dst, blitP)
                 if (!postBmp.isRecycled) postBmp.recycle()
                 drawOverlayEffects(canvas, effects, w, h)
                 canvas.restore()
@@ -532,9 +575,12 @@ object CanvasRenderer {
                     effects = effects
                 )
                 if (fxBmp != null && !fxBmp.isRecycled) {
+                    val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+                    val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+                    val blitP = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
                     canvas.save()
                     canvas.clipRect(0f, 0f, w, h)
-                    canvas.drawBitmap(fxBmp, null, RectF(0f, 0f, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    canvas.drawBitmap(fxBmp, null, dst, blitP)
                     drawOverlayEffects(canvas, effects, w, h)
                     canvas.restore()
                     return
@@ -554,9 +600,12 @@ object CanvasRenderer {
                 val processed = ProAdjustmentEngine.applyAdjustments(baseBmp, adj, bitmapMaxDim)
                 if (processed !== baseBmp && !baseBmp.isRecycled) baseBmp.recycle()
 
+                val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+                val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+                val blitP = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
                 canvas.save()
                 canvas.clipRect(0f, 0f, w, h)
-                canvas.drawBitmap(processed, null, RectF(0f, 0f, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                canvas.drawBitmap(processed, null, dst, blitP)
                 if (!processed.isRecycled) processed.recycle()
                 drawOverlayEffects(canvas, effects, w, h)
                 canvas.restore()
@@ -579,9 +628,12 @@ object CanvasRenderer {
                     adjustments = adj
                 )
                 if (previewBmp != null && !previewBmp.isRecycled) {
+                    val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+                    val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+                    val blitP = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
                     canvas.save()
                     canvas.clipRect(0f, 0f, w, h)
-                    canvas.drawBitmap(previewBmp, null, RectF(0f, 0f, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    canvas.drawBitmap(previewBmp, null, dst, blitP)
                     drawOverlayEffects(canvas, effects, w, h)
                     canvas.restore()
                     return
@@ -589,9 +641,12 @@ object CanvasRenderer {
             }
         }
 
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hasMatrix = !adj.isIdentity()
         val layerSaveCount = if (hasMatrix) {
-            val cmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val cmPaint = scratch.paint2.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 colorFilter = ColorMatrixColorFilter(buildQuickColorMatrix(adj))
             }
             canvas.saveLayer(0f, 0f, w, h, cmPaint)
@@ -676,9 +731,12 @@ object CanvasRenderer {
 
             renderGroupsIntoBitmap(compBmp, groups, w, h, sx, sy, bitmapMaxDim, synchronous)
 
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+            val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+            val blitP = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
             canvas.save()
             canvas.clipRect(0f, 0f, w, h)
-            canvas.drawBitmap(compBmp, null, RectF(0f, 0f, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            canvas.drawBitmap(compBmp, null, dst, blitP)
             canvas.restore()
             if (!compBmp.isRecycled) compBmp.recycle()
             return
@@ -792,18 +850,25 @@ object CanvasRenderer {
             }
 
             // Mask composite strictly to the base layer's alpha channel (Photoshop Clipping Mask)
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
             val maskCanvas = Canvas(compBmp)
-            val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            val maskPaint = scratch.paint2.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                xfermode = scratch.dstInXfermode
             }
             maskCanvas.drawBitmap(baseBmp, 0f, 0f, maskPaint)
             if (!baseBmp.isRecycled) baseBmp.recycle()
 
-            val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val drawPaint = scratch.paint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+            }
             if (base.blendMode != LayerBlendMode.NORMAL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 BlendModeEngine.toNativeBlendMode(base.blendMode)?.let { drawPaint.blendMode = it }
             }
-            canvas.drawBitmap(compBmp, null, RectF(0f, 0f, w, h), drawPaint)
+            val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
+            canvas.drawBitmap(compBmp, null, dst, drawPaint)
             if (!compBmp.isRecycled) compBmp.recycle()
         } catch (_: Throwable) {
             runCatching { drawLayer(canvas, base, bitmapMaxDim, synchronous) }
@@ -1052,7 +1117,7 @@ object CanvasRenderer {
         canvas.translate(sizePx / 2f, sizePx / 2f)
         canvas.scale(scale, scale)
         canvas.translate(-layer.x, -layer.y)
-        drawLayer(canvas, layer.withTransform(rotation = 0f), 512)
+        drawLayer(canvas, layer.withTransform(rotation = 0f), 128, synchronous = true)
         canvas.restore()
         return bmp
     }
@@ -1303,8 +1368,19 @@ object CanvasRenderer {
 
     private val textHeightCache = LruCache<String, Float>(512)
     private val textTightBoundsCache = LruCache<String, RectF>(512)
+    @Volatile private var lastObservedFontRev: Int = -1
+
+    private fun syncFontRevisionCaches() {
+        val rev = FontManager.fontRevision.value
+        if (rev != lastObservedFontRev) {
+            lastObservedFontRev = rev
+            textHeightCache.evictAll()
+            textTightBoundsCache.evictAll()
+        }
+    }
 
     private fun textMeasureCacheKey(layer: TextLayer, includeBoxAlign: Boolean): String {
+        syncFontRevisionCaches()
         val tfHash = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic).hashCode()
         return buildString(96) {
             append(layer.text.hashCode()).append('|').append(layer.text.length).append('|')
@@ -1639,18 +1715,43 @@ object CanvasRenderer {
         return false
     }
 
-    fun hitTestLayer(layers: List<CanvasLayer>, canvasX: Float, canvasY: Float): CanvasLayer? {
+    fun hitTestLayer(
+        layers: List<CanvasLayer>,
+        canvasX: Float,
+        canvasY: Float,
+        minHitSizeCanvas: Float = 44f
+    ): CanvasLayer? {
         val byId = layers.associateBy { it.id }
+        val minHit = minHitSizeCanvas.coerceAtLeast(44f)
+        var firstExpandedSmallHit: CanvasLayer? = null
+
         for (layer in layers.asReversed()) {
             if (layer is GroupLayer) continue
             if (!LayerGroupUtils.isEffectivelyVisible(layer, byId) || LayerGroupUtils.isEffectivelyLocked(layer, byId)) continue
+            val isSmallExpandable = layer is TextLayer || layer is ShapeLayer
+
             if (layer.perspective.enabled && !layer.perspective.isIdentity()) {
                 val measuredH = if (layer is TextLayer) maxOf(layer.height, measureTextLayerHeight(layer)) else null
                 val bounds = PerspectiveWarpEngine.computeExpandedCanvasBounds(layer, measuredH)
+                val isTightHit = canvasX in (bounds.left - 12f)..(bounds.right + 12f) &&
+                    canvasY in (bounds.top - 12f)..(bounds.bottom + 12f)
+                if (isTightHit) return layer
                 bounds.inset(-24f, -24f)
-                if (bounds.contains(canvasX, canvasY)) return layer
+                if (isSmallExpandable) {
+                    val extraW = ((minHit - bounds.width()) * 0.5f).coerceAtLeast(0f)
+                    val extraH = ((minHit - bounds.height()) * 0.5f).coerceAtLeast(0f)
+                    bounds.inset(-extraW, -extraH)
+                }
+                if (bounds.contains(canvasX, canvasY)) {
+                    if (isSmallExpandable) {
+                        if (firstExpandedSmallHit == null) firstExpandedSmallHit = layer
+                    } else {
+                        return firstExpandedSmallHit ?: layer
+                    }
+                }
                 continue
             }
+
             val dx = canvasX - layer.x
             val dy = canvasY - layer.y
             val rad = -Math.toRadians(layer.rotation.toDouble())
@@ -1659,18 +1760,51 @@ object CanvasRenderer {
             val localX = dx * cosA - dy * sinA
             val localY = dx * sinA + dy * cosA
             val localTight = computeLocalTightBounds(layer)
-            val l = minOf(localTight.left * layer.scaleX, localTight.right * layer.scaleX) - 24f
-            val r = maxOf(localTight.left * layer.scaleX, localTight.right * layer.scaleX) + 24f
-            val t = minOf(localTight.top * layer.scaleY, localTight.bottom * layer.scaleY) - 24f
-            val b = maxOf(localTight.top * layer.scaleY, localTight.bottom * layer.scaleY) + 24f
-            if (localX in l..r && localY in t..b) {
-                if (layer is ImageLayer && !isOpaqueImageHit(layer, localX, localY)) {
-                    continue
+            val tightL = minOf(localTight.left * layer.scaleX, localTight.right * layer.scaleX)
+            val tightR = maxOf(localTight.left * layer.scaleX, localTight.right * layer.scaleX)
+            val tightT = minOf(localTight.top * layer.scaleY, localTight.bottom * layer.scaleY)
+            val tightB = maxOf(localTight.top * layer.scaleY, localTight.bottom * layer.scaleY)
+
+            if (layer is ImageLayer) {
+                val l = tightL - 24f
+                val r = tightR + 24f
+                val t = tightT - 24f
+                val b = tightB + 24f
+                if (localX in l..r && localY in t..b && isOpaqueImageHit(layer, localX, localY)) {
+                    return firstExpandedSmallHit ?: layer
                 }
-                return layer
+                continue
+            }
+
+            val isTightHit = localX in (tightL - 12f)..(tightR + 12f) &&
+                localY in (tightT - 12f)..(tightB + 12f)
+            if (isTightHit) return layer
+
+            var l = tightL - 24f
+            var r = tightR + 24f
+            var t = tightT - 24f
+            var b = tightB + 24f
+            if (isSmallExpandable) {
+                val curW = r - l
+                val curH = b - t
+                if (curW < minHit) {
+                    val extra = (minHit - curW) * 0.5f
+                    l -= extra; r += extra
+                }
+                if (curH < minHit) {
+                    val extra = (minHit - curH) * 0.5f
+                    t -= extra; b += extra
+                }
+            }
+            if (localX in l..r && localY in t..b) {
+                if (isSmallExpandable) {
+                    if (firstExpandedSmallHit == null) firstExpandedSmallHit = layer
+                } else {
+                    return firstExpandedSmallHit ?: layer
+                }
             }
         }
-        return null
+        return firstExpandedSmallHit
     }
 
     private fun drawBackground(
@@ -1790,7 +1924,10 @@ object CanvasRenderer {
                     is ArrowLayer -> drawArrowLayer(offC, layer)
                     else -> Unit
                 }
-                val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+                val drawPaint = scratch.paint.apply {
+                    reset()
+                    flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
                     alpha = (layer.opacity.coerceIn(0f, 1f) * 255f).roundToInt()
                 }
                 PerspectiveWarpEngine.drawBitmapWithPerspectiveOrWarp(
@@ -1916,7 +2053,8 @@ object CanvasRenderer {
             sx = (targetW / bw) * userScale
             sy = (targetH / bh) * userScale
         }
-        val m = Matrix()
+        val m = scratchDraw.get()?.matrix ?: Matrix()
+        m.reset()
         m.setScale(sx, sy)
         if (centered) {
             m.postTranslate(-(bw * sx) / 2f, -(bh * sy) / 2f)
@@ -2412,12 +2550,13 @@ object CanvasRenderer {
                     // Wait for preview without applying uniformly
                 }
             }
-            canvas.drawBitmap(
-                processed,
-                null,
-                RectF(-totalW / 2f, -totalH / 2f, totalW / 2f, totalH / 2f),
-                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            )
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+            val dst = scratch.rectF.apply { set(-totalW / 2f, -totalH / 2f, totalW / 2f, totalH / 2f) }
+            val p = scratch.paint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+            }
+            canvas.drawBitmap(processed, null, dst, p)
             if (isSync) {
                 locallyCreated?.takeIf { !it.isRecycled }?.recycle()
             }
@@ -3580,29 +3719,38 @@ object CanvasRenderer {
 
                 val totalW = layer.width.coerceAtLeast(1f) + padWorld * 2f
                 val totalH = layer.height.coerceAtLeast(1f) + padWorld * 2f
-                val compositeDst = RectF(-hw - padWorld, -hh - padWorld, hw + padWorld, hh + padWorld)
+                val compositeDst = scratch.rectF2.apply { set(-hw - padWorld, -hh - padWorld, hw + padWorld, hh + padWorld) }
 
                 if (!isSync) {
                     val cachedComposite = BitmapUtils.getProcessedLayer(compositeKey)
                     if (cachedComposite != null) {
+                        lastImageCompositeByLayerId[layer.id] = cachedComposite to RectF(compositeDst)
                         drawImageBitmapWithOptional3D(
                             canvas, cachedComposite, null, compositeDst, paint, layer.layer3d
                         )
-                        locallyOwnedBmp?.takeIf { !it.isRecycled }?.recycle()
                         return
                     }
-                    // Never call extractAlpha() on the UI thread during Canvas.draw!
-                    // Draw immediate fast proxy while Dispatchers.Default builds the exact alpha-contour composite.
-                    drawImageBitmapWithOptional3D(canvas, bmp, src, dst, paint, layer.layer3d)
+                    // Stale-while-revalidate: draw last valid composited bitmap (preserving shadow/stroke/overlay/corner)
+                    // while Dispatchers.Default builds the new composite so sliders never blink to raw/blank!
+                    val staleEntry = lastImageCompositeByLayerId[layer.id]?.takeIf { !it.first.isRecycled }
+                    if (staleEntry != null) {
+                        drawImageBitmapWithOptional3D(
+                            canvas, staleEntry.first, null, staleEntry.second, paint, layer.layer3d
+                        )
+                    } else {
+                        drawImageBitmapWithOptional3D(canvas, bmp, src, dst, paint, layer.layer3d)
+                    }
                     if (pendingComposites.putIfAbsent(compositeKey, true) == null) {
                         val bmpSnap = bmp
+                        val srcCopy = Rect(src)
+                        val dstSnap = RectF(compositeDst)
                         activeCompositeJobs[layer.id]?.cancel()
                         activeCompositeJobs[layer.id] = compositeScope.launch {
                             try {
-                                kotlinx.coroutines.delay(55)
+                                kotlinx.coroutines.delay(45)
                                 val built = buildImageCompositeBitmap(
                                     bmp = bmpSnap,
-                                    src = src,
+                                    src = srcCopy,
                                     layer = layer,
                                     crop = crop,
                                     cornerR = cornerR,
@@ -3613,6 +3761,7 @@ object CanvasRenderer {
                                     hasStroke = hasStroke
                                 )
                                 if (built != null && !built.isRecycled) {
+                                    lastImageCompositeByLayerId[layer.id] = built to dstSnap
                                     BitmapUtils.putProcessedLayer(compositeKey, built)
                                     BitmapUtils.notifyAsyncUpdate()
                                 }
@@ -4041,12 +4190,13 @@ object CanvasRenderer {
                     processed = finalBmp
                 }
             }
-            canvas.drawBitmap(
-                processed,
-                null,
-                RectF(-totalW / 2f, -totalH / 2f, totalW / 2f, totalH / 2f),
-                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            )
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+            val dst = scratch.rectF.apply { set(-totalW / 2f, -totalH / 2f, totalW / 2f, totalH / 2f) }
+            val p = scratch.paint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+            }
+            canvas.drawBitmap(processed, null, dst, p)
             if (isSync) {
                 locallyCreated?.takeIf { !it.isRecycled }?.recycle()
             }
@@ -4227,41 +4377,44 @@ object CanvasRenderer {
             drawDrawingStrokesRaw(sc, layer, hw, hh)
             val sil = strokesBmp.extractAlpha()
             if (hasShadow && !sil.isRecycled) {
-                val sp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+                val sp = scratch.shadowPaint.apply {
+                    reset()
+                    flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
                     color = layer.shadow.color
                     if (layer.shadow.blurRadius > 0.5f) {
                         maskFilter = BlurMaskFilter((layer.shadow.blurRadius * minOf(sx, sy)).coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
                     }
                 }
-                val dstS = RectF(
-                    tight.left - pad + layer.shadow.offsetX,
-                    tight.top - pad + layer.shadow.offsetY,
-                    tight.right + pad + layer.shadow.offsetX,
-                    tight.bottom + pad + layer.shadow.offsetY
-                )
+                val dstS = scratch.rectF.apply {
+                    set(
+                        tight.left - pad + layer.shadow.offsetX,
+                        tight.top - pad + layer.shadow.offsetY,
+                        tight.right + pad + layer.shadow.offsetX,
+                        tight.bottom + pad + layer.shadow.offsetY
+                    )
+                }
                 canvas.drawBitmap(sil, null, dstS, sp)
             }
             if (hasStroke && !sil.isRecycled) {
+                val scratch = scratchDraw.get() ?: ScratchDrawObjects()
                 val stPx = (layer.stroke.width * minOf(sx, sy)).coerceIn(1f, 96f)
                 val stPad = ceil(stPx).toInt().coerceIn(2, 100)
                 val contour = buildAlphaContourStrokeBitmap(sil, w, h, stPad, stPx, layer.stroke.color)
                 val extraW = stPad / sx
                 val extraH = stPad / sy
-                canvas.drawBitmap(
-                    contour,
-                    null,
-                    RectF(tight.left - pad - extraW, tight.top - pad - extraH, tight.right + pad + extraW, tight.bottom + pad + extraH),
-                    scratchDraw.get()?.paint ?: Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                )
+                val dstC = scratch.rectF.apply {
+                    set(tight.left - pad - extraW, tight.top - pad - extraH, tight.right + pad + extraW, tight.bottom + pad + extraH)
+                }
+                val p = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
+                canvas.drawBitmap(contour, null, dstC, p)
                 if (!contour.isRecycled) contour.recycle()
             }
             if (!sil.isRecycled) sil.recycle()
-            canvas.drawBitmap(
-                strokesBmp,
-                null,
-                RectF(tight.left - pad, tight.top - pad, tight.right + pad, tight.bottom + pad),
-                scratchDraw.get()?.paint ?: Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            )
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+            val dstB = scratch.rectF.apply { set(tight.left - pad, tight.top - pad, tight.right + pad, tight.bottom + pad) }
+            val pB = scratch.paint.apply { reset(); flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG }
+            canvas.drawBitmap(strokesBmp, null, dstB, pB)
             if (!strokesBmp.isRecycled) strokesBmp.recycle()
             return
         }
@@ -4888,13 +5041,15 @@ object CanvasRenderer {
                 path.close()
             }
             ShapeType.SEMI_CIRCLE -> {
-                path.addArc(RectF(left, top, right, top + h * 2f), 180f, 180f)
+                tmpRect.set(left, top, right, top + h * 2f)
+                path.addArc(tmpRect, 180f, 180f)
                 path.close()
             }
             ShapeType.QUARTER_CIRCLE -> {
                 path.moveTo(left, bottom)
                 path.lineTo(left, top)
-                path.arcTo(RectF(left - w, top, right, bottom + h), -90f, 90f, false)
+                tmpRect.set(left - w, top, right, bottom + h)
+                path.arcTo(tmpRect, -90f, 90f, false)
                 path.close()
             }
             ShapeType.RIGHT_TRIANGLE -> {
@@ -4995,22 +5150,24 @@ object CanvasRenderer {
             ShapeType.SPEECH_BUBBLE -> {
                 val bodyBottom = bottom - h * 0.22f
                 val r = minOf(w, bodyBottom - top) * 0.22f
-                path.addRoundRect(RectF(left, top, right, bodyBottom), r, r, Path.Direction.CW)
+                tmpRect.set(left, top, right, bodyBottom)
+                path.addRoundRect(tmpRect, r, r, Path.Direction.CW)
                 path.moveTo(left + w * 0.22f, bodyBottom - 2f)
                 path.lineTo(left + w * 0.14f, bottom)
                 path.lineTo(left + w * 0.40f, bodyBottom - 2f)
                 path.close()
             }
             ShapeType.CRESCENT -> {
-                val outer = Path().apply { addOval(RectF(left, top, right, bottom), Path.Direction.CW) }
-                val cut = Path().apply { addOval(RectF(left + w * 0.28f, top - h * 0.06f, right + w * 0.22f, bottom - h * 0.06f), Path.Direction.CW) }
+                val outer = scratch.path.apply { reset(); tmpRect.set(left, top, right, bottom); addOval(tmpRect, Path.Direction.CW) }
+                val cut = scratch.path2.apply { reset(); tmpRect.set(left + w * 0.28f, top - h * 0.06f, right + w * 0.22f, bottom - h * 0.06f); addOval(tmpRect, Path.Direction.CW) }
                 path.op(outer, cut, Path.Op.DIFFERENCE)
             }
             ShapeType.ARCH -> {
                 val archH = minOf(h * 0.5f, w * 0.5f)
                 path.moveTo(left, bottom)
                 path.lineTo(left, top + archH)
-                path.arcTo(RectF(left, top, right, top + archH * 2f), 180f, 180f, false)
+                tmpRect.set(left, top, right, top + archH * 2f)
+                path.arcTo(tmpRect, 180f, 180f, false)
                 path.lineTo(right, bottom)
                 path.close()
             }
@@ -5063,8 +5220,9 @@ object CanvasRenderer {
                     val sy = top + (config.startY ?: 0.5f) * bh
                     val ex = left + (config.endX ?: 1f) * bw
                     val ey = top + (config.endY ?: 0.5f) * bh
-                    val r = hypot(ex - sx, ey - sy).let { if (it.isFinite()) it else 12f }.coerceAtLeast(1f)
-                    RadialGradient(sx, sy, r, colors, positions, Shader.TileMode.CLAMP)
+                    val rawR = hypot(ex - sx, ey - sy)
+                    val r = if (rawR.isFinite() && rawR >= 2f) rawR else maxOf(bw, bh) * 0.68f
+                    RadialGradient(sx, sy, r.coerceAtLeast(1f), colors, positions, Shader.TileMode.CLAMP)
                 } else {
                     val cx = (left + right) / 2f
                     val cy = (top + bottom) / 2f

@@ -11,6 +11,9 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,6 +51,12 @@ object FontManager {
 
     // Generous LRU cache of 256 Typefaces so scrolling 2,000+ fonts stays 60 FPS with zero OOM
     private val typefaceLru = LruCache<String, Typeface>(256)
+    private val _fontRevision = MutableStateFlow(0)
+    val fontRevision: StateFlow<Int> = _fontRevision.asStateFlow()
+
+    fun notifyFontsChanged() {
+        _fontRevision.value = _fontRevision.value + 1
+    }
 
     val builtInFonts: List<FontEntry> = listOf(
         FontEntry("system:sans-bold", "Sans Bold", false, "Basic", languageCategory = "English", styleCategory = "Bold / Display"),
@@ -488,6 +497,8 @@ object FontManager {
     ): List<FontEntry> = withContext(BitmapUtils.decodeDispatcher) {
         val result = scanAllDeviceFontsBlocking(context, onProgress)
         saveCachedCustomFontsIndex(context, result)
+        fuzzyFontIndex = null
+        notifyFontsChanged()
         result
     }
 
@@ -703,6 +714,8 @@ object FontManager {
             }
             val key = "file:${outFile.absolutePath}"
             typefaceLru.put(key, tf)
+            fuzzyFontIndex = null
+            notifyFontsChanged()
             val cls = FontClassifier.classifyFile(outFile)
             FontEntry(
                 key = key,
@@ -745,6 +758,8 @@ object FontManager {
                                     if (tf != null) {
                                         val key = "file:${outFile.absolutePath}"
                                         typefaceLru.put(key, tf)
+                                        fuzzyFontIndex = null
+                                        notifyFontsChanged()
                                         val cls = FontClassifier.classifyFile(outFile)
                                         firstEntry = FontEntry(
                                             key = key,
@@ -799,7 +814,12 @@ object FontManager {
     }
 
     suspend fun loadTypefaceAsync(fontKey: String): Typeface = withContext(BitmapUtils.decodeDispatcher) {
-        resolveBaseTypeface(fontKey)
+        val wasCached = typefaceLru.get(fontKey) != null
+        val loaded = resolveBaseTypeface(fontKey)
+        if (!wasCached && typefaceLru.get(fontKey) != null) {
+            notifyFontsChanged()
+        }
+        loaded
     }
 
     fun getCachedBaseTypefaceOrNull(fontKey: String): Typeface? = typefaceLru.get(fontKey)
@@ -817,19 +837,27 @@ object FontManager {
 
     private fun resolveBaseTypeface(fontKey: String): Typeface {
         typefaceLru.get(fontKey)?.let { return it }
+        var cacheLoaded = true
         val loaded = when {
             fontKey.startsWith(ASSET_FONT_PREFIX) -> {
                 val relPath = fontKey.removePrefix(ASSET_FONT_PREFIX)
                 runCatching {
                     Typeface.createFromAsset(LumaLabApplication.instance.assets, relPath)
-                }.getOrDefault(Typeface.SANS_SERIF)
+                }.getOrElse {
+                    cacheLoaded = false
+                    Typeface.SANS_SERIF
+                }
             }
             fontKey.startsWith("file:") -> {
                 val path = fontKey.removePrefix("file:")
                 val f = File(path)
-                if (f.exists()) {
-                    loadFontFileSafe(LumaLabApplication.instance, f) ?: Typeface.SANS_SERIF
-                } else Typeface.SANS_SERIF
+                val tf = if (f.exists()) loadFontFileSafe(LumaLabApplication.instance, f) else null
+                if (tf != null) {
+                    tf
+                } else {
+                    cacheLoaded = false
+                    Typeface.SANS_SERIF
+                }
             }
             fontKey == "system:sans-bold" -> Typeface.create("sans-serif", Typeface.BOLD)
             fontKey == "system:sans" -> Typeface.SANS_SERIF
@@ -839,7 +867,9 @@ object FontManager {
             fontKey == "system:casual" -> Typeface.create("casual", Typeface.NORMAL)
             else -> Typeface.SANS_SERIF
         }
-        typefaceLru.put(fontKey, loaded)
+        if (cacheLoaded) {
+            typefaceLru.put(fontKey, loaded)
+        }
         return loaded
     }
 

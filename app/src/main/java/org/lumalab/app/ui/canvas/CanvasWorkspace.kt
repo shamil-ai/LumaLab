@@ -52,11 +52,14 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.lumalab.app.engine.BitmapUtils
+import org.lumalab.app.engine.BlendModeEngine
 import org.lumalab.app.engine.CanvasRenderer
 import org.lumalab.app.engine.EmbossEngine
+import org.lumalab.app.engine.FontManager
 import org.lumalab.app.engine.GpuTextureLimits
 import org.lumalab.app.engine.PerspectiveWarpEngine
 import org.lumalab.app.engine.PhotoshopFilterEngine
@@ -161,6 +164,7 @@ fun CanvasWorkspace(
     var preparedDragCache by remember(project.projectId) { mutableStateOf<CanvasRenderer.ThreeTierDragCache?>(null) }
     var dragCacheBuildJob by remember(project.projectId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var dragCacheUnavailable by remember { mutableStateOf(false) }
+    var commitSnapBitmap by remember(project.projectId) { mutableStateOf<AndroidBitmap?>(null) }
     var staticCanvasBitmap by remember(project.projectId) { mutableStateOf<AndroidBitmap?>(null) }
     var staticRenderKey by remember(project.projectId) { mutableStateOf<Any?>(null) }
     var zoomedStaticBitmap by remember(project.projectId) { mutableStateOf<AndroidBitmap?>(null) }
@@ -220,8 +224,14 @@ fun CanvasWorkspace(
     DisposableEffect(project.projectId) {
         onDispose {
             dragCacheBuildJob?.cancel()
+            val curDrag = dragCache
+            val curPrep = preparedDragCache
             dragCache = null
             preparedDragCache = null
+            curDrag?.recycle()
+            if (curPrep != null && curPrep !== curDrag) curPrep.recycle()
+            commitSnapBitmap?.let { if (!it.isRecycled) it.recycle() }
+            commitSnapBitmap = null
             staticCanvasBitmap = null
             staticRenderKey = null
             zoomedStaticBitmap = null
@@ -232,6 +242,7 @@ fun CanvasWorkspace(
 
     val density = LocalDensity.current
     val handleHitRadiusPx = with(density) { 30.dp.toPx() }
+    val minTouchTargetPx = with(density) { 44.dp.toPx() }
     val snapThresholdPx = with(density) { 10.dp.toPx() }
     val rulerThickPx = with(density) { 20.dp.toPx() }
     val rotateArcOffsetPx = with(density) { 28.dp.toPx() }
@@ -321,6 +332,7 @@ fun CanvasWorkspace(
     val filterRevision by PhotoshopFilterEngine.filterRevision.collectAsState()
     val embossRevision by EmbossEngine.embossRevision.collectAsState()
     val decodeRevision by BitmapUtils.decodeRevision.collectAsState()
+    val fontRevision by FontManager.fontRevision.collectAsState()
     val currentBaseScale by rememberUpdatedState(baseScale)
     val currentViewport by rememberUpdatedState(viewportSize)
 
@@ -339,6 +351,7 @@ fun CanvasWorkspace(
         filterRevision,
         embossRevision,
         decodeRevision,
+        fontRevision,
         hideTracedId
     ) {
         listOf(
@@ -352,15 +365,17 @@ fun CanvasWorkspace(
             filterRevision,
             embossRevision,
             decodeRevision,
+            fontRevision,
             hideTracedId
         )
     }
 
-    // Zero-GC ping-pong fast interactive buffers (720px during rapid slider drags -> crisp 1440/2048px on settle)
+    // Zero-GC 3-slot ring fast interactive buffers (720px during rapid slider drags -> crisp 1440/2048px on settle)
+    // Using 3 slots + checking `!== staticCanvasBitmap` guarantees we NEVER clear/mutate a currently displayed bitmap!
     var lastRenderTriggerMs by remember { mutableLongStateOf(0L) }
-    val fastBufPair = remember { arrayOfNulls<AndroidBitmap>(2) }
+    val fastBufRing = remember { arrayOfNulls<AndroidBitmap>(3) }
     var fastBufIdx by remember { mutableIntStateOf(0) }
-    val staticBufPair = remember { arrayOfNulls<AndroidBitmap>(2) }
+    val staticBufRing = remember { arrayOfNulls<AndroidBitmap>(3) }
     var staticBufIdx by remember { mutableIntStateOf(0) }
 
     // Async off-main-thread canvas compositing (60fps slider drags + crisp full-res settle)
@@ -374,18 +389,20 @@ fun CanvasWorkspace(
         } else project
 
         if (isRapidDrag) {
-            val slot = fastBufIdx and 1
+            var slot = fastBufIdx % 3
+            if (fastBufRing[slot] === staticCanvasBitmap) slot = (slot + 1) % 3
             fastBufIdx = slot + 1
+            val displayedSnap = staticCanvasBitmap
             val fastBmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 val maxSide = maxOf(renderProj.canvasWidth, renderProj.canvasHeight).coerceAtLeast(1)
                 val cap = 720f
                 val s = (cap / maxSide).coerceAtMost(1f)
                 val bw = (renderProj.canvasWidth * s).roundToInt().coerceAtLeast(32)
                 val bh = (renderProj.canvasHeight * s).roundToInt().coerceAtLeast(32)
-                var reuse = fastBufPair[slot]
-                if (reuse == null || reuse.isRecycled || reuse.width != bw || reuse.height != bh) {
+                var reuse = fastBufRing[slot]
+                if (reuse == null || reuse.isRecycled || reuse.width != bw || reuse.height != bh || reuse === displayedSnap) {
                     reuse = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
-                    fastBufPair[slot] = reuse
+                    fastBufRing[slot] = reuse
                 }
                 val off = android.graphics.Canvas(reuse)
                 off.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
@@ -393,13 +410,16 @@ fun CanvasWorkspace(
                 CanvasRenderer.renderProject(off, renderProj, synchronous = false)
                 reuse
             }
+            coroutineContext.ensureActive()
             staticCanvasBitmap = fastBmp
             staticRenderKey = renderContentKey
             delay(180)
         }
 
-        val settleSlot = staticBufIdx and 1
+        var settleSlot = staticBufIdx % 3
+        if (staticBufRing[settleSlot] === staticCanvasBitmap) settleSlot = (settleSlot + 1) % 3
         staticBufIdx = settleSlot + 1
+        val displayedSnap = staticCanvasBitmap
         val builtBmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val maxSide = maxOf(renderProj.canvasWidth, renderProj.canvasHeight).coerceAtLeast(1)
             val adaptiveCap = if (BitmapUtils.isLowRamDevice) 1440 else 2048
@@ -407,10 +427,10 @@ fun CanvasWorkspace(
             val s = (cap / maxSide).coerceAtMost(1f)
             val bw = (renderProj.canvasWidth * s).roundToInt().coerceAtLeast(32)
             val bh = (renderProj.canvasHeight * s).roundToInt().coerceAtLeast(32)
-            var offBmp = staticBufPair[settleSlot]
-            if (offBmp == null || offBmp.isRecycled || offBmp.width != bw || offBmp.height != bh) {
+            var offBmp = staticBufRing[settleSlot]
+            if (offBmp == null || offBmp.isRecycled || offBmp.width != bw || offBmp.height != bh || offBmp === displayedSnap) {
                 offBmp = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
-                staticBufPair[settleSlot] = offBmp
+                staticBufRing[settleSlot] = offBmp
             }
             val off = android.graphics.Canvas(offBmp)
             off.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
@@ -425,6 +445,7 @@ fun CanvasWorkspace(
             )
             offBmp
         }
+        coroutineContext.ensureActive()
         staticCanvasBitmap = builtBmp
         staticRenderKey = renderContentKey
     }
@@ -482,7 +503,9 @@ fun CanvasWorkspace(
     LaunchedEffect(project.selectedLayerId, renderContentKey, isZoomMode, isDrawMode) {
         val selId = project.selectedLayerId
         if (selId == null || isZoomMode || isDrawMode) {
+            val oldPrep = preparedDragCache
             preparedDragCache = null
+            if (oldPrep != null && oldPrep !== dragCache) oldPrep.recycle()
             return@LaunchedEffect
         }
         delay(120)
@@ -503,7 +526,11 @@ fun CanvasWorkspace(
             }.getOrNull()
         }
         if (built != null) {
+            val oldPrep = preparedDragCache
             preparedDragCache = built
+            if (oldPrep != null && oldPrep !== dragCache && oldPrep !== built) {
+                oldPrep.recycle()
+            }
         }
     }
 
@@ -1024,9 +1051,10 @@ fun CanvasWorkspace(
 
                     val downCanvas = toCanvas(downScreen)
 
-                    // 2. Check Layer hit
+                    // 2. Check Layer hit (with >=44.dp canvas-space expansion for small TextLayer & ShapeLayer items)
                     if (mode == ActiveHandle.NONE) {
-                        val hit = CanvasRenderer.hitTestLayer(proj.layers, downCanvas.x, downCanvas.y)
+                        val minHitCanvas = (minTouchTargetPx / currentScale.coerceAtLeast(0.05f)).coerceAtLeast(44f)
+                        val hit = CanvasRenderer.hitTestLayer(proj.layers, downCanvas.x, downCanvas.y, minHitCanvas)
                         if (hit != null) {
                             onSelectLayer(hit.id)
                             mode = ActiveHandle.MOVE
@@ -1116,6 +1144,49 @@ fun CanvasWorkspace(
                         mode == ActiveHandle.RESIZE_CORNER || mode == ActiveHandle.RESIZE_LEFT ||
                         mode == ActiveHandle.RESIZE_RIGHT || mode == ActiveHandle.RESIZE_BOTTOM
 
+                    var pointerActive = true
+                    // Pre-warm Split-Layer Drag Cache on pointer-down, and activate only when actual drag movement starts (moved == true)
+                    if (isDirectTransformMode && target != null && !target.isLocked) {
+                        dragCacheUnavailable = false
+                        val warm = preparedDragCache
+                        if (warm == null || warm.layerId != target.id ||
+                            warm.belowBitmap.isRecycled || warm.aboveBitmap.isRecycled || warm.activeBitmap.isRecycled
+                        ) {
+                            dragCache = null
+                            dragCacheBuildJob?.cancel()
+                            val projSnap = proj
+                            val targetSnap = target
+                            dragCacheBuildJob = scope.launch {
+                                val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    runCatching {
+                                        val cap = if (BitmapUtils.isLowRamDevice) {
+                                            if (targetSnap is TextLayer) 1440 else 1080
+                                        } else {
+                                            if (targetSnap is TextLayer) 2048 else 1440
+                                        }
+                                        CanvasRenderer.buildThreeTierDragCache(
+                                            projSnap,
+                                            targetSnap.id,
+                                            cap
+                                        )
+                                    }.getOrNull()
+                                }
+                                if (built != null) {
+                                    val oldPrep = preparedDragCache
+                                    preparedDragCache = built
+                                    if (pointerActive && liveGestureLayerId == targetSnap.id) {
+                                        dragCache = built
+                                    }
+                                    if (oldPrep != null && oldPrep !== dragCache && oldPrep !== built) {
+                                        oldPrep.recycle()
+                                    }
+                                } else if (pointerActive && liveGestureLayerId == targetSnap.id) {
+                                    dragCacheUnavailable = true
+                                }
+                            }
+                        }
+                    }
+
                     val cornerAnchorCanvas: Offset?
                     val cornerDiagVec: Offset
                     val cornerDiagLenSq: Float
@@ -1184,34 +1255,11 @@ fun CanvasWorkspace(
                                     liveTextWidth = if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer) startWidth else 0f
                                     liveTextHeight = if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer) startTextHeight else 0f
                                     liveGestureLayerId = target.id
-                                    dragCacheUnavailable = false
                                     val warm = preparedDragCache
-                                    if (warm != null && warm.layerId == target.id && !warm.belowBitmap.isRecycled && !warm.activeBitmap.isRecycled) {
+                                    if (warm != null && warm.layerId == target.id &&
+                                        !warm.belowBitmap.isRecycled && !warm.aboveBitmap.isRecycled && !warm.activeBitmap.isRecycled
+                                    ) {
                                         dragCache = warm
-                                    } else {
-                                        dragCache = null
-                                        dragCacheBuildJob?.cancel()
-                                        val projSnap = proj
-                                        val targetSnap = target
-                                        dragCacheBuildJob = scope.launch {
-                                            val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                                runCatching {
-                                                    CanvasRenderer.buildThreeTierDragCache(
-                                                        projSnap,
-                                                        targetSnap.id,
-                                                        if (targetSnap is TextLayer) 1440 else 1080
-                                                    )
-                                                }.getOrNull()
-                                            }
-                                            if (liveGestureLayerId == targetSnap.id) {
-                                                if (built != null) {
-                                                    dragCache = built
-                                                    preparedDragCache = built
-                                                } else {
-                                                    dragCacheUnavailable = true
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -1738,6 +1786,7 @@ fun CanvasWorkspace(
                         freeformPenNormPts = emptyList()
                     }
                     } finally {
+                        pointerActive = false
                         isZoomPanGestureActive = false
                         liveBrushPointerScreen = null
                         snapVerticalPos = null
@@ -1759,14 +1808,70 @@ fun CanvasWorkspace(
                                 onEndGesture()
                             }
                             liveGestureLayerId = null
+                            val committedTextW = liveTextWidth
+                            val committedTextH = liveTextHeight
                             liveTextWidth = 0f
                             liveTextHeight = 0f
                             dragCacheBuildJob?.cancel()
+                            val activeCacheToDispose = dragCache
+                            val prepCacheToDispose = preparedDragCache
+                            if (moved && target != null && activeCacheToDispose != null &&
+                                !activeCacheToDispose.belowBitmap.isRecycled &&
+                                !activeCacheToDispose.aboveBitmap.isRecycled &&
+                                !activeCacheToDispose.activeBitmap.isRecycled
+                            ) {
+                                val bw = activeCacheToDispose.belowBitmap.width.coerceAtLeast(32)
+                                val bh = activeCacheToDispose.belowBitmap.height.coerceAtLeast(32)
+                                var snapBmp = commitSnapBitmap
+                                if (snapBmp == null || snapBmp.isRecycled || snapBmp.width != bw || snapBmp.height != bh) {
+                                    snapBmp?.let { if (!it.isRecycled) it.recycle() }
+                                    snapBmp = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
+                                    commitSnapBitmap = snapBmp
+                                }
+                                val sc = android.graphics.Canvas(snapBmp)
+                                sc.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+                                sc.scale(
+                                    bw.toFloat() / proj.canvasWidth.coerceAtLeast(1),
+                                    bh.toFloat() / proj.canvasHeight.coerceAtLeast(1)
+                                )
+                                if (committedTextW > 0f && target is TextLayer) {
+                                    CanvasRenderer.renderWithDragCacheLiveLayer(
+                                        sc,
+                                        proj,
+                                        activeCacheToDispose,
+                                        target.copy(x = liveX, y = liveY, width = committedTextW, height = committedTextH)
+                                    )
+                                } else if (target is TextLayer && !target.psFilter.isGlassLiquid() && !BlendModeEngine.requiresPixelBuffer(target.blendMode)) {
+                                    CanvasRenderer.renderWithDragCacheLiveLayer(
+                                        sc,
+                                        proj,
+                                        activeCacheToDispose,
+                                        target.withTransform(liveX, liveY, liveScaleX, liveScaleY, liveRotation)
+                                    )
+                                } else {
+                                    CanvasRenderer.renderWithDragCache(
+                                        sc,
+                                        proj,
+                                        activeCacheToDispose,
+                                        liveX,
+                                        liveY,
+                                        liveScaleX,
+                                        liveScaleY,
+                                        liveRotation
+                                    )
+                                }
+                                staticCanvasBitmap = snapBmp
+                            }
                             dragCache = null
                             dragCacheUnavailable = false
                             if (moved) {
                                 preparedDragCache = null
-                                staticCanvasBitmap = null
+                                activeCacheToDispose?.recycle()
+                                if (prepCacheToDispose != null && prepCacheToDispose !== activeCacheToDispose) {
+                                    prepCacheToDispose.recycle()
+                                }
+                            } else if (activeCacheToDispose != null && activeCacheToDispose !== prepCacheToDispose) {
+                                activeCacheToDispose.recycle()
                             }
                         } else if (shouldBatchNonTransform) {
                             onEndGesture()
@@ -1840,6 +1945,8 @@ fun CanvasWorkspace(
             embossRevision
             @Suppress("UNUSED_EXPRESSION")
             decodeRevision
+            @Suppress("UNUSED_EXPRESSION")
+            fontRevision
             val activeDragCache = dragCache
             val activeLiveId = liveGestureLayerId
             drawIntoCanvas { composeCanvas ->
@@ -1848,37 +1955,63 @@ fun CanvasWorkspace(
                 native.translate(artboardOrigin.x, artboardOrigin.y)
                 native.scale(totalScale, totalScale)
                 if (activeLiveId != null && liveTextWidth > 0f) {
-                    val renderProject = project.copy(
-                        layers = project.layers.map { l ->
-                            if (l.id == activeLiveId && l is TextLayer) {
-                                l.copy(x = liveX, y = liveY, width = liveTextWidth, height = liveTextHeight)
-                            } else l
-                        }
-                    )
-                    CanvasRenderer.renderProject(native, renderProject)
+                    val liveTextLayer = project.layers.firstOrNull { it.id == activeLiveId } as? TextLayer
+                    if (activeDragCache != null && liveTextLayer != null) {
+                        CanvasRenderer.renderWithDragCacheLiveLayer(
+                            canvas = native,
+                            state = project,
+                            cache = activeDragCache,
+                            liveLayer = liveTextLayer.copy(x = liveX, y = liveY, width = liveTextWidth, height = liveTextHeight)
+                        )
+                    } else {
+                        val renderProject = project.copy(
+                            layers = project.layers.map { l ->
+                                if (l.id == activeLiveId && l is TextLayer) {
+                                    l.copy(x = liveX, y = liveY, width = liveTextWidth, height = liveTextHeight)
+                                } else l
+                            }
+                        )
+                        CanvasRenderer.renderProject(native, renderProject)
+                    }
                 } else if (activeDragCache != null && activeLiveId != null) {
-                    CanvasRenderer.renderWithDragCache(
-                        canvas = native,
-                        state = project,
-                        cache = activeDragCache,
-                        liveX = liveX,
-                        liveY = liveY,
-                        liveScaleX = liveScaleX,
-                        liveScaleY = liveScaleY,
-                        liveRotation = liveRotation
-                    )
+                    val activeText = project.layers.firstOrNull { it.id == activeLiveId } as? TextLayer
+                    if (activeText != null && !activeText.psFilter.isGlassLiquid() && !BlendModeEngine.requiresPixelBuffer(activeText.blendMode)) {
+                        CanvasRenderer.renderWithDragCacheLiveLayer(
+                            canvas = native,
+                            state = project,
+                            cache = activeDragCache,
+                            liveLayer = activeText.withTransform(liveX, liveY, liveScaleX, liveScaleY, liveRotation)
+                        )
+                    } else {
+                        CanvasRenderer.renderWithDragCache(
+                            canvas = native,
+                            state = project,
+                            cache = activeDragCache,
+                            liveX = liveX,
+                            liveY = liveY,
+                            liveScaleX = liveScaleX,
+                            liveScaleY = liveScaleY,
+                            liveRotation = liveRotation
+                        )
+                    }
                 } else if (activeLiveId != null) {
-                    val renderProject = project.copy(
-                        layers = project.layers.map { l ->
-                            if (l.id == activeLiveId) l.withTransform(liveX, liveY, liveScaleX, liveScaleY, liveRotation) else l
-                        }
-                    )
-                    CanvasRenderer.renderProject(
-                        canvas = native,
-                        state = renderProject,
-                        bitmapMaxDim = 1080,
-                        synchronous = false
-                    )
+                    val bmp = staticCanvasBitmap
+                    if (!dragCacheUnavailable && bmp != null && !bmp.isRecycled) {
+                        scratchRectF.set(0f, 0f, project.canvasWidth.toFloat(), project.canvasHeight.toFloat())
+                        GpuTextureLimits.drawTiledBitmap(native, bmp, scratchRectF, staticBlitPaint, scratchRect, scratchTileDstRectF)
+                    } else {
+                        val renderProject = project.copy(
+                            layers = project.layers.map { l ->
+                                if (l.id == activeLiveId) l.withTransform(liveX, liveY, liveScaleX, liveScaleY, liveRotation) else l
+                            }
+                        )
+                        CanvasRenderer.renderProject(
+                            canvas = native,
+                            state = renderProject,
+                            bitmapMaxDim = 1080,
+                            synchronous = false
+                        )
+                    }
                 } else {
                     @Suppress("UNUSED_EXPRESSION")
                     refinedZoomRevision

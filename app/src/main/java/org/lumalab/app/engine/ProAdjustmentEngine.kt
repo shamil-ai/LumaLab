@@ -138,8 +138,6 @@ object ProAdjustmentEngine {
                                 lastReadyByTarget[layerId] = hiOut
                                 lastReadyKeyByTarget[layerId] = cacheKey
                                 _previewRevision.value = _previewRevision.value + 1
-                            } else if (!hiOut.isRecycled && hiOut !== hiBase) {
-                                hiOut.recycle()
                             }
                         }
                     }
@@ -182,8 +180,6 @@ object ProAdjustmentEngine {
                         lastReadyByTarget[layerId] = processed
                         lastReadyKeyByTarget[layerId] = cacheKey
                         _previewRevision.value = _previewRevision.value + 1
-                    } else if (!processed.isRecycled && processed !== srcBase) {
-                        processed.recycle()
                     }
                 } finally {
                     pendingKeys.remove(layerId, cacheKey)
@@ -199,23 +195,24 @@ object ProAdjustmentEngine {
         renderBaseBitmap: () -> Bitmap,
         adjustments: ProAdjustments
     ): Bitmap? {
+        val targetKey = "__global__|$cacheKey"
         val fullKey = "global|$cacheKey|${adjustments.hashCode()}"
         val hiResKey = "hi|$fullKey"
         adjustedCache.get(hiResKey)?.takeIf { !it.isRecycled }?.let {
-            lastReadyByTarget["__global__"] = it
-            lastReadyKeyByTarget["__global__"] = fullKey
+            lastReadyByTarget[targetKey] = it
+            lastReadyKeyByTarget[targetKey] = fullKey
             return it
         }
         adjustedCache.get(fullKey)?.takeIf { !it.isRecycled }?.let {
-            lastReadyByTarget["__global__"] = it
-            lastReadyKeyByTarget["__global__"] = fullKey
+            lastReadyByTarget[targetKey] = it
+            lastReadyKeyByTarget[targetKey] = fullKey
             return it
         }
 
         // Ultra-fast 60fps synchronous path using cached 480px pixels + debounced 1280px crisp upgrade
         if (isFastPerPixelOnly(adjustments)) {
-            activeJobs.remove("__global__")?.cancel()
-            pendingKeys["__global__"] = fullKey
+            activeJobs.remove(targetKey)?.cancel()
+            pendingKeys[targetKey] = fullKey
             val fastBaseKey = "globalFast480|$cacheKey"
             val baseEntry = getOrBuildFastBasePixels(fastBaseKey, {
                 val rendered = renderBaseBitmap()
@@ -227,13 +224,13 @@ object ProAdjustmentEngine {
                 val fastBmp = renderFastPerPixelFromCachedBase(baseEntry, adjustments)
                 if (!fastBmp.isRecycled) {
                     adjustedCache.put(fullKey, fastBmp)
-                    lastReadyByTarget["__global__"] = fastBmp
-                    lastReadyKeyByTarget["__global__"] = fullKey
+                    lastReadyByTarget[targetKey] = fastBmp
+                    lastReadyKeyByTarget[targetKey] = fullKey
 
-                    hiResJobs["__global__"]?.cancel()
-                    hiResJobs["__global__"] = engineScope.launch {
+                    hiResJobs[targetKey]?.cancel()
+                    hiResJobs[targetKey] = engineScope.launch {
                         delay(220)
-                        if (!isActive || pendingKeys["__global__"] != fullKey) return@launch
+                        if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
                         val baseKey = "base|$cacheKey"
                         val hiBase = basePreviewCache.get(baseKey)?.takeIf { !it.isRecycled } ?: run {
                             val rendered = renderBaseBitmap()
@@ -243,15 +240,13 @@ object ProAdjustmentEngine {
                             if (!safeBase.isRecycled) basePreviewCache.put(baseKey, safeBase)
                             safeBase
                         }
-                        if (!isActive || hiBase.isRecycled || pendingKeys["__global__"] != fullKey) return@launch
+                        if (!isActive || hiBase.isRecycled || pendingKeys[targetKey] != fullKey) return@launch
                         val hiOut = applyAdjustments(hiBase, adjustments, maxDim = 1280)
-                        if (isActive && pendingKeys["__global__"] == fullKey && !hiOut.isRecycled) {
+                        if (isActive && pendingKeys[targetKey] == fullKey && !hiOut.isRecycled) {
                             adjustedCache.put(hiResKey, hiOut)
-                            lastReadyByTarget["__global__"] = hiOut
-                            lastReadyKeyByTarget["__global__"] = fullKey
+                            lastReadyByTarget[targetKey] = hiOut
+                            lastReadyKeyByTarget[targetKey] = fullKey
                             _previewRevision.value = _previewRevision.value + 1
-                        } else if (!hiOut.isRecycled && hiOut !== hiBase) {
-                            hiOut.recycle()
                         }
                     }
                     return fastBmp
@@ -259,37 +254,28 @@ object ProAdjustmentEngine {
             }
         }
 
-        if (pendingKeys["__global__"] != fullKey) {
-            pendingKeys["__global__"] = fullKey
-            activeJobs["__global__"]?.cancel()
-            hiResJobs.remove("__global__")?.cancel()
-            activeJobs["__global__"] = engineScope.launch {
+        if (pendingKeys[targetKey] != fullKey) {
+            pendingKeys[targetKey] = fullKey
+            activeJobs[targetKey]?.cancel()
+            hiResJobs.remove(targetKey)?.cancel()
+            activeJobs[targetKey] = engineScope.launch {
                 try {
                     delay(20)
-                    if (!isActive || pendingKeys["__global__"] != fullKey) return@launch
+                    if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
                     val baseBmp = renderBaseBitmap()
                     val processed = applyAdjustments(baseBmp, adjustments, maxDim = 1024)
-                    if (processed !== baseBmp && !baseBmp.isRecycled) {
-                        baseBmp.recycle()
-                    }
-                    if (isActive && pendingKeys["__global__"] == fullKey && !processed.isRecycled) {
+                    if (isActive && pendingKeys[targetKey] == fullKey && !processed.isRecycled) {
                         adjustedCache.put(fullKey, processed)
-                        lastReadyByTarget["__global__"] = processed
-                        lastReadyKeyByTarget["__global__"] = fullKey
+                        lastReadyByTarget[targetKey] = processed
+                        lastReadyKeyByTarget[targetKey] = fullKey
                         _previewRevision.value = _previewRevision.value + 1
-                    } else if (!processed.isRecycled) {
-                        processed.recycle()
                     }
                 } finally {
-                    pendingKeys.remove("__global__", fullKey)
+                    pendingKeys.remove(targetKey, fullKey)
                 }
             }
         }
-        return if (lastReadyKeyByTarget["__global__"] == fullKey) {
-            lastReadyByTarget["__global__"]?.takeIf { !it.isRecycled }
-        } else {
-            null
-        }
+        return lastReadyByTarget[targetKey]?.takeIf { !it.isRecycled }
     }
 
     fun applyLayerPipeline(

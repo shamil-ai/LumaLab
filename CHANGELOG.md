@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.1] - 2026-12-21
+
+### Fixed & Improved
+- **Zero-Blink Async Rendering:** Added Stale-While-Revalidate bitmap caching across `ProAdjustmentEngine`, `PhotoshopFilterEngine`, `EmbossEngine`, and `BitmapUtils` so Images, Stickers, Text, and Shapes never blink or disappear while adjusting sliders.
+- **Ultra-Smooth My Projects Scrolling:** Added disk + LRU thumbnail caching, bounded IO decoding with cancellation on fast fling, and damped smooth scrolling for 1,200+ projects.
+- **Split-Layer Canvas Drag Cache & Small-Text Hit-Testing:** Eliminated multi-layer drag stutter and expanded touch hit-boxes for small text/shape layers.
+- **Disappearing Arabic / `.plp` Text Fix:** Fixed async font invalidation and active-layer rendering during selection and drag.
+- **Instant Project Loading Overlay:** Added a centered circular loading indicator when opening large `.ai`, `.psd`, `.plp`, `.lb`, and `.svg` files.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

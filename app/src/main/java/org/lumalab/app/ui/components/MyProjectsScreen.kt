@@ -1,21 +1,21 @@
 package org.lumalab.app.ui.components
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Animatable
-
 import android.graphics.Bitmap
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,9 +63,67 @@ import org.lumalab.app.ui.icons.LumaLabIcons
 import org.lumalab.app.ui.theme.FlatHDivider
 import org.lumalab.app.ui.theme.LumaColors
 import org.lumalab.app.ui.theme.PixelLabDialogBox
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlin.math.abs
+
+private val RowCardShape = RoundedCornerShape(8.dp)
+private val ThumbBoxShape = RoundedCornerShape(6.dp)
+private val BadgeShape = RoundedCornerShape(4.dp)
+private val RowCardBg = Color(0xFF151518)
+private val RowCardSelectedBg = Color(0xFF16243A)
+private val RowCardBorder = Color(0xFF26262C)
+private val RowCardSelectedBorder = Color(0xFF2680EB)
+private val ThumbBoxBg = Color(0xFF0E0E10)
+private val ThumbBoxBorder = Color(0xFF2C2C34)
+private val RowTitleMuted = Color(0xFF475569)
+private val RowDateColor = Color(0xFF71717A)
+private val RowRenameTint = Color(0xFF94A3B8)
+private val RowShareTint = Color(0xFFE2E8F0)
+private val RowDeleteActiveTint = Color(0xFFEF4444)
+private val RowDeleteMutedTint = Color(0xFF64748B)
+private val RowCheckBg = Color(0xFF232328)
+private val RowCheckBorder = Color(0xFF52525B)
+private val ListContentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+
+private fun sourceBadgeBg(source: ProjectSource): Color = when (source) {
+    ProjectSource.LUMALAB -> Color(0xFF1E3A5F)
+    ProjectSource.PIXELLAB -> Color(0xFF27272A)
+    ProjectSource.PHOTOSHOP -> Color(0xFF001E36)
+    ProjectSource.ILLUSTRATOR -> Color(0xFF331800)
+    ProjectSource.VECTOR -> Color(0xFF064E3B)
+}
+
+private fun sourceBadgeFg(source: ProjectSource): Color = when (source) {
+    ProjectSource.LUMALAB -> Color(0xFF60A5FA)
+    ProjectSource.PIXELLAB -> Color(0xFFA1A1AA)
+    ProjectSource.PHOTOSHOP -> Color(0xFF31A8FF)
+    ProjectSource.ILLUSTRATOR -> Color(0xFFFF9A00)
+    ProjectSource.VECTOR -> Color(0xFF34D399)
+}
+
+@Composable
+private fun rememberSmoothDampedFlingBehavior(): FlingBehavior {
+    val decaySpec = remember { exponentialDecay<Float>(frictionMultiplier = 1.65f) }
+    return remember(decaySpec) {
+        object : FlingBehavior {
+            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                if (abs(initialVelocity) <= 1f) return initialVelocity
+                var velocityLeft = initialVelocity
+                var lastValue = 0f
+                val anim = AnimationState(initialValue = 0f, initialVelocity = initialVelocity * 0.88f)
+                anim.animateDecay(decaySpec) {
+                    val delta = value - lastValue
+                    val consumed = scrollBy(delta)
+                    lastValue = value
+                    velocityLeft = this.velocity
+                    if (abs(delta - consumed) > 0.5f) {
+                        cancelAnimation()
+                    }
+                }
+                return velocityLeft
+            }
+        }
+    }
+}
 
 private enum class MyProjectsSort(val label: String) {
     DATE_DESC("Date descending"),
@@ -90,6 +148,8 @@ fun MyProjectsScreen(
     projects: List<SavedProjectMeta>,
     hasStorageAccess: Boolean,
     isScanning: Boolean = false,
+    isOpeningProject: Boolean = false,
+    openingProjectName: String? = null,
     onRefresh: () -> Unit,
     onRequestStorageAccess: () -> Unit,
     onLoadPreset: (String) -> Unit,
@@ -159,10 +219,11 @@ fun MyProjectsScreen(
             MyProjectsSort.NAME_DESC -> byQuery.sortedByDescending { it.projectName.lowercase() }
             MyProjectsSort.NAME_ASC -> byQuery.sortedBy { it.projectName.lowercase() }
         }
-        sorted.distinctBy { it.fileName }
+        sorted.distinctBy { it.path }
     }
 
-    val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()) }
+    val listState = rememberLazyListState()
+    val flingBehavior = rememberSmoothDampedFlingBehavior()
 
     LumaFullScreenScaffoldOverlay(
         onBack = {
@@ -510,196 +571,45 @@ fun MyProjectsScreen(
                     }
                 }
             } else {
-                val listState = rememberLazyListState()
                 LazyColumn(
                     state = listState,
+                    flingBehavior = flingBehavior,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    contentPadding = ListContentPadding,
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(displayed, key = { it.fileName }, contentType = { "project_row" }) { meta ->
-                        val thumbKey = "${meta.fileName}@${meta.updatedAtMs}"
-                        val cachedThumb = remember(thumbKey) { MyProjectsRepository.getCachedThumbnailSync(meta) }
-                        val thumbBmp by produceState<Bitmap?>(initialValue = cachedThumb, key1 = thumbKey) {
-                            if (value == null) {
-                                value = MyProjectsRepository.loadThumbnail(context, meta)
-                            }
-                        }
-                        val thumbImgBmp = remember(thumbBmp) { thumbBmp?.takeIf { !it.isRecycled }?.asImageBitmap() }
+                    items(
+                        items = displayed,
+                        key = { it.path },
+                        contentType = { "project_row" }
+                    ) { meta ->
                         val isChecked = selectedKeys[meta.fileName] == true
-                        val rowReveal = remember(meta.fileName) { Animatable(0f) }
-                        LaunchedEffect(meta.fileName) {
-                            rowReveal.animateTo(1f, animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    val v = rowReveal.value
-                                    alpha = 0.55f + 0.45f * v
-                                    val sc = 0.975f + 0.025f * v
-                                    scaleX = sc
-                                    scaleY = sc
-                                    translationY = (1f - v) * 10f
-                                }
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isChecked) Color(0xFF16243A) else Color(0xFF151518))
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isChecked) Color(0xFF2680EB) else Color(0xFF26262C),
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .combinedClickable(
-                                    onClick = {
-                                        if (isMultiSelectMode) {
-                                            selectedKeys[meta.fileName] = !isChecked
-                                        } else {
-                                            onLoadPreset(meta.fileName)
-                                        }
-                                    },
-                                    onLongClick = {
-                                        if (!isMultiSelectMode) {
-                                            isMultiSelectMode = true
-                                            selectedKeys[meta.fileName] = true
-                                        }
-                                    }
-                                )
-                                .padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (isMultiSelectMode) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isChecked) Color(0xFF2680EB) else Color(0xFF232328))
-                                        .border(1.dp, if (isChecked) Color(0xFF2680EB) else Color(0xFF52525B), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isChecked) {
-                                        Icon(Icons.Default.Check, "Selected", tint = Color.White, modifier = Modifier.size(14.dp))
-                                    }
-                                }
-                            }
-
-                            // Left: Square project thumbnail preview
-                            Box(
-                                modifier = Modifier
-                                    .size(62.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF0E0E10))
-                                    .border(1.dp, Color(0xFF2C2C34), RoundedCornerShape(6.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val imgBmp = thumbImgBmp
-                                if (imgBmp != null) {
-                                    Image(
-                                        bitmap = imgBmp,
-                                        contentDescription = meta.projectName,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                        ProjectListRow(
+                            meta = meta,
+                            isMultiSelectMode = isMultiSelectMode,
+                            isChecked = isChecked,
+                            onRowClick = {
+                                if (isOpeningProject) return@ProjectListRow
+                                if (isMultiSelectMode) {
+                                    selectedKeys[meta.fileName] = !isChecked
                                 } else {
-                                    Text(
-                                        text = meta.projectName.take(2).uppercase(),
-                                        color = Color(0xFF475569),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    onLoadPreset(meta.fileName)
                                 }
-                            }
-
-                            // Center: Project name in white text + metadata + Rename
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = meta.projectName,
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .clickable {
-                                                renameInput = meta.projectName
-                                                renameError = null
-                                                pendingRename = meta
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Default.Edit, "Rename", tint = Color(0xFF94A3B8), modifier = Modifier.size(13.dp))
-                                    }
+                            },
+                            onRowLongClick = {
+                                if (!isMultiSelectMode) {
+                                    isMultiSelectMode = true
+                                    selectedKeys[meta.fileName] = true
                                 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    val (badgeBg, badgeFg) = when (meta.source) {
-                                        ProjectSource.LUMALAB -> Color(0xFF1E3A5F) to Color(0xFF60A5FA)
-                                        ProjectSource.PIXELLAB -> Color(0xFF27272A) to Color(0xFFA1A1AA)
-                                        ProjectSource.PHOTOSHOP -> Color(0xFF001E36) to Color(0xFF31A8FF)
-                                        ProjectSource.ILLUSTRATOR -> Color(0xFF331800) to Color(0xFFFF9A00)
-                                        ProjectSource.VECTOR -> Color(0xFF064E3B) to Color(0xFF34D399)
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(badgeBg)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                                    ) {
-                                        Text(
-                                            text = meta.source.label,
-                                            color = badgeFg,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Text(
-                                        text = remember(meta.updatedAtMs) { dateFormatter.format(Date(meta.updatedAtMs)) },
-                                        color = Color(0xFF71717A),
-                                        fontSize = 10.sp,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            // Right: Share (.plp) and Delete icon buttons
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { pendingShare = meta },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(Icons.Default.Share, "Share", tint = Color(0xFFE2E8F0), modifier = Modifier.size(17.dp))
-                                }
-                                IconButton(
-                                    onClick = { pendingDelete = meta },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        "Delete",
-                                        tint = if (meta.source == ProjectSource.LUMALAB) Color(0xFFEF4444) else Color(0xFF64748B),
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
-                            }
-                        }
+                            },
+                            onRequestRename = {
+                                renameInput = meta.projectName
+                                renameError = null
+                                pendingRename = meta
+                            },
+                            onRequestShare = { pendingShare = meta },
+                            onRequestDelete = { pendingDelete = meta }
+                        )
                     }
                 }
             }
@@ -1016,6 +926,164 @@ fun MyProjectsScreen(
                         }
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ProjectListRow(
+    meta: SavedProjectMeta,
+    isMultiSelectMode: Boolean,
+    isChecked: Boolean,
+    onRowClick: () -> Unit,
+    onRowLongClick: () -> Unit,
+    onRequestRename: () -> Unit,
+    onRequestShare: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val context = LocalContext.current
+    val thumbKey = remember(meta.path, meta.updatedAtMs) { "${meta.path}@${meta.updatedAtMs}" }
+    val cachedThumb = remember(thumbKey) { MyProjectsRepository.getCachedThumbnailSync(meta) }
+    val thumbBmp by produceState<Bitmap?>(initialValue = cachedThumb, key1 = thumbKey) {
+        if (value == null) {
+            value = MyProjectsRepository.loadThumbnail(context, meta)
+        }
+    }
+    val thumbImgBmp = remember(thumbBmp) { thumbBmp?.takeIf { !it.isRecycled }?.asImageBitmap() }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RowCardShape)
+            .background(if (isChecked) RowCardSelectedBg else RowCardBg)
+            .border(
+                width = 1.dp,
+                color = if (isChecked) RowCardSelectedBorder else RowCardBorder,
+                shape = RowCardShape
+            )
+            .combinedClickable(
+                onClick = onRowClick,
+                onLongClick = onRowLongClick
+            )
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (isMultiSelectMode) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (isChecked) RowCardSelectedBorder else RowCheckBg)
+                    .border(1.dp, if (isChecked) RowCardSelectedBorder else RowCheckBorder, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isChecked) {
+                    Icon(Icons.Default.Check, "Selected", tint = Color.White, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(62.dp)
+                .clip(ThumbBoxShape)
+                .background(ThumbBoxBg)
+                .border(1.dp, ThumbBoxBorder, ThumbBoxShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumbImgBmp != null) {
+                Image(
+                    bitmap = thumbImgBmp,
+                    contentDescription = meta.projectName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = meta.projectName.take(2).uppercase(),
+                    color = RowTitleMuted,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = meta.projectName,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(BadgeShape)
+                        .clickable(onClick = onRequestRename),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Edit, "Rename", tint = RowRenameTint, modifier = Modifier.size(13.dp))
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(BadgeShape)
+                        .background(sourceBadgeBg(meta.source))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = meta.source.label,
+                        color = sourceBadgeFg(meta.source),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = meta.formattedDate,
+                    color = RowDateColor,
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            IconButton(
+                onClick = onRequestShare,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(Icons.Default.Share, "Share", tint = RowShareTint, modifier = Modifier.size(17.dp))
+            }
+            IconButton(
+                onClick = onRequestDelete,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    Icons.Default.Delete,
+                    "Delete",
+                    tint = if (meta.source == ProjectSource.LUMALAB) RowDeleteActiveTint else RowDeleteMutedTint,
+                    modifier = Modifier.size(17.dp)
+                )
             }
         }
     }

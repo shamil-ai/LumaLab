@@ -214,6 +214,12 @@ object PixelLabStorage {
             if (bytes[0] == 'O'.code.toByte() && bytes[1] == 'T'.code.toByte() && bytes[2] == 'T'.code.toByte() && bytes[3] == 'O'.code.toByte()) {
                 return "otf"
             }
+            if (bytes[0] == 't'.code.toByte() && bytes[1] == 't'.code.toByte() && bytes[2] == 'c'.code.toByte() && bytes[3] == 'f'.code.toByte()) {
+                return "ttc"
+            }
+            if (bytes[0] == 'w'.code.toByte() && bytes[1] == 'O'.code.toByte() && bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()) {
+                return "woff"
+            }
             if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) {
                 return "png"
             }

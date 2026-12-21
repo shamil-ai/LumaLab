@@ -1817,8 +1817,11 @@ data class SavedProjectMeta(
     val thumbPath: String? = null,
     val isExternalPlab: Boolean = false,
     val source: ProjectSource = ProjectSource.LUMALAB,
-    val sourcePath: String? = null
-)
+    val sourcePath: String? = null,
+    val formattedDate: String = ""
+) {
+    val path: String get() = sourcePath ?: fileName
+}
 
 @Immutable
 data class StickerPreset(

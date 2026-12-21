@@ -49,12 +49,11 @@ object PhotoshopFilterEngine {
     private val liveGlassScratch = ThreadLocal.withInitial(::LiveGlassScratch)
 
     private fun isAspectAndScaleCompatible(cached: Bitmap?, src: Bitmap): Boolean {
-        if (cached == null || cached.isRecycled || src.width <= 0 || src.height <= 0) return false
+        if (cached == null || cached.isRecycled || cached.width <= 0 || cached.height <= 0) return false
+        if (src.width <= 0 || src.height <= 0) return false
         val cachedAspect = cached.width.toFloat() / cached.height.coerceAtLeast(1)
         val srcAspect = src.width.toFloat() / src.height.coerceAtLeast(1)
-        return kotlin.math.abs(cachedAspect - srcAspect) < 0.15f &&
-            cached.width >= src.width * 0.15f &&
-            cached.height >= src.height * 0.15f
+        return kotlin.math.abs(cachedAspect - srcAspect) < 0.35f
     }
 
     fun getOrRequestPreview(
@@ -78,36 +77,31 @@ object PhotoshopFilterEngine {
             val swSrc = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
             val scaled = downscale(swSrc, 1280)
             val safeCopy = if (scaled === sourceBitmap) scaled.copy(Bitmap.Config.ARGB_8888, false) else scaled
-            if (swSrc !== sourceBitmap && swSrc !== safeCopy && !swSrc.isRecycled) {
-                swSrc.recycle()
-            }
             activeJobs[targetKey] = engineScope.launch {
                 try {
                     delay(35)
+                    if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
                     val out = withContext(Dispatchers.Default) {
                         applyFilter(safeCopy, config, maxDim = 1280)
                     }
-                    if (isActive && !out.isRecycled) {
+                    if (isActive && pendingKeys[targetKey] == fullKey && !out.isRecycled) {
                         previewCache.put(fullKey, out)
                         lastReady[targetKey] = out
                         _filterRevision.value = _filterRevision.value + 1
-                    } else if (!out.isRecycled && out !== safeCopy) {
-                        out.recycle()
                     }
                 } finally {
-                    if (!safeCopy.isRecycled) safeCopy.recycle()
                     pendingKeys.remove(targetKey, fullKey)
                 }
             }
         }
         return lastReady[targetKey]?.takeIf { isAspectAndScaleCompatible(it, sourceBitmap) }
-            ?: instantPreviewCache.get(fullKey)?.takeIf { !it.isRecycled }
+            ?: instantPreviewCache.get(fullKey)?.takeIf { !it.isRecycled }?.also { lastReady[targetKey] = it }
             ?: runCatching {
                 val fastIn = downscale(BitmapUtils.ensureSoftwareArgb8888(sourceBitmap), 220)
                 val fastOut = applyFilter(fastIn, config, maxDim = 220)
-                if (fastIn !== sourceBitmap && fastIn !== fastOut && !fastIn.isRecycled) fastIn.recycle()
                 if (!fastOut.isRecycled && fastOut !== sourceBitmap) {
                     instantPreviewCache.put(fullKey, fastOut)
+                    lastReady[targetKey] = fastOut
                     fastOut
                 } else sourceBitmap
             }.getOrDefault(sourceBitmap)
@@ -135,48 +129,40 @@ object PhotoshopFilterEngine {
             val swBackdrop = backdropBmp?.takeIf { !it.isRecycled }?.let {
                 val b = BitmapUtils.ensureSoftwareArgb8888(it)
                 if (b.width != swShape.width || b.height != swShape.height) {
-                    Bitmap.createScaledBitmap(b, swShape.width, swShape.height, true).also { sb ->
-                        if (b !== it && !b.isRecycled) b.recycle()
-                    }
+                    Bitmap.createScaledBitmap(b, swShape.width, swShape.height, true)
                 } else if (b === it) b.copy(Bitmap.Config.ARGB_8888, false) else b
             }
             activeJobs[targetKey] = engineScope.launch {
                 try {
                     delay(35)
+                    if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
                     val out = withContext(Dispatchers.Default) {
                         applyFilter(swShape, config, maxDim = 960, backdropSnapshot = swBackdrop)
                     }
-                    if (isActive && !out.isRecycled) {
+                    if (isActive && pendingKeys[targetKey] == fullKey && !out.isRecycled) {
                         previewCache.put(fullKey, out)
                         lastReady[targetKey] = out
                         _filterRevision.value = _filterRevision.value + 1
-                    } else if (!out.isRecycled && out !== swShape) {
-                        out.recycle()
                     }
                 } finally {
-                    if (!swShape.isRecycled) swShape.recycle()
-                    if (swBackdrop != null && !swBackdrop.isRecycled) swBackdrop.recycle()
                     pendingKeys.remove(targetKey, fullKey)
                 }
             }
         }
         return lastReady[targetKey]?.takeIf { isAspectAndScaleCompatible(it, shapeMaskBmp) }
-            ?: instantPreviewCache.get(fullKey)?.takeIf { !it.isRecycled }
+            ?: instantPreviewCache.get(fullKey)?.takeIf { !it.isRecycled }?.also { lastReady[targetKey] = it }
             ?: runCatching {
                 val fastShape = downscale(BitmapUtils.ensureSoftwareArgb8888(shapeMaskBmp), 220)
                 val fastBg = backdropBmp?.takeIf { !it.isRecycled }?.let {
                     val b = BitmapUtils.ensureSoftwareArgb8888(it)
                     if (b.width != fastShape.width || b.height != fastShape.height) {
-                        Bitmap.createScaledBitmap(b, fastShape.width, fastShape.height, true).also { sb ->
-                            if (b !== it && !b.isRecycled) b.recycle()
-                        }
+                        Bitmap.createScaledBitmap(b, fastShape.width, fastShape.height, true)
                     } else b
                 }
                 val fastOut = applyFilter(fastShape, config, maxDim = 220, backdropSnapshot = fastBg)
-                if (fastShape !== shapeMaskBmp && fastShape !== fastOut && !fastShape.isRecycled) fastShape.recycle()
-                if (fastBg != null && fastBg !== backdropBmp && !fastBg.isRecycled) fastBg.recycle()
                 if (!fastOut.isRecycled && fastOut !== shapeMaskBmp) {
                     instantPreviewCache.put(fullKey, fastOut)
+                    lastReady[targetKey] = fastOut
                     fastOut
                 } else shapeMaskBmp
             }.getOrDefault(shapeMaskBmp)
@@ -187,38 +173,36 @@ object PhotoshopFilterEngine {
         renderBaseBitmap: () -> Bitmap,
         effects: GlobalEffects
     ): Bitmap? {
+        val targetKey = "__global_fx__|$cacheKey"
         val coreKey = effects.copy(filterBrushEnabled = false, filterBrushMaskPath = null, filterBrushMaskVersion = 0).hashCode()
         val fullKey = "gpx|$cacheKey|$coreKey"
         previewCache.get(fullKey)?.takeIf { !it.isRecycled }?.let {
-            lastReady["__global_fx__"] = it
+            lastReady[targetKey] = it
             return it
         }
-        if (pendingKeys["__global_fx__"] != fullKey) {
-            pendingKeys["__global_fx__"] = fullKey
-            activeJobs["__global_fx__"]?.cancel()
-            activeJobs["__global_fx__"] = engineScope.launch {
-                var base: Bitmap? = null
+        if (pendingKeys[targetKey] != fullKey) {
+            pendingKeys[targetKey] = fullKey
+            activeJobs[targetKey]?.cancel()
+            activeJobs[targetKey] = engineScope.launch {
                 try {
                     delay(35)
-                    base = withContext(Dispatchers.Default) { renderBaseBitmap() }
+                    if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
+                    val base = withContext(Dispatchers.Default) { renderBaseBitmap() }
                     val out = withContext(Dispatchers.Default) {
-                        applyGlobalPostEffects(base!!, effects, maxDim = 1080)
+                        applyGlobalPostEffects(base, effects, maxDim = 1080)
                     }
-                    if (isActive && !out.isRecycled) {
+                    if (isActive && pendingKeys[targetKey] == fullKey && !out.isRecycled) {
                         previewCache.put(fullKey, out)
-                        lastReady["__global_fx__"] = out
+                        lastReady[targetKey] = out
                         _filterRevision.value = _filterRevision.value + 1
-                    } else if (!out.isRecycled && out !== base) {
-                        out.recycle()
                     }
                 } catch (_: Throwable) {
                 } finally {
-                    if (base != null && !base.isRecycled && base !== lastReady["__global_fx__"]) base.recycle()
-                    pendingKeys.remove("__global_fx__", fullKey)
+                    pendingKeys.remove(targetKey, fullKey)
                 }
             }
         }
-        return lastReady["__global_fx__"]?.takeIf { !it.isRecycled }
+        return lastReady[targetKey]?.takeIf { !it.isRecycled }
     }
 
     fun applyFilter(

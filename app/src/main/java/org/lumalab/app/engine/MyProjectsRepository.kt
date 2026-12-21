@@ -5,8 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.lumalab.app.model.ProjectSource
@@ -19,7 +19,13 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
+import kotlin.coroutines.coroutineContext
 
 /**
  * Clean, preset-first repository for My Projects.
@@ -38,6 +44,7 @@ object MyProjectsRepository {
     const val PRESET_DESIGN_PREFIX = "design:"
     private const val PROJECTS_CACHE_FILE = "my_projects_index_v9.tsv"
     private const val PROJECTS_CACHE_HEADER = "LUMALAB_PROJECTS_V1"
+    private const val THUMB_CACHE_DIR = "project_thumbs"
 
     private val thumbLru by lazy {
         object : LruCache<String, Bitmap>(BitmapUtils.projectThumbCacheSizeKb) {
@@ -45,7 +52,38 @@ object MyProjectsRepository {
                 (value.allocationByteCount / 1024).coerceAtLeast(1)
         }
     }
-    private val thumbLoadSemaphore by lazy { Semaphore(BitmapUtils.ioDecodeParallelism) }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val thumbDecodeDispatcher = Dispatchers.IO.limitedParallelism(3)
+    private val missingThumbKeys = ConcurrentHashMap.newKeySet<String>()
+    private val dateFormatterLocal = ThreadLocal.withInitial {
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault())
+    }
+
+    private fun formatProjectDate(ts: Long): String {
+        if (ts <= 0L) return ""
+        return runCatching {
+            (dateFormatterLocal.get() ?: SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()))
+                .format(Date(ts))
+        }.getOrDefault("")
+    }
+
+    private fun thumbCacheKey(meta: SavedProjectMeta): String = "${meta.path}@${meta.updatedAtMs}"
+
+    private fun thumbDiskHash(path: String, lastModified: Long): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val digest = md.digest("$path|$lastModified".toByteArray(Charsets.UTF_8))
+        val hex = CharArray(32)
+        val digits = "0123456789abcdef"
+        for (i in 0 until 16) {
+            val b = digest[i].toInt() and 0xFF
+            hex[i * 2] = digits[b ushr 4]
+            hex[i * 2 + 1] = digits[b and 0x0F]
+        }
+        return String(hex)
+    }
+
+    private fun projectThumbDir(context: Context): File =
+        File(context.cacheDir, THUMB_CACHE_DIR).apply { if (!exists()) mkdirs() }
 
     fun onTrimMemory(level: Int) {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
@@ -62,7 +100,7 @@ object MyProjectsRepository {
     }
 
     fun getCachedThumbnailSync(meta: SavedProjectMeta): Bitmap? {
-        val cacheKey = "${meta.fileName}@${meta.updatedAtMs}"
+        val cacheKey = thumbCacheKey(meta)
         return thumbLru.get(cacheKey)?.takeIf { !it.isRecycled }
     }
 
@@ -108,18 +146,21 @@ object MyProjectsRepository {
                             val fileName = parts[0]
                             if (fileName.isNotBlank()) {
                                 val src = ProjectSource.entries.firstOrNull { it.name == parts[4] } ?: ProjectSource.LUMALAB
+                                val ts = parts[2].toLongOrNull() ?: 0L
+                                val preformatted = if (parts.size >= 8 && parts[7].isNotBlank()) parts[7] else formatProjectDate(ts)
                                 out.add(
                                     SavedProjectMeta(
                                         fileName = fileName,
                                         projectName = parts[1],
-                                        updatedAtMs = parts[2].toLongOrNull() ?: 0L,
+                                        updatedAtMs = ts,
                                         canvasWidth = 1080,
                                         canvasHeight = 1080,
                                         layerCount = 0,
                                         thumbPath = parts[3].ifBlank { null },
                                         isExternalPlab = src == ProjectSource.PIXELLAB,
                                         source = src,
-                                        sourcePath = parts[5].ifBlank { null }
+                                        sourcePath = parts[5].ifBlank { null },
+                                        formattedDate = preformatted
                                     )
                                 )
                             }
@@ -155,6 +196,8 @@ object MyProjectsRepository {
                     w.write(sanitizeField(p.sourcePath.orEmpty()))
                     w.write('\t'.code)
                     w.write("1")
+                    w.write('\t'.code)
+                    w.write(sanitizeField(p.formattedDate))
                     w.newLine()
                 }
             }
@@ -217,7 +260,8 @@ object MyProjectsRepository {
                         thumbPath = thumbFile?.absolutePath,
                         isExternalPlab = source == ProjectSource.PIXELLAB,
                         source = source,
-                        sourcePath = dir.absolutePath
+                        sourcePath = dir.absolutePath,
+                        formattedDate = formatProjectDate(ts)
                     )
                 )
                 true
@@ -251,18 +295,20 @@ object MyProjectsRepository {
                     else -> PRESET_DESIGN_PREFIX
                 }
                 val displayName = file.nameWithoutExtension.trim().ifBlank { file.name }
+                val ts = file.lastModified()
                 out.add(
                     SavedProjectMeta(
                         fileName = "$prefix${file.absolutePath}",
                         projectName = displayName,
-                        updatedAtMs = file.lastModified(),
+                        updatedAtMs = ts,
                         canvasWidth = 1080,
                         canvasHeight = 1080,
                         layerCount = 0,
                         thumbPath = null,
                         isExternalPlab = resolvedSource == ProjectSource.PIXELLAB,
                         source = resolvedSource,
-                        sourcePath = file.absolutePath
+                        sourcePath = file.absolutePath,
+                        formattedDate = formatProjectDate(ts)
                     )
                 )
             } catch (_: Throwable) {
@@ -418,51 +464,90 @@ object MyProjectsRepository {
         out
     }
 
-    suspend fun loadThumbnail(context: Context, meta: SavedProjectMeta): Bitmap? = withContext(BitmapUtils.decodeDispatcher) {
-        val cacheKey = "${meta.fileName}@${meta.updatedAtMs}"
+    suspend fun loadThumbnail(context: Context, meta: SavedProjectMeta): Bitmap? = withContext(thumbDecodeDispatcher) {
+        coroutineContext.ensureActive()
+        val cacheKey = thumbCacheKey(meta)
         thumbLru.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+        if (missingThumbKeys.contains(cacheKey)) return@withContext null
 
-        val decoded = thumbLoadSemaphore.withPermit {
-            thumbLru.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withPermit it }
-            runCatching {
-                val directPath = meta.thumbPath?.takeIf { File(it).exists() }
-                if (directPath != null) {
-                    decodeThumbFast(directPath, 220)
-                } else if (meta.fileName.startsWith(PRESET_PLP_PREFIX)) {
-                    val plpFile = File(meta.fileName.removePrefix(PRESET_PLP_PREFIX))
-                    extractThumbFromPlp(context, plpFile)?.let { cachedFile ->
-                        decodeThumbFast(cachedFile.absolutePath, 220)
-                    }
-                } else {
-                    null
-                }
-            }.getOrNull()
+        val thumbDir = projectThumbDir(context)
+        val diskHash = thumbDiskHash(meta.path, meta.updatedAtMs)
+        val cachedDiskFile = File(thumbDir, "$diskHash.thumb")
+        val missingMarkerFile = File(thumbDir, "$diskHash.none")
+
+        if (missingMarkerFile.exists()) {
+            missingThumbKeys.add(cacheKey)
+            return@withContext null
         }
+
+        if (cachedDiskFile.exists() && cachedDiskFile.length() > 0L) {
+            coroutineContext.ensureActive()
+            val fastBmp = decodeThumbFast(cachedDiskFile.absolutePath, 200)
+            if (fastBmp != null && !fastBmp.isRecycled) {
+                thumbLru.put(cacheKey, fastBmp)
+                return@withContext fastBmp
+            }
+        }
+
+        coroutineContext.ensureActive()
+        val decoded = runCatching {
+            val directPath = meta.thumbPath?.takeIf { File(it).exists() }
+            if (directPath != null) {
+                decodeThumbFast(directPath, 200)?.also { bmp ->
+                    saveThumbToDiskCache(cachedDiskFile, bmp)
+                }
+            } else if (meta.fileName.startsWith(PRESET_PLP_PREFIX)) {
+                val plpFile = File(meta.fileName.removePrefix(PRESET_PLP_PREFIX))
+                extractThumbFromPlp(plpFile, cachedDiskFile, missingMarkerFile)?.let { extracted ->
+                    decodeThumbFast(extracted.absolutePath, 200)
+                }
+            } else {
+                null
+            }
+        }.getOrNull()
 
         if (decoded != null && !decoded.isRecycled) {
             thumbLru.put(cacheKey, decoded)
             return@withContext decoded
         }
 
-        // Only synthesize thumbnail for small LumaLab internal files, never stall fast scroll on 1,190 external folders
         if (meta.fileName.startsWith(PRESET_LUMALAB_PREFIX)) {
-            val state = loadPreset(context, meta.fileName) ?: return@withContext null
-            val rendered = runCatching { CanvasRenderer.renderProjectThumbnail(state, 200) }.getOrNull()
-            if (rendered != null && !rendered.isRecycled) {
-                thumbLru.put(cacheKey, rendered)
+            coroutineContext.ensureActive()
+            val state = loadPreset(context, meta.fileName) ?: run {
+                missingThumbKeys.add(cacheKey)
+                return@withContext null
             }
-            return@withContext rendered
+            coroutineContext.ensureActive()
+            val rendered = runCatching { CanvasRenderer.renderProjectThumbnail(state, 180) }.getOrNull()
+            if (rendered != null && !rendered.isRecycled) {
+                saveThumbToDiskCache(cachedDiskFile, rendered)
+                thumbLru.put(cacheKey, rendered)
+                return@withContext rendered
+            }
         }
+
+        missingThumbKeys.add(cacheKey)
         null
     }
 
-    private fun extractThumbFromPlp(context: Context, plpFile: File): File? {
+    private fun saveThumbToDiskCache(targetFile: File, bmp: Bitmap) {
+        if (bmp.isRecycled || targetFile.exists() && targetFile.length() > 0L) return
+        runCatching {
+            val tmp = File(targetFile.parentFile, "${targetFile.name}.tmp")
+            FileOutputStream(tmp).use { out ->
+                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            }
+            if (!tmp.renameTo(targetFile)) {
+                tmp.copyTo(targetFile, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun extractThumbFromPlp(plpFile: File, outThumb: File, missingMarker: File): File? {
         if (!plpFile.exists() || !plpFile.isFile) return null
-        val thumbCacheDir = File(context.cacheDir, "my_proj_thumbs").apply { mkdirs() }
-        val safeKey = "${plpFile.name}_${plpFile.length()}_${plpFile.lastModified()}"
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
-        val outThumb = File(thumbCacheDir, "$safeKey.png")
         if (outThumb.exists() && outThumb.length() > 0L) return outThumb
+        if (missingMarker.exists()) return null
 
         return runCatching {
             ZipFile(plpFile).use { zf ->
@@ -472,13 +557,23 @@ object MyProjectsRepository {
                     if (entry.isDirectory) continue
                     val n = entry.name.trimStart('/').lowercase()
                     if (n == "thumb" || n.endsWith("/thumb") || n == "thumb.png" || n == "thumb.jpg") {
+                        val tmp = File(outThumb.parentFile, "${outThumb.name}.tmp")
                         zf.getInputStream(entry).use { ins ->
-                            outThumb.outputStream().use { outs -> ins.copyTo(outs) }
+                            tmp.outputStream().use { outs -> ins.copyTo(outs) }
                         }
-                        if (outThumb.exists() && outThumb.length() > 0L) return@runCatching outThumb
+                        if (tmp.exists() && tmp.length() > 0L) {
+                            if (!tmp.renameTo(outThumb)) {
+                                tmp.copyTo(outThumb, overwrite = true)
+                                tmp.delete()
+                            }
+                            return@runCatching outThumb
+                        } else {
+                            tmp.delete()
+                        }
                     }
                 }
             }
+            missingMarker.createNewFile()
             null
         }.getOrNull()
     }
@@ -506,18 +601,18 @@ object MyProjectsRepository {
         }
     }
 
-    suspend fun loadPreset(context: Context, fileKey: String): ProjectState? {
+    suspend fun loadPreset(context: Context, fileKey: String): ProjectState? = withContext(Dispatchers.IO) {
         val stamp = computePresetStamp(fileKey)
         if (stamp > 0L) {
             parsedPresetCache.get(fileKey)?.let { (cachedStamp, cachedState) ->
-                if (cachedStamp == stamp) return cachedState
+                if (cachedStamp == stamp) return@withContext cachedState
             }
         }
         val loaded = loadPresetUncached(context, fileKey)
         if (loaded != null && stamp > 0L) {
             parsedPresetCache.put(fileKey, stamp to loaded)
         }
-        return loaded
+        loaded
     }
 
     private suspend fun loadPresetUncached(context: Context, fileKey: String): ProjectState? = withContext(Dispatchers.IO) {

@@ -159,6 +159,8 @@ data class LumaUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isBusy: Boolean = false,
+    val isOpeningProject: Boolean = false,
+    val openingProjectName: String? = null,
     val operationProgress: OperationProgress? = null,
     val fileErrorReport: FileErrorReport? = null,
     val snackbarMessage: String? = null,
@@ -2382,22 +2384,36 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadProject(fileName: String, overrideSourceKey: String? = null) {
+    fun loadProject(fileName: String, overrideSourceKey: String? = null, displayName: String? = null) {
+        if (_ui.value.isOpeningProject) return
         val ctx = getApplication<Application>()
-        _ui.update { it.copy(isBusy = true) }
+        val label = displayName?.takeIf { it.isNotBlank() }
+            ?: _ui.value.savedProjects.firstOrNull { it.fileName == fileName }?.projectName
+            ?: fileName.substringAfterLast('/').substringBeforeLast('.').ifBlank { "Project" }
+        _ui.update { it.copy(isBusy = true, isOpeningProject = true, openingProjectName = label) }
         viewModelScope.launch {
             try {
-                val loaded = ProjectSerializer.loadProject(ctx, fileName)
+                val loaded = withContext(Dispatchers.IO) {
+                    ProjectSerializer.loadProject(ctx, fileName)
+                }
                 if (loaded != null) {
                     BitmapUtils.clearPinnedProxies()
-                    // Non-blocking background predecode so My Projects opens instantly without freezing
+                    // Non-blocking background predecode + custom font warmup so My Projects opens smoothly
                     viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { BitmapUtils.predecodeProjectLayers(loaded.layers, loaded.background, maxParallel = 6) }
+                        runCatching {
+                            loaded.layers.forEach { layer ->
+                                when (layer) {
+                                    is TextLayer -> FontManager.loadTypefaceAsync(layer.fontKey)
+                                    is BezierLayer -> if (layer.textOnPathEnabled) FontManager.loadTypefaceAsync(layer.pathFontKey)
+                                    else -> Unit
+                                }
+                            }
+                            BitmapUtils.predecodeProjectLayers(loaded.layers, loaded.background, maxParallel = 6)
+                        }
                     }
                     commitProjectChange { loaded }
                     _ui.update {
                         it.copy(
-                            isBusy = false,
                             activeTool = ToolKey.NONE,
                             isDrawMode = false,
                             showProjectBrowserDialog = false,
@@ -2410,7 +2426,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     val diag = PsdAiImporter.lastImportDiagnostic ?: "Could not load project: $fileName"
                     _ui.update {
                         it.copy(
-                            isBusy = false,
                             fileErrorReport = FileErrorReport(
                                 title = "Project Load Failed",
                                 message = diag.lineSequence().firstOrNull() ?: "Could not load project.",
@@ -2422,7 +2437,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (t: Throwable) {
                 _ui.update {
                     it.copy(
-                        isBusy = false,
                         fileErrorReport = FileErrorReport(
                             title = "Project Load Error",
                             message = t.message ?: "Error reading project file.",
@@ -2430,6 +2444,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+            } finally {
+                _ui.update { it.copy(isBusy = false, isOpeningProject = false, openingProjectName = null) }
             }
         }
     }

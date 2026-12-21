@@ -465,8 +465,9 @@ object BundledAssetManager {
     ): PlabTextStyle {
         val fillType = json.optInt("textTextFillType", 1)
         val colorIntervals = sortedIntervalObjects(json.optJSONObject("textTextColor"))
-        val solidColor = (colorIntervals.firstOrNull { it.optInt("textsIntervalsEnd", 0) > it.optInt("textsIntervalsStart", 0) } ?: colorIntervals.firstOrNull())?.optInt("textsIntervalsColor", 0xFFFFFFFF.toInt())
+        val rawSolidColor = (colorIntervals.firstOrNull { it.optInt("textsIntervalsEnd", 0) > it.optInt("textsIntervalsStart", 0) } ?: colorIntervals.firstOrNull())?.optInt("textsIntervalsColor", 0xFFFFFFFF.toInt())
             ?: 0xFFFFFFFF.toInt()
+        val solidColor = if ((rawSolidColor ushr 24) == 0) 0xFFFFFFFF.toInt() else rawSolidColor
         val grad = if (fillType == 2) parsePlabGradientV2(json.optString("textTextGradientV2")) else null
 
         val stroke = StrokeConfig(
@@ -528,6 +529,8 @@ object BundledAssetManager {
         val rawLetterSp = json.optDouble("textLetterSpacing", 0.0).toFloat()
         val computedLetterSpacing = if (isWordSpacing) 0f else (rawLetterSp / 100f).coerceIn(-0.18f, 1.5f)
 
+        val rawOpacityPct = json.optDouble("textOpacity", 100.0).toFloat()
+        val safeOpacity = if (rawOpacityPct.isFinite()) (rawOpacityPct / 100f).coerceIn(0f, 1f) else 1f
         return PlabTextStyle(
             id = id,
             name = name,
@@ -540,7 +543,7 @@ object BundledAssetManager {
             innerShadow = inner,
             emboss = emboss,
             fontKey = resolvedFontKey,
-            opacity = (json.optDouble("textOpacity", 100.0) / 100.0).toFloat().coerceIn(0f, 1f),
+            opacity = safeOpacity,
             depth3d = if (threeDEnabled) threeDDepth else 0f,
             isUserStyle = isUserStyle,
             styleDirPath = styleDirPath,
@@ -854,10 +857,11 @@ object BundledAssetManager {
                             .setIncludePad(true)
                             .build()
                         val maxLineW = (0 until staticLayout.lineCount).maxOfOrNull { staticLayout.getLineWidth(it) } ?: fSize
+                        val measuredSingleLineW = measuredPaint.measureText(safeTxt)
                         val boxW = if (maxW > 1f) {
                             (maxW * sx).coerceAtLeast(16f)
                         } else {
-                            (maxLineW + 10f).coerceAtLeast(fSize * 0.6f)
+                            (maxOf(maxLineW, measuredSingleLineW) + 24f).coerceAtLeast(fSize * 0.6f)
                         }
 
                         val padBgL = obj.optDouble("textBgPaddingLeft", 0.0).toFloat() * sx
@@ -884,7 +888,7 @@ object BundledAssetManager {
                         val textFontSpans = parsePlabFontIntervals(context, obj.optJSONObject("textTextFont"), presetRootDir)
 
                         val textPersp = if (obj.optBoolean("textPerEn", false)) {
-                            PerspectiveConfig(
+                            val cand = PerspectiveConfig(
                                 enabled = true,
                                 tlX = (obj.optDouble("textPerP1X", 0.0) / 1000.0).toFloat(),
                                 tlY = (obj.optDouble("textPerP1Y", 0.0) / 1000.0).toFloat(),
@@ -895,6 +899,7 @@ object BundledAssetManager {
                                 blX = (obj.optDouble("textPerP4X", 0.0) / 1000.0).toFloat(),
                                 blY = (obj.optDouble("textPerP4Y", 1000.0) / 1000.0).toFloat()
                             )
+                            if (PerspectiveWarpEngine.isValidQuad(cand)) cand else PerspectiveConfig()
                         } else PerspectiveConfig()
 
                         val draftLayer = TextLayer(
@@ -970,9 +975,11 @@ object BundledAssetManager {
                             reflectionOffsetY = parsedStyle.reflectionOffsetY * sy
                         )
 
-                        val exactBoxH = CanvasRenderer.measureTextLayerHeight(draftLayer)
+                        val exactBoxH = CanvasRenderer.measureTextLayerHeight(draftLayer).coerceAtLeast(fSize * 1.15f)
                         val rawX = obj.optDouble("shapeX", ((effOldW - boxW / sx) / 2f).toDouble()).toFloat()
+                            .let { if (it.isFinite()) it else ((effOldW - boxW / sx) / 2f) }
                         val rawY = obj.optDouble("shapeY", ((effOldH - exactBoxH / sy) / 2f).toDouble()).toFloat()
+                            .let { if (it.isFinite()) it else ((effOldH - exactBoxH / sy) / 2f) }
                         val centerX = rawX * sx + boxW / 2f
                         val centerY = rawY * sy + exactBoxH / 2f
 

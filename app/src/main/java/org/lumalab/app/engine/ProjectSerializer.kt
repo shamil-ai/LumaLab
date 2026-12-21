@@ -559,11 +559,18 @@ object ProjectSerializer {
                         val spBase = sp.fontKey.removePrefix("file:").substringAfterLast('/')
                         fonts[spBase]?.let { sp.copy(fontKey = it) } ?: sp
                     }
-                    l.copy(
-                        fontKey = fonts[fBase] ?: l.fontKey,
+                    val newFontKey = fonts[fBase] ?: l.fontKey
+                    val updated = l.copy(
+                        fontKey = newFontKey,
                         texturePath = tBase?.let { images[it] } ?: l.texturePath,
                         fontSpans = remappedSpans
                     )
+                    if (newFontKey != l.fontKey) {
+                        val minUnwrapped = CanvasRenderer.measureMinUnwrappedTextWidth(updated)
+                        val nextW = maxOf(updated.width, minUnwrapped).coerceAtLeast(32f)
+                        val sized = updated.copy(width = nextW)
+                        sized.copy(height = CanvasRenderer.measureTextLayerHeight(sized))
+                    } else updated
                 }
                 is ShapeLayer -> {
                     val tBase = l.texturePath?.substringAfterLast('/')
