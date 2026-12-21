@@ -294,13 +294,8 @@ fun TopGlassBar(
                 }
             }
 
-            // Center: Rotating GPay Support Banner (Malayalam -> English -> Arabic -> Hindi, tap to copy)
-            RotatingGPayBanner(
-                gpayNumber = "6238986403",
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 5.dp)
-            )
+            // Center spacer between quick actions and history/view controls
+            Spacer(modifier = Modifier.weight(1f))
 
             // Right: Undo, Redo, Zoom+%, Grid, Scale/Ruler, Layers
             Row(

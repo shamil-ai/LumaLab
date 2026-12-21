@@ -1,5 +1,6 @@
 package org.lumalab.app.model
 
+import androidx.compose.runtime.Immutable
 import java.util.UUID
 
 enum class BottomTab(val label: String) {
@@ -208,6 +209,7 @@ enum class PhotoshopFilterType(
     OFFSET_FILTER("Offset", FilterCategory.OTHER, "Horizontal", "Vertical", 25f, 25f)
 }
 
+@Immutable
 data class LiquifyWarpOp(
     val mode: Int = 0, // 0=Push, 1=Bloat, 2=Pucker, 3=Twirl
     val nx: Float,
@@ -218,6 +220,7 @@ data class LiquifyWarpOp(
     val strength: Float = 0.65f
 )
 
+@Immutable
 data class FilterStackEntry(
     val filterType: PhotoshopFilterType,
     val param1: Float = filterType.defaultP1,
@@ -239,6 +242,7 @@ data class FilterStackEntry(
     val focusWindowFeather: Float = 18f
 )
 
+@Immutable
 data class PhotoshopFilterConfig(
     val filterType: PhotoshopFilterType? = null,
     val param1: Float = 50f,
@@ -361,11 +365,13 @@ enum class GradientType {
     LINEAR, RADIAL, REFLECTED
 }
 
+@Immutable
 data class GradientStop(
     val position: Float,
     val color: Int
 )
 
+@Immutable
 data class GradientConfig(
     val startColor: Int,
     val endColor: Int,
@@ -385,6 +391,7 @@ data class GradientConfig(
         else listOf(GradientStop(0f, startColor), GradientStop(1f, endColor))
 }
 
+@Immutable
 data class TextColorSpan(
     val start: Int,
     val end: Int,
@@ -392,18 +399,21 @@ data class TextColorSpan(
     val gradient: GradientConfig? = null
 )
 
+@Immutable
 data class TextFontSpan(
     val start: Int,
     val end: Int,
     val fontKey: String
 )
 
+@Immutable
 data class EraseColorRule(
     val color: Int = 0xFFFFFFFF.toInt(),
     val tolerance: Float = 10f,
     val smoothEdges: Float = 0f
 )
 
+@Immutable
 data class ShadowConfig(
     val enabled: Boolean = false,
     val color: Int = 0xAA000000.toInt(),
@@ -412,12 +422,14 @@ data class ShadowConfig(
     val offsetY: Float = 6f
 )
 
+@Immutable
 data class StrokeConfig(
     val enabled: Boolean = false,
     val color: Int = 0xFF000000.toInt(),
     val width: Float = 4f
 )
 
+@Immutable
 data class EmbossConfig(
     val enabled: Boolean = false,
     val lightAngle: Float = 45f,
@@ -427,6 +439,7 @@ data class EmbossConfig(
     val bevel: Float = 0.5f
 )
 
+@Immutable
 data class NormalizedRect(
     val left: Float = 0f,
     val top: Float = 0f,
@@ -443,6 +456,7 @@ data class NormalizedRect(
 }
 
 // === LUMAOPEN FULL ADJUSTMENTS ===
+@Immutable
 data class CurvePoint(val x: Float, val y: Float)
 
 enum class CurveChannel(val label: String, val colorInt: Int) {
@@ -452,6 +466,7 @@ enum class CurveChannel(val label: String, val colorInt: Int) {
     BLUE("B", 0xFF3B82F6.toInt())
 }
 
+@Immutable
 data class ToneCurveConfig(
     val luma: List<CurvePoint> = defaultCurve(),
     val red: List<CurvePoint> = defaultCurve(),
@@ -498,6 +513,7 @@ enum class HslBand(val label: String, val ringColor: Int, val centerHue: Float) 
     MAGENTA("Magenta", 0xFFEC4899.toInt(), 320f)
 }
 
+@Immutable
 data class HslShift(
     val hue: Float = 0f,        // -100..100
     val saturation: Float = 0f, // -100..100
@@ -506,6 +522,7 @@ data class HslShift(
     fun isIdentity() = hue == 0f && saturation == 0f && luminance == 0f
 }
 
+@Immutable
 data class GradingWheel(
     val hue: Float = 0f,        // 0..360
     val saturation: Float = 0f, // 0..100
@@ -514,6 +531,7 @@ data class GradingWheel(
     fun isIdentity() = saturation == 0f && luminance == 0f
 }
 
+@Immutable
 data class ColorGradingConfig(
     val shadows: GradingWheel = GradingWheel(),
     val midtones: GradingWheel = GradingWheel(),
@@ -536,6 +554,7 @@ enum class LrMaskType(val label: String) {
     DEPTH_RANGE("Depth Range")
 }
 
+@Immutable
 data class LocalMaskAdjustment(
     val id: String = UUID.randomUUID().toString(),
     val type: LrMaskType,
@@ -575,6 +594,7 @@ data class LocalMaskAdjustment(
             clarity != 0f || dehaze != 0f || sharpening != 0f
 }
 
+@Immutable
 data class ProAdjustments(
     // Light
     val exposure: Float = 0f,        // -100..100 (maps to -2..+2 EV)
@@ -673,6 +693,7 @@ enum class ShapeMaskType(val label: String) {
     STAR("Star")
 }
 
+@Immutable
 data class ShapeMaskConfig(
     val type: ShapeMaskType = ShapeMaskType.NONE,
     val centerX: Float = 0.5f,
@@ -685,6 +706,7 @@ data class ShapeMaskConfig(
     val invert: Boolean = false
 )
 
+@Immutable
 data class BezierMaskConfig(
     val enabled: Boolean = false,
     val points: List<StrokePoint> = listOf(
@@ -698,6 +720,7 @@ data class BezierMaskConfig(
     val feather: Float = 0.04f
 )
 
+@Immutable
 data class RasterMaskConfig(
     val enabled: Boolean = false,
     val maskPath: String? = null,
@@ -732,11 +755,13 @@ enum class ShapeType(val displayName: String) {
     SHIELD("Shield")
 }
 
+@Immutable
 data class StrokePoint(
     val x: Float,
     val y: Float
 )
 
+@Immutable
 data class DrawStroke(
     val points: List<StrokePoint>,
     val color: Int,
@@ -749,13 +774,18 @@ data class DrawStroke(
     val neonRadius: Float = 12f
 )
 
+@Immutable
 sealed interface CanvasBackground {
+    @Immutable
     data class SolidColor(val color: Int) : CanvasBackground
+    @Immutable
     data class Gradient(val config: GradientConfig) : CanvasBackground
     data object Transparent : CanvasBackground
+    @Immutable
     data class Image(val imagePath: String) : CanvasBackground
 }
 
+@Immutable
 data class GlobalEffects(
     val proAdjustments: ProAdjustments = ProAdjustments(),
     val vignetteEnabled: Boolean = false,
@@ -799,6 +829,7 @@ data class GlobalEffects(
     val filterBrushMaskVersion: Int = 0
 )
 
+@Immutable
 data class GridConfig(
     val horizontalCount: Int = 2,
     val verticalCount: Int = 2,
@@ -814,6 +845,7 @@ enum class PerspectiveMode(val label: String) {
     FREE_WARP("Free Warp")
 }
 
+@Immutable
 data class PerspectiveConfig(
     val enabled: Boolean = false,
     val tlX: Float = 0f,
@@ -855,6 +887,7 @@ data class PerspectiveConfig(
 }
 
 /** Shared PixelLab 3D extrusion & lighting configuration for Text, Shape, and Image layers. */
+@Immutable
 data class Layer3DConfig(
     val enabled: Boolean = false,
     val isOblique: Boolean = false,
@@ -874,6 +907,7 @@ data class Layer3DConfig(
     val lightSpecular: Float = 35f
 )
 
+@Immutable
 sealed interface CanvasLayer {
     val id: String
     val name: String
@@ -942,6 +976,7 @@ enum class TextListStyle(val label: String) {
     NUMBERED("Numbered")
 }
 
+@Immutable
 data class TextLayer(
     override val id: String = UUID.randomUUID().toString(),
     override val name: String = "Text",
@@ -1122,6 +1157,7 @@ data class TextLayer(
     )
 }
 
+@Immutable
 data class ImageLayer(
     override val id: String = UUID.randomUUID().toString(),
     override val name: String = "Image",
@@ -1190,6 +1226,7 @@ data class ImageLayer(
     )
 }
 
+@Immutable
 data class ShapeLayer(
     override val id: String = UUID.randomUUID().toString(),
     override val name: String = "Shape",
@@ -1267,6 +1304,7 @@ data class ShapeLayer(
     )
 }
 
+@Immutable
 data class DrawingLayer(
     override val id: String = UUID.randomUUID().toString(),
     override val name: String = "Drawing",
@@ -1316,6 +1354,7 @@ data class DrawingLayer(
     )
 }
 
+@Immutable
 data class BezierNode(
     val x: Float,
     val y: Float,
@@ -1326,6 +1365,7 @@ data class BezierNode(
     val isSmooth: Boolean = true
 )
 
+@Immutable
 data class BezierLayer(
     override val id: String = UUID.randomUUID().toString(),
     override val name: String = "Bezier",
@@ -1415,6 +1455,7 @@ enum class ArrowTailStyle(val label: String) {
     REVERSE_ARROW("Double")
 }
 
+@Immutable
 data class ArrowLayer(
     override val id: String = UUID.randomUUID().toString(),
     override val name: String = "Arrow",
@@ -1476,6 +1517,7 @@ enum class VectorizeMode(val label: String) {
     LINE_ART("Line Art")
 }
 
+@Immutable
 data class VectorPathItem(
     val svgPathData: String,
     val fillColor: Int,
@@ -1484,6 +1526,7 @@ data class VectorPathItem(
     val useEvenOdd: Boolean = true
 )
 
+@Immutable
 data class VectorLayer(
     override val id: String = UUID.randomUUID().toString(),
     override val name: String = "Vector",
@@ -1542,6 +1585,7 @@ data class VectorLayer(
 }
 
 /** Photoshop-style collapsible, nestable Layer Group (Folder). */
+@Immutable
 data class GroupLayer(
     override val id: String = UUID.randomUUID().toString(),
     override val name: String = "Group 1",
@@ -1591,6 +1635,7 @@ data class GroupLayer(
     )
 }
 
+@Immutable
 data class PageState(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "Page 1",
@@ -1609,6 +1654,7 @@ data class PageState(
     val globalEffects: GlobalEffects = GlobalEffects()
 )
 
+@Immutable
 data class ProjectState(
     val projectId: String = UUID.randomUUID().toString(),
     val projectName: String = "Untitled LumaLab",
@@ -1738,6 +1784,7 @@ object FontCategories {
     )
 }
 
+@Immutable
 data class FontEntry(
     val key: String,
     val displayName: String,
@@ -1759,6 +1806,7 @@ enum class ProjectSource(val shortTag: String, val label: String) {
     VECTOR("SVG", "Vector")
 }
 
+@Immutable
 data class SavedProjectMeta(
     val fileName: String,
     val projectName: String,
@@ -1772,6 +1820,7 @@ data class SavedProjectMeta(
     val sourcePath: String? = null
 )
 
+@Immutable
 data class StickerPreset(
     val id: String,
     val label: String,

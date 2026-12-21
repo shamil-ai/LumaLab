@@ -122,24 +122,167 @@ object BitmapUtils {
     const val MAX_PREVIEW_DIM = 2048
     const val ASSET_PREFIX = "asset:"
 
+    private val memoryBudget: AdaptiveMemoryBudget by lazy { AdaptiveMemoryBudget.compute() }
+
+    val isLowRamDevice: Boolean get() = memoryBudget.isLowRamDevice
+    val ioDecodeParallelism: Int get() = memoryBudget.decodeParallelism
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val decodeDispatcher: CoroutineDispatcher by lazy { Dispatchers.IO.limitedParallelism(memoryBudget.decodeParallelism) }
+
     private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingDecodes = ConcurrentHashMap<String, Job>()
+    private val pendingBoundsLoads = ConcurrentHashMap<String, Job>()
     private val _decodeRevision = MutableStateFlow(0)
     val decodeRevision: StateFlow<Int> = _decodeRevision.asStateFlow()
     private val notifyScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /**
-     * Pinned display proxies for the currently open project.
-     * Never LRU-evicted while the project is active, eliminating frame-by-frame blinking
-     * even with 200-500+ layers. Cleared only on project close/switch.
-     */
-    private val pinnedProjectProxies = ConcurrentHashMap<String, Bitmap>()
+    data class AdaptiveMemoryBudget(
+        val isLowRamDevice: Boolean,
+        val maxHeapKb: Int,
+        val totalBudgetKb: Int,
+        val memoryCacheKb: Int,
+        val processedLayerCacheKb: Int,
+        val zoomTileCacheKb: Int,
+        val thumbnailCacheKb: Int,
+        val assetThumbCacheKb: Int,
+        val projectThumbCacheKb: Int,
+        val pinnedProxyBudgetBytes: Long,
+        val decodeParallelism: Int
+    ) {
+        companion object {
+            fun compute(): AdaptiveMemoryBudget {
+                val am = runCatching {
+                    LumaLabApplication.instance.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                }.getOrNull()
+                val memClassMb = maxOf(am?.memoryClass ?: 256, am?.largeMemoryClass ?: 256)
+                val maxHeapKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(128 * 1024)
+                val isLowRam = (am?.isLowRamDevice == true) || maxHeapKb <= 262_144 || memClassMb <= 192
+                val isHighRam = !isLowRam && maxHeapKb > 524_288
+
+                // Scale total cache budget: ~14% low-RAM, ~18% mid-RAM, ~23% high-RAM
+                val fraction = when {
+                    isLowRam -> 0.14
+                    isHighRam -> 0.23
+                    else -> 0.18
+                }
+                val totalKb = (maxHeapKb * fraction).toInt().coerceIn(
+                    if (isLowRam) 24 * 1024 else 48 * 1024,
+                    if (isHighRam) 320 * 1024 else 144 * 1024
+                )
+                return AdaptiveMemoryBudget(
+                    isLowRamDevice = isLowRam,
+                    maxHeapKb = maxHeapKb,
+                    totalBudgetKb = totalKb,
+                    memoryCacheKb = (totalKb * 0.42f).roundToInt().coerceIn(12 * 1024, 140 * 1024),
+                    processedLayerCacheKb = (totalKb * 0.30f).roundToInt().coerceIn(8 * 1024, 96 * 1024),
+                    zoomTileCacheKb = (totalKb * 0.10f).roundToInt().coerceIn(4 * 1024, 32 * 1024),
+                    thumbnailCacheKb = (totalKb * 0.04f).roundToInt().coerceIn(2 * 1024, 8 * 1024),
+                    assetThumbCacheKb = (totalKb * 0.08f).roundToInt().coerceIn(4 * 1024, 24 * 1024),
+                    projectThumbCacheKb = (totalKb * 0.06f).roundToInt().coerceIn(3 * 1024, 16 * 1024),
+                    pinnedProxyBudgetBytes = (totalKb * 0.45f).toLong() * 1024L,
+                    decodeParallelism = if (isLowRam) 2 else 4
+                )
+            }
+        }
+    }
+
+    val assetThumbCacheSizeKb: Int get() = memoryBudget.assetThumbCacheKb
+    val projectThumbCacheSizeKb: Int get() = memoryBudget.projectThumbCacheKb
 
     /**
-     * Tiny 64x64 thumbnail cache for LayerDrawer (500 layers < 8 MB).
+     * Bounded LRU-backed pinned display proxies for the currently open project.
+     * Prevents frame-by-frame blinking on active layers while capping total bytes by device RAM tier.
+     */
+    private val pinnedProjectProxies = object : java.util.LinkedHashMap<String, Bitmap>(32, 0.75f, true) {
+        private var currentBytes: Long = 0L
+
+        @Synchronized
+        fun getPinned(key: String): Bitmap? = super.get(key)
+
+        @Synchronized
+        fun putPinned(key: String, bmp: Bitmap) {
+            val prev = super.put(key, bmp)
+            if (prev != null && !prev.isRecycled) {
+                currentBytes -= prev.allocationByteCount.toLong()
+            }
+            if (!bmp.isRecycled) {
+                currentBytes += bmp.allocationByteCount.toLong()
+            }
+            val limit = memoryBudget.pinnedProxyBudgetBytes
+            val it = entries.iterator()
+            while (currentBytes > limit && size > 4 && it.hasNext()) {
+                val eldest = it.next()
+                if (!eldest.value.isRecycled) {
+                    currentBytes -= eldest.value.allocationByteCount.toLong()
+                }
+                it.remove()
+            }
+            if (currentBytes < 0L) currentBytes = 0L
+        }
+
+        @Synchronized
+        fun removePinned(key: String) {
+            val removed = super.remove(key)
+            if (removed != null && !removed.isRecycled) {
+                currentBytes = (currentBytes - removed.allocationByteCount.toLong()).coerceAtLeast(0L)
+            }
+        }
+
+        @Synchronized
+        fun removeByPrefix(prefix: String) {
+            val it = entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (e.key.startsWith(prefix)) {
+                    if (!e.value.isRecycled) {
+                        currentBytes = (currentBytes - e.value.allocationByteCount.toLong()).coerceAtLeast(0L)
+                    }
+                    it.remove()
+                }
+            }
+        }
+
+        @Synchronized
+        fun findBestByPrefix(prefix: String): Bitmap? {
+            var best: Bitmap? = null
+            var bestDim = 0
+            for ((k, bmp) in this) {
+                if (k.startsWith(prefix) && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                    val dim = maxOf(bmp.width, bmp.height)
+                    if (dim > bestDim) {
+                        best = bmp
+                        bestDim = dim
+                    }
+                }
+            }
+            return best
+        }
+
+        @Synchronized
+        fun trimToFraction(fraction: Float) {
+            val target = (memoryBudget.pinnedProxyBudgetBytes * fraction).toLong().coerceAtLeast(0L)
+            val it = entries.iterator()
+            while (currentBytes > target && size > 2 && it.hasNext()) {
+                val eldest = it.next()
+                if (!eldest.value.isRecycled) {
+                    currentBytes = (currentBytes - eldest.value.allocationByteCount.toLong()).coerceAtLeast(0L)
+                }
+                it.remove()
+            }
+        }
+
+        @Synchronized
+        fun clearAll() {
+            clear()
+            currentBytes = 0L
+        }
+    }
+
+    /**
+     * Tiny 64x64 thumbnail cache for LayerDrawer.
      */
     private val thumbnailCache: LruCache<String, Bitmap> by lazy {
-        object : LruCache<String, Bitmap>(8 * 1024) {
+        object : LruCache<String, Bitmap>(memoryBudget.thumbnailCacheKb) {
             override fun sizeOf(key: String, bitmap: Bitmap): Int {
                 return (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
             }
@@ -147,14 +290,7 @@ object BitmapUtils {
     }
 
     private val memoryCache: LruCache<String, Bitmap> by lazy {
-        val am = runCatching {
-            LumaLabApplication.instance.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        }.getOrNull()
-        val memMb = maxOf(am?.memoryClass ?: 256, am?.largeMemoryClass ?: 256)
-        val memClassKb = memMb * 1024
-        val heapThirdKb = (Runtime.getRuntime().maxMemory() / 1024L / 3L).toInt()
-        val cacheSize = maxOf(memClassKb / 3, heapThirdKb).coerceIn(48 * 1024, 384 * 1024)
-        object : LruCache<String, Bitmap>(cacheSize) {
+        object : LruCache<String, Bitmap>(memoryBudget.memoryCacheKb) {
             override fun sizeOf(key: String, bitmap: Bitmap): Int {
                 return (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
             }
@@ -167,13 +303,13 @@ object BitmapUtils {
     )
 
     private val sourceBoundsCache = ConcurrentHashMap<String, Pair<Int, Int>>()
-    private val svgCache = LruCache<String, SVG>(64)
+    private val svgCache = LruCache<String, SVG>(if (memoryBudget.isLowRamDevice) 24 else 64)
     private val pendingSvgLoads = ConcurrentHashMap<String, Job>()
     private val alphaTightBoundsCache = ConcurrentHashMap<String, RectF>()
     private val pendingAlphaScans = ConcurrentHashMap<String, Job>()
 
     private val zoomTileCache: LruCache<String, ZoomTileEntry> by lazy {
-        object : LruCache<String, ZoomTileEntry>(32 * 1024) {
+        object : LruCache<String, ZoomTileEntry>(memoryBudget.zoomTileCacheKb) {
             override fun sizeOf(key: String, value: ZoomTileEntry): Int {
                 return (value.bitmap.allocationByteCount / 1024).coerceAtLeast(1)
             }
@@ -184,12 +320,18 @@ object BitmapUtils {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             zoomTileCache.evictAll()
             thumbnailCache.evictAll()
+            memoryCache.trimToSize((memoryCache.maxSize() * 0.6f).roundToInt().coerceAtLeast(0))
+            processedLayerCache.trimToSize((processedLayerCache.maxSize() * 0.6f).roundToInt().coerceAtLeast(0))
         }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             processedLayerCache.evictAll()
-            memoryCache.trimToSize(memoryCache.maxSize() / 3)
+            memoryCache.trimToSize(memoryCache.maxSize() / 4)
+            svgCache.trimToSize(8)
+            pinnedProjectProxies.trimToFraction(0.5f)
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             processedLayerCache.trimToSize(processedLayerCache.maxSize() / 2)
+            memoryCache.trimToSize((memoryCache.maxSize() * 0.65f).roundToInt().coerceAtLeast(0))
+            zoomTileCache.trimToSize(zoomTileCache.maxSize() / 2)
         }
     }
 
@@ -291,7 +433,30 @@ object BitmapUtils {
             val svg = getCachedSvg(path, allowSyncDecode = Looper.myLooper() != Looper.getMainLooper()) ?: return null
             return getSvgNativeDimensions(svg).also { sourceBoundsCache[path] = it }
         }
-        val dims = runCatching {
+        // Never perform synchronous disk/EXIF header decoding on the Main thread.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!pendingBoundsLoads.containsKey(path)) {
+                pendingBoundsLoads[path] = decodeScope.launch(decodeDispatcher) {
+                    try {
+                        val loaded = readSourceDimensionsSync(path)
+                        if (loaded != null) {
+                            sourceBoundsCache[path] = loaded
+                            notifyAsyncUpdate()
+                        }
+                    } finally {
+                        pendingBoundsLoads.remove(path)
+                    }
+                }
+            }
+            return null
+        }
+        val dims = readSourceDimensionsSync(path)
+        if (dims != null) sourceBoundsCache[path] = dims
+        return dims
+    }
+
+    private fun readSourceDimensionsSync(path: String): Pair<Int, Int>? {
+        return runCatching {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             if (path.startsWith(ASSET_PREFIX)) {
                 val assets = LumaLabApplication.instance.assets
@@ -316,8 +481,6 @@ object BitmapUtils {
             }
             if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
         }.getOrNull()
-        if (dims != null) sourceBoundsCache[path] = dims
-        return dims
     }
 
     /**
@@ -354,7 +517,7 @@ object BitmapUtils {
         }
 
         if (!pendingDecodes.containsKey(key)) {
-            pendingDecodes[key] = decodeScope.launch {
+            pendingDecodes[key] = decodeScope.launch(decodeDispatcher) {
                 try {
                     val decoded = decodeRegionSafe(file, qRect, qMax)
                     if (decoded != null && !decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
@@ -428,7 +591,7 @@ object BitmapUtils {
     }
 
     fun clearPinnedProxies() {
-        pinnedProjectProxies.clear()
+        pinnedProjectProxies.clearAll()
     }
 
     fun quantizeProxyDim(requestedDim: Int): Int {
@@ -459,17 +622,8 @@ object BitmapUtils {
 
     private fun findBestFallbackProxy(path: String): Bitmap? {
         val prefix = "$path@"
-        var best: Bitmap? = null
-        var bestDim = 0
-        for ((k, bmp) in pinnedProjectProxies) {
-            if (k.startsWith(prefix) && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
-                val dim = maxOf(bmp.width, bmp.height)
-                if (dim > bestDim) {
-                    best = bmp
-                    bestDim = dim
-                }
-            }
-        }
+        var best = pinnedProjectProxies.findBestByPrefix(prefix)
+        var bestDim = best?.let { maxOf(it.width, it.height) } ?: 0
         val snap = memoryCache.snapshot()
         for ((k, bmp) in snap) {
             if (k.startsWith(prefix) && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
@@ -493,14 +647,14 @@ object BitmapUtils {
         val effectiveMax = quantizeProxyDim(maxDim.coerceAtLeast(64))
         val cacheKey = "$path@$effectiveMax"
 
-        pinnedProjectProxies[cacheKey]?.let { pinned ->
+        pinnedProjectProxies.getPinned(cacheKey)?.let { pinned ->
             if (!pinned.isRecycled && pinned.width > 0 && pinned.height > 0) return pinned
-            pinnedProjectProxies.remove(cacheKey)
+            pinnedProjectProxies.removePinned(cacheKey)
         }
 
         val existing = memoryCache.get(cacheKey)
         if (existing != null && !existing.isRecycled && existing.width > 0 && existing.height > 0) {
-            if (pinForProject) pinnedProjectProxies[cacheKey] = existing
+            if (pinForProject) pinnedProjectProxies.putPinned(cacheKey, existing)
             return existing
         }
 
@@ -508,7 +662,7 @@ object BitmapUtils {
         val isMainThread = Looper.myLooper() == Looper.getMainLooper()
         if (!allowSyncDecode || isMainThread) {
             if (!pendingDecodes.containsKey(cacheKey)) {
-                pendingDecodes[cacheKey] = decodeScope.launch {
+                pendingDecodes[cacheKey] = decodeScope.launch(decodeDispatcher) {
                     try {
                         val decoded = if (path.startsWith(ASSET_PREFIX)) {
                             decodeAssetSafe(path.removePrefix(ASSET_PREFIX), effectiveMax)
@@ -517,7 +671,7 @@ object BitmapUtils {
                         }
                         if (decoded != null && !decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
                             if (pinForProject) {
-                                pinnedProjectProxies[cacheKey] = decoded
+                                pinnedProjectProxies.putPinned(cacheKey, decoded)
                             } else {
                                 memoryCache.put(cacheKey, decoded)
                             }
@@ -538,7 +692,7 @@ object BitmapUtils {
         } ?: return null
         if (!decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
             if (pinForProject) {
-                pinnedProjectProxies[cacheKey] = decoded
+                pinnedProjectProxies.putPinned(cacheKey, decoded)
             } else {
                 memoryCache.put(cacheKey, decoded)
             }
@@ -551,7 +705,7 @@ object BitmapUtils {
         val key = "$path@thumb64"
         thumbnailCache.get(key)?.let { if (!it.isRecycled) return it }
         if (!pendingDecodes.containsKey(key)) {
-            pendingDecodes[key] = decodeScope.launch {
+            pendingDecodes[key] = decodeScope.launch(decodeDispatcher) {
                 try {
                     val decoded = if (path.startsWith(ASSET_PREFIX)) {
                         decodeAssetSafe(path.removePrefix(ASSET_PREFIX), 64)
@@ -573,8 +727,8 @@ object BitmapUtils {
     suspend fun predecodeProjectLayers(
         layers: List<CanvasLayer>,
         background: CanvasBackground,
-        maxParallel: Int = 6
-    ) = withContext(Dispatchers.IO) {
+        maxParallel: Int = memoryBudget.decodeParallelism
+    ) = withContext(decodeDispatcher) {
         val sem = Semaphore(maxParallel.coerceIn(1, 8))
         val jobs = mutableListOf<Deferred<Boolean>>()
         if (background is CanvasBackground.Image && background.imagePath.isNotBlank()) {
@@ -623,7 +777,7 @@ object BitmapUtils {
             val effectiveMax = quantizeProxyDim(maxDim.coerceAtLeast(64))
             val key = "$path@$effectiveMax"
             if (effectiveMax <= MAX_PREVIEW_DIM) {
-                pinnedProjectProxies[key] = bitmap
+                pinnedProjectProxies.putPinned(key, bitmap)
             } else {
                 memoryCache.put(key, bitmap)
             }
@@ -631,13 +785,7 @@ object BitmapUtils {
     }
 
     private val processedLayerCache: LruCache<String, Bitmap> by lazy {
-        val am = runCatching {
-            LumaLabApplication.instance.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        }.getOrNull()
-        val memKb = maxOf(am?.memoryClass ?: 256, am?.largeMemoryClass ?: 256) * 1024
-        val heapKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
-        val cacheSize = maxOf(memKb / 3, heapKb / 3).coerceIn(48 * 1024, 256 * 1024)
-        object : LruCache<String, Bitmap>(cacheSize) {
+        object : LruCache<String, Bitmap>(memoryBudget.processedLayerCacheKb) {
             override fun sizeOf(key: String, bitmap: Bitmap): Int {
                 return (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
             }
@@ -658,7 +806,7 @@ object BitmapUtils {
 
     fun evictCache(path: String) {
         val prefix = "$path@"
-        pinnedProjectProxies.keys.filter { it.startsWith(prefix) }.forEach { pinnedProjectProxies.remove(it) }
+        pinnedProjectProxies.removeByPrefix(prefix)
         memoryCache.remove("$path@$MAX_PREVIEW_DIM")
         memoryCache.remove("$path@$MAX_DISPLAY_PROXY_DIM")
         alphaTightBoundsCache.remove(path)
@@ -746,11 +894,11 @@ object BitmapUtils {
         if (pendingAlphaScans.containsKey(path)) return null
 
         // Check if any proxy for this path is already decoded in memory to avoid extra disk I/O
-        val existing = pinnedProjectProxies.entries.firstOrNull { it.key.startsWith("$path@") }?.value
+        val existing = pinnedProjectProxies.findBestByPrefix("$path@")
             ?: memoryCache.get("$path@$MAX_PREVIEW_DIM")
             ?: memoryCache.get("$path@$MAX_DISPLAY_PROXY_DIM")
 
-        pendingAlphaScans[path] = decodeScope.launch(Dispatchers.Default) {
+        pendingAlphaScans[path] = decodeScope.launch(decodeDispatcher) {
             try {
                 val targetBmp = if (existing != null && !existing.isRecycled && existing.width > 0 && existing.height > 0) {
                     existing

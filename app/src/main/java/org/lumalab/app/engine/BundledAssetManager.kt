@@ -16,7 +16,9 @@ import android.text.StaticLayout
 import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.util.LruCache
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.lumalab.app.model.*
@@ -27,6 +29,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
+@Immutable
 data class AssetMediaItem(
     val id: String,
     val title: String,
@@ -35,6 +38,7 @@ data class AssetMediaItem(
     val category: String = "General"
 )
 
+@Immutable
 data class PlabTextStyle(
     val id: String,
     val name: String,
@@ -70,6 +74,7 @@ data class PlabTextStyle(
     val textBgRadius: Float = 16f
 )
 
+@Immutable
 data class PlabPreset(
     val id: String,
     val name: String,
@@ -80,11 +85,16 @@ data class PlabPreset(
 object BundledAssetManager {
 
     private val thumbCache: LruCache<String, Bitmap> by lazy {
-        object : LruCache<String, Bitmap>(48 * 1024) {
+        object : LruCache<String, Bitmap>(BitmapUtils.assetThumbCacheSizeKb) {
             override fun sizeOf(key: String, bitmap: Bitmap): Int {
                 return (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
             }
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val assetIoDispatcher by lazy {
+        Dispatchers.IO.limitedParallelism(BitmapUtils.ioDecodeParallelism)
     }
 
     @Volatile private var cachedAssetIndex: Map<String, List<AssetMediaItem>>? = null
@@ -95,7 +105,19 @@ object BundledAssetManager {
     @Volatile private var cachedTextStyles: List<PlabTextStyle>? = null
     @Volatile private var cachedPresets: List<PlabPreset>? = null
 
-    suspend fun getThumbnailBitmap(assetPath: String, maxDim: Int = 180): Bitmap? = withContext(Dispatchers.IO) {
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            thumbCache.evictAll()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            thumbCache.trimToSize(thumbCache.maxSize() / 3)
+        }
+    }
+
+    suspend fun getThumbnailBitmap(assetPath: String, maxDim: Int = 180): Bitmap? = withContext(assetIoDispatcher) {
         val key = "$assetPath@$maxDim"
         thumbCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
         val bmp = if (assetPath.startsWith(BitmapUtils.ASSET_PREFIX)) {
@@ -193,7 +215,7 @@ object BundledAssetManager {
         return out
     }
 
-    suspend fun loadTypography(context: Context): List<AssetMediaItem> = withContext(Dispatchers.IO) {
+    suspend fun loadTypography(context: Context): List<AssetMediaItem> = withContext(assetIoDispatcher) {
         cachedTypography?.let { return@withContext it }
         val indexed = loadAssetIndex(context)?.get("typography")
         val list = if (!indexed.isNullOrEmpty()) indexed else scanRecursivePngAssets(context, "typography")
@@ -201,7 +223,7 @@ object BundledAssetManager {
         list
     }
 
-    suspend fun loadStickers(context: Context): List<AssetMediaItem> = withContext(Dispatchers.IO) {
+    suspend fun loadStickers(context: Context): List<AssetMediaItem> = withContext(assetIoDispatcher) {
         cachedStickers?.let { return@withContext it }
         val indexed = loadAssetIndex(context)?.get("stickers")
         val list = if (!indexed.isNullOrEmpty()) indexed else scanRecursivePngAssets(context, "3d")
@@ -209,7 +231,7 @@ object BundledAssetManager {
         list
     }
 
-    suspend fun loadProStickers(context: Context): List<AssetMediaItem> = withContext(Dispatchers.IO) {
+    suspend fun loadProStickers(context: Context): List<AssetMediaItem> = withContext(assetIoDispatcher) {
         cachedProStickers?.let { return@withContext it }
         val indexed = loadAssetIndex(context)?.get("pro")
         val list = if (!indexed.isNullOrEmpty()) indexed else scanRecursivePngAssets(context, "pro_stickers")
@@ -217,7 +239,7 @@ object BundledAssetManager {
         list
     }
 
-    suspend fun loadBackgrounds(context: Context): List<AssetMediaItem> = withContext(Dispatchers.IO) {
+    suspend fun loadBackgrounds(context: Context): List<AssetMediaItem> = withContext(assetIoDispatcher) {
         cachedBackgrounds?.let { return@withContext it }
         val indexed = loadAssetIndex(context)?.get("backgrounds")
         val list = if (!indexed.isNullOrEmpty()) indexed else scanRecursivePngAssets(context, "backgrounds")
@@ -225,11 +247,11 @@ object BundledAssetManager {
         list
     }
 
-    suspend fun loadTextStyles(context: Context): List<PlabTextStyle> = withContext(Dispatchers.IO) {
+    suspend fun loadTextStyles(context: Context): List<PlabTextStyle> = withContext(assetIoDispatcher) {
         cachedTextStyles ?: parseTextStyles(context).also { cachedTextStyles = it }
     }
 
-    suspend fun loadPresets(context: Context): List<PlabPreset> = withContext(Dispatchers.IO) {
+    suspend fun loadPresets(context: Context): List<PlabPreset> = withContext(assetIoDispatcher) {
         cachedPresets ?: parsePresets(context).also { cachedPresets = it }
     }
 

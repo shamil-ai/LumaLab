@@ -163,10 +163,14 @@ fun CanvasWorkspace(
     var dragCacheUnavailable by remember { mutableStateOf(false) }
     var staticCanvasBitmap by remember(project.projectId) { mutableStateOf<AndroidBitmap?>(null) }
     var staticRenderKey by remember(project.projectId) { mutableStateOf<Any?>(null) }
+    var zoomedStaticBitmap by remember(project.projectId) { mutableStateOf<AndroidBitmap?>(null) }
+    var zoomedStaticRect by remember(project.projectId) { mutableStateOf<android.graphics.RectF?>(null) }
+    var zoomedStaticKey by remember(project.projectId) { mutableStateOf<Any?>(null) }
     val staticBlitPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG) }
     val scratchRectF = remember { android.graphics.RectF() }
     val scratchTileDstRectF = remember { android.graphics.RectF() }
     val scratchRect = remember { android.graphics.Rect() }
+    val scratchFreehandPath = remember { Path() }
     var isZoomPanGestureActive by remember(project.projectId) { mutableStateOf(false) }
     var refinedZoomRevision by remember { mutableIntStateOf(0) }
     LaunchedEffect(userZoom, userPan) {
@@ -220,6 +224,9 @@ fun CanvasWorkspace(
             preparedDragCache = null
             staticCanvasBitmap = null
             staticRenderKey = null
+            zoomedStaticBitmap = null
+            zoomedStaticRect = null
+            zoomedStaticKey = null
         }
     }
 
@@ -288,6 +295,8 @@ fun CanvasWorkspace(
 
     var lastTapTime by remember { mutableLongStateOf(0L) }
     var lastTapLayerId by remember { mutableStateOf<String?>(null) }
+    var lastBezierNodeTapTime by remember { mutableLongStateOf(0L) }
+    var lastBezierNodeTapIdx by remember { mutableIntStateOf(-1) }
 
     val currentProject by rememberUpdatedState(project)
     val currentScale by rememberUpdatedState(totalScale)
@@ -347,10 +356,12 @@ fun CanvasWorkspace(
         )
     }
 
-    // Zero-GC ping-pong fast interactive buffers (720px during rapid slider drags -> crisp 2048px on settle)
+    // Zero-GC ping-pong fast interactive buffers (720px during rapid slider drags -> crisp 1440/2048px on settle)
     var lastRenderTriggerMs by remember { mutableLongStateOf(0L) }
     val fastBufPair = remember { arrayOfNulls<AndroidBitmap>(2) }
     var fastBufIdx by remember { mutableIntStateOf(0) }
+    val staticBufPair = remember { arrayOfNulls<AndroidBitmap>(2) }
+    var staticBufIdx by remember { mutableIntStateOf(0) }
 
     // Async off-main-thread canvas compositing (60fps slider drags + crisp full-res settle)
     LaunchedEffect(renderContentKey) {
@@ -387,14 +398,22 @@ fun CanvasWorkspace(
             delay(180)
         }
 
+        val settleSlot = staticBufIdx and 1
+        staticBufIdx = settleSlot + 1
         val builtBmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val maxSide = maxOf(renderProj.canvasWidth, renderProj.canvasHeight).coerceAtLeast(1)
-            val cap = GpuTextureLimits.maxTextureSize.coerceAtMost(2048).toFloat()
+            val adaptiveCap = if (BitmapUtils.isLowRamDevice) 1440 else 2048
+            val cap = GpuTextureLimits.maxTextureSize.coerceAtMost(adaptiveCap).toFloat()
             val s = (cap / maxSide).coerceAtMost(1f)
             val bw = (renderProj.canvasWidth * s).roundToInt().coerceAtLeast(32)
             val bh = (renderProj.canvasHeight * s).roundToInt().coerceAtLeast(32)
-            val offBmp = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
+            var offBmp = staticBufPair[settleSlot]
+            if (offBmp == null || offBmp.isRecycled || offBmp.width != bw || offBmp.height != bh) {
+                offBmp = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
+                staticBufPair[settleSlot] = offBmp
+            }
             val off = android.graphics.Canvas(offBmp)
+            off.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
             val fitScale = bw.toFloat() / renderProj.canvasWidth.coerceAtLeast(1)
             off.scale(fitScale, fitScale)
             CanvasRenderer.renderProject(
@@ -410,6 +429,55 @@ fun CanvasWorkspace(
         staticRenderKey = renderContentKey
     }
 
+    // Async off-main-thread high-detail viewport tile when zoomed > 1.25x (never blocks Canvas.onDraw!)
+    LaunchedEffect(renderContentKey, refinedZoomRevision, isZoomPanGestureActive, viewportSize) {
+        if (userZoom <= 1.25f || isZoomPanGestureActive || project.layers.size > 18 || viewportSize.width <= 0 || viewportSize.height <= 0) {
+            if (userZoom <= 1.05f) {
+                zoomedStaticBitmap = null
+                zoomedStaticRect = null
+                zoomedStaticKey = null
+            }
+            return@LaunchedEffect
+        }
+        val renderProj = if (hideTracedId != null) {
+            project.copy(layers = project.layers.map { if (it.id == hideTracedId) it.withCommon(isVisible = false) else it })
+        } else project
+        val cwF = renderProj.canvasWidth.toFloat().coerceAtLeast(1f)
+        val chF = renderProj.canvasHeight.toFloat().coerceAtLeast(1f)
+        val invScale = 1f / totalScale.coerceAtLeast(0.01f)
+        val visRect = android.graphics.RectF(
+            ((-artboardOrigin.x) * invScale).coerceIn(0f, cwF),
+            ((-artboardOrigin.y) * invScale).coerceIn(0f, chF),
+            ((viewportSize.width.toFloat() - artboardOrigin.x) * invScale).coerceIn(0f, cwF),
+            ((viewportSize.height.toFloat() - artboardOrigin.y) * invScale).coerceIn(0f, chF)
+        )
+        if (visRect.width() < 8f || visRect.height() < 8f) return@LaunchedEffect
+        val keySnap = listOf(renderContentKey, refinedZoomRevision, (userZoom * 100f).roundToInt())
+        val curZoom = userZoom
+        val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val outW = (visRect.width() * totalScale).roundToInt().coerceIn(64, viewportSize.width.coerceAtMost(2048))
+            val outH = (visRect.height() * totalScale).roundToInt().coerceIn(64, viewportSize.height.coerceAtMost(2048))
+            val bmp = AndroidBitmap.createBitmap(outW, outH, AndroidBitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp)
+            c.scale(outW / visRect.width().coerceAtLeast(1f), outH / visRect.height().coerceAtLeast(1f))
+            c.translate(-visRect.left, -visRect.top)
+            val zoomMaxDim = (maxOf(renderProj.canvasWidth, renderProj.canvasHeight) * curZoom)
+                .roundToInt().coerceIn(BitmapUtils.MAX_PREVIEW_DIM, GpuTextureLimits.maxTextureSize.coerceAtMost(4096))
+            CanvasRenderer.renderProject(
+                canvas = c,
+                state = renderProj,
+                bitmapMaxDim = zoomMaxDim,
+                synchronous = false,
+                viewportZoom = curZoom,
+                visibleCanvasRect = visRect
+            )
+            bmp
+        }
+        zoomedStaticBitmap = built
+        zoomedStaticRect = visRect
+        zoomedStaticKey = keySnap
+    }
+
     // Background pre-warm of 3-tier drag cache for selected layer (0ms instant drag start!)
     LaunchedEffect(project.selectedLayerId, renderContentKey, isZoomMode, isDrawMode) {
         val selId = project.selectedLayerId
@@ -417,15 +485,20 @@ fun CanvasWorkspace(
             preparedDragCache = null
             return@LaunchedEffect
         }
-        delay(300)
+        delay(120)
         val projSnap = project
         val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             runCatching {
                 val sel = projSnap.layers.firstOrNull { it.id == selId }
+                val cap = if (BitmapUtils.isLowRamDevice) {
+                    if (sel is TextLayer) 1440 else 1080
+                } else {
+                    if (sel is TextLayer) 2048 else 1440
+                }
                 CanvasRenderer.buildThreeTierDragCache(
                     projSnap,
                     selId,
-                    if (sel is TextLayer) 2048 else 1440
+                    cap
                 )
             }.getOrNull()
         }
@@ -722,7 +795,7 @@ fun CanvasWorkspace(
                                     x = norm.x, y = norm.y,
                                     c1x = norm.x, c1y = norm.y,
                                     c2x = norm.x, c2y = norm.y,
-                                    isSmooth = true
+                                    isSmooth = false
                                 )
                                 val newIdx = selected.nodes.size
                                 onUpdateBezierLayer { bl -> bl.copy(nodes = bl.nodes + newNode) }
@@ -1633,13 +1706,28 @@ fun CanvasWorkspace(
                     } else if (mode == ActiveHandle.FILTER_BRUSH_STROKE) {
                         onPaintFilterBrushStroke(lastBrushNorm.x, lastBrushNorm.y, lastBrushNorm.x, lastBrushNorm.y, true)
                     } else if (mode == ActiveHandle.BEZIER_CONVERT_DRAG && !moved && target is BezierLayer) {
-                        // Single tap with Convert Point Tool -> reset handles to sharp corner
+                        // Single tap with Convert Point Tool -> cycle Sharp -> Smooth (C/S) -> Broken/Independent Corner
                         onUpdateBezierLayer { bl ->
                             if (activeBezierLayerNodeIdx !in bl.nodes.indices) return@onUpdateBezierLayer bl
-                            val old = bl.nodes[activeBezierLayerNodeIdx]
                             val next = bl.nodes.toMutableList()
-                            next[activeBezierLayerNodeIdx] = old.copy(c1x = old.x, c1y = old.y, c2x = old.x, c2y = old.y, isSmooth = false)
+                            next[activeBezierLayerNodeIdx] = cycleBezierNodeMode(bl.nodes, activeBezierLayerNodeIdx, bl.isClosed)
                             bl.copy(nodes = next)
+                        }
+                    } else if (mode == ActiveHandle.BEZIER_LAYER_ANCHOR && !moved && target is BezierLayer) {
+                        // Double-tap anchor in Direct Select -> cycle Sharp -> Smooth (C/S) -> Broken/Independent Corner
+                        val now = System.currentTimeMillis()
+                        if (lastBezierNodeTapIdx == activeBezierLayerNodeIdx && (now - lastBezierNodeTapTime) < 380L) {
+                            onUpdateBezierLayer { bl ->
+                                if (activeBezierLayerNodeIdx !in bl.nodes.indices) return@onUpdateBezierLayer bl
+                                val next = bl.nodes.toMutableList()
+                                next[activeBezierLayerNodeIdx] = cycleBezierNodeMode(bl.nodes, activeBezierLayerNodeIdx, bl.isClosed)
+                                bl.copy(nodes = next)
+                            }
+                            lastBezierNodeTapIdx = -1
+                            lastBezierNodeTapTime = 0L
+                        } else {
+                            lastBezierNodeTapIdx = activeBezierLayerNodeIdx
+                            lastBezierNodeTapTime = now
                         }
                     } else if (mode == ActiveHandle.BEZIER_FREEFORM_DRAW && target is BezierLayer) {
                         val fitted = fitFreeformPointsToBezierNodes(freeformPenNormPts)
@@ -1795,30 +1883,11 @@ fun CanvasWorkspace(
                     @Suppress("UNUSED_EXPRESSION")
                     refinedZoomRevision
                     val bmp = staticCanvasBitmap
-                    if (userZoom > 1.25f && !isZoomPanGestureActive && project.layers.size <= 18) {
-                        val renderProj = if (hideTracedId != null) {
-                            project.copy(layers = project.layers.map { if (it.id == hideTracedId) it.withCommon(isVisible = false) else it })
-                        } else project
-                        val cwF = project.canvasWidth.toFloat().coerceAtLeast(1f)
-                        val chF = project.canvasHeight.toFloat().coerceAtLeast(1f)
-                        val invScale = 1f / totalScale.coerceAtLeast(0.01f)
-                        scratchRectF.set(
-                            ((-artboardOrigin.x) * invScale).coerceIn(0f, cwF),
-                            ((-artboardOrigin.y) * invScale).coerceIn(0f, chF),
-                            ((size.width - artboardOrigin.x) * invScale).coerceIn(0f, cwF),
-                            ((size.height - artboardOrigin.y) * invScale).coerceIn(0f, chF)
-                        )
-                        native.clipRect(scratchRectF)
-                        val zoomMaxDim = (maxOf(project.canvasWidth, project.canvasHeight) * userZoom)
-                            .roundToInt().coerceIn(BitmapUtils.MAX_PREVIEW_DIM, GpuTextureLimits.maxTextureSize.coerceAtMost(4096))
-                        CanvasRenderer.renderProject(
-                            canvas = native,
-                            state = renderProj,
-                            bitmapMaxDim = zoomMaxDim,
-                            synchronous = false,
-                            viewportZoom = userZoom,
-                            visibleCanvasRect = scratchRectF
-                        )
+                    val zBmp = zoomedStaticBitmap
+                    val zRect = zoomedStaticRect
+                    val expectedZoomKey = listOf(renderContentKey, refinedZoomRevision, (userZoom * 100f).roundToInt())
+                    if (userZoom > 1.25f && !isZoomPanGestureActive && zBmp != null && !zBmp.isRecycled && zRect != null && zoomedStaticKey == expectedZoomKey) {
+                        GpuTextureLimits.drawTiledBitmap(native, zBmp, zRect, staticBlitPaint, scratchRect, scratchTileDstRectF)
                     } else if (bmp != null && !bmp.isRecycled) {
                         scratchRectF.set(0f, 0f, project.canvasWidth.toFloat(), project.canvasHeight.toFloat())
                         GpuTextureLimits.drawTiledBitmap(native, bmp, scratchRectF, staticBlitPaint, scratchRect, scratchTileDstRectF)
@@ -1836,15 +1905,15 @@ fun CanvasWorkspace(
 
             // 3. Live freehand draw stroke preview
             if (isDrawMode && activeStrokePoints.isNotEmpty() && !drawIsEraser) {
-                val path = Path()
+                scratchFreehandPath.reset()
                 val first = canvasToScreen(Offset(activeStrokePoints[0].x, activeStrokePoints[0].y))
-                path.moveTo(first.x, first.y)
+                scratchFreehandPath.moveTo(first.x, first.y)
                 for (i in 1 until activeStrokePoints.size) {
                     val pt = canvasToScreen(Offset(activeStrokePoints[i].x, activeStrokePoints[i].y))
-                    path.lineTo(pt.x, pt.y)
+                    scratchFreehandPath.lineTo(pt.x, pt.y)
                 }
                 drawPath(
-                    path = path,
+                    path = scratchFreehandPath,
                     color = Color(drawColor),
                     style = Stroke(width = (drawSize * totalScale).coerceAtLeast(2f), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
@@ -2067,6 +2136,15 @@ fun CanvasWorkspace(
                                 wirePath.cubicTo(pc2.x, pc2.y, nc1.x, nc1.y, a.x, a.y)
                             }
                         }
+                        if (selected.isClosed && selected.nodes.size >= 3) {
+                            val lastN = selected.nodes.last()
+                            val firstN = selected.nodes.first()
+                            val lc2 = canvasToScreen(Offset(layerLeft + lastN.c2x * lw, layerTop + lastN.c2y * lh))
+                            val fc1 = canvasToScreen(Offset(layerLeft + firstN.c1x * lw, layerTop + firstN.c1y * lh))
+                            val fa = canvasToScreen(Offset(layerLeft + firstN.x * lw, layerTop + firstN.y * lh))
+                            wirePath.cubicTo(lc2.x, lc2.y, fc1.x, fc1.y, fa.x, fa.y)
+                            wirePath.close()
+                        }
                         drawPath(wirePath, Color(0xCC2680EB), style = Stroke(width = 1.6.dp.toPx()))
                     }
 
@@ -2078,14 +2156,16 @@ fun CanvasWorkspace(
                         val c2 = canvasToScreen(Offset(layerLeft + n.c2x * lw, layerTop + n.c2y * lh))
                         val isSel = idx == selectedBezierNodeIdx
 
+                        val hLineCol = if (n.isSmooth) Color(0xDD38BDF8) else Color(0xDDF59E0B)
+                        val hDotCol = if (n.isSmooth) Color(0xFF2680EB) else Color(0xFFF59E0B)
                         if (hypot(c1.x - anchor.x, c1.y - anchor.y) > 4f) {
-                            drawLine(Color(0xDD38BDF8), anchor, c1, strokeWidth = 1.4.dp.toPx())
-                            drawCircle(Color(0xFF2680EB), radius = hRad, center = c1)
+                            drawLine(hLineCol, anchor, c1, strokeWidth = 1.4.dp.toPx())
+                            drawCircle(hDotCol, radius = hRad, center = c1)
                             drawCircle(Color.White, radius = hRad, center = c1, style = Stroke(1.4.dp.toPx()))
                         }
                         if (hypot(c2.x - anchor.x, c2.y - anchor.y) > 4f) {
-                            drawLine(Color(0xDD38BDF8), anchor, c2, strokeWidth = 1.4.dp.toPx())
-                            drawCircle(Color(0xFF2680EB), radius = hRad, center = c2)
+                            drawLine(hLineCol, anchor, c2, strokeWidth = 1.4.dp.toPx())
+                            drawCircle(hDotCol, radius = hRad, center = c2)
                             drawCircle(Color.White, radius = hRad, center = c2, style = Stroke(1.4.dp.toPx()))
                         }
 
@@ -2787,4 +2867,62 @@ private fun fitFreeformPointsToBezierNodes(rawPts: List<Offset>): List<BezierNod
             isSmooth = true
         )
     }
+}
+
+private fun cycleBezierNodeMode(nodes: List<BezierNode>, idx: Int, isClosed: Boolean): BezierNode {
+    val old = nodes[idx]
+    val d1 = hypot(old.c1x - old.x, old.c1y - old.y)
+    val d2 = hypot(old.c2x - old.x, old.c2y - old.y)
+    val hasHandles = d1 > 0.008f || d2 > 0.008f
+
+    val prevIdx = if (idx > 0) idx - 1 else if (isClosed) nodes.lastIndex else 0
+    val nextIdx = if (idx < nodes.lastIndex) idx + 1 else if (isClosed) 0 else nodes.lastIndex
+    val prev = nodes[prevIdx]
+    val next = nodes[nextIdx]
+
+    // 1. Sharp Corner -> Smooth Symmetric Curve (C / S-shape)
+    if (!hasHandles) {
+        var tx = (next.x - prev.x) * 0.22f
+        var ty = (next.y - prev.y) * 0.22f
+        val mag = hypot(tx, ty)
+        if (mag < 0.04f) {
+            tx = 0.12f
+            ty = 0f
+        } else if (mag > 0.28f) {
+            val s = 0.28f / mag
+            tx *= s
+            ty *= s
+        }
+        return old.copy(
+            c1x = (old.x - tx).coerceIn(-0.35f, 1.35f),
+            c1y = (old.y - ty).coerceIn(-0.35f, 1.35f),
+            c2x = (old.x + tx).coerceIn(-0.35f, 1.35f),
+            c2y = (old.y + ty).coerceIn(-0.35f, 1.35f),
+            isSmooth = true
+        )
+    }
+
+    // 2. Smooth Curve -> Broken / Independent Corner Handles (drag each side freely)
+    if (old.isSmooth) {
+        val v1x = (prev.x - old.x) * 0.30f
+        val v1y = (prev.y - old.y) * 0.30f
+        val v2x = (next.x - old.x) * 0.30f
+        val v2y = (next.y - old.y) * 0.30f
+        val nx = -(next.y - prev.y)
+        val ny = (next.x - prev.x)
+        val nLen = hypot(nx, ny).coerceAtLeast(0.001f)
+        val bend = 0.07f
+        val bx = (nx / nLen) * bend
+        val by = (ny / nLen) * bend
+        return old.copy(
+            c1x = (old.x + v1x + bx).coerceIn(-0.35f, 1.35f),
+            c1y = (old.y + v1y + by).coerceIn(-0.35f, 1.35f),
+            c2x = (old.x + v2x + bx).coerceIn(-0.35f, 1.35f),
+            c2y = (old.y + v2y + by).coerceIn(-0.35f, 1.35f),
+            isSmooth = false
+        )
+    }
+
+    // 3. Broken Corner -> Sharp Corner (handles retracted)
+    return old.copy(c1x = old.x, c1y = old.y, c2x = old.x, c2y = old.y, isSmooth = false)
 }

@@ -1,14 +1,21 @@
-*.aab
+# Build & Gradle
+build/
+app/build/
+.gradle/
+.kotlin/
+local.properties
+
+# Android Packages & Signing
 *.apk
-*.jks
+*.aab
 *.keystore
+*.jks
+
+# Backups & Patch Scratch Files
+*.bak_*
+.patch_backup_*
 *_FIX.md
 *_PROMPT.md
-.gradle/
-.patch_backup_*
 CODE_MAP.md
 PIXELLAB_STRUCTURE.md
 ULTIMATE_PRO_UPGRADE.md
-app/build/
-build/
-local.properties

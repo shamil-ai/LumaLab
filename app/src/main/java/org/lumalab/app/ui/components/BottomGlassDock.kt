@@ -2182,7 +2182,8 @@ private fun ToolParameterContent(
                         }
                     }
                 }
-                PixelLabSlider("Scale", curScale * 100f, 25f..300f, "${(curScale * 100).roundToInt()}%", nudgeStep = 5f) { sc ->
+                PixelLabSlider("Scale", curScale * 100f, 25f..300f, "${(curScale * 100).roundToInt()}%", nudgeStep = 5f, onValueChangeFinished = onEndGesture) { sc ->
+                    onBeginGesture()
                     onUpdateLayer(false) { l ->
                         when (l) {
                             is TextLayer -> l.copy(textureScale = sc / 100f)
@@ -2647,6 +2648,8 @@ private fun ToolParameterContent(
                 onEditBezierText = onEditBezierText,
                 onOpenBezierFontDialog = onOpenBezierFontDialog,
                 onSelectNode = onSelectBezierNode,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
                 onUpdateBezier = { fn -> onUpdateBezierLayer(false, fn) }
             )
         }
@@ -3230,6 +3233,8 @@ private fun BezierEditorDrawerContent(
     onEditBezierText: () -> Unit,
     onOpenBezierFontDialog: () -> Unit,
     onSelectNode: (Int?) -> Unit,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
     onUpdateBezier: ((BezierLayer) -> BezierLayer) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3342,25 +3347,25 @@ private fun BezierEditorDrawerContent(
                 onUpdateBezier { it.copy(textOnPathEnabled = true, pathTextColor = c) }
             }
 
-            PixelLabSlider("Text Size", layer.pathTextSize, 12f..180f, "${layer.pathTextSize.roundToInt()}", nudgeStep = 1f) { sz ->
-                onUpdateBezier { it.copy(textOnPathEnabled = true, pathTextSize = sz) }
+            PixelLabSlider("Text Size", layer.pathTextSize, 12f..180f, "${layer.pathTextSize.roundToInt()}", nudgeStep = 1f, onValueChangeFinished = onEndGesture) { sz ->
+                onBeginGesture(); onUpdateBezier { it.copy(textOnPathEnabled = true, pathTextSize = sz) }
             }
-            PixelLabSlider("Letter Spacing", layer.pathLetterSpacing, -0.1f..1.0f, String.format(Locale.US, "%.2f", layer.pathLetterSpacing), nudgeStep = 0.02f) { sp ->
-                onUpdateBezier { it.copy(textOnPathEnabled = true, pathLetterSpacing = sp) }
+            PixelLabSlider("Letter Spacing", layer.pathLetterSpacing, -0.1f..1.0f, String.format(Locale.US, "%.2f", layer.pathLetterSpacing), nudgeStep = 0.02f, onValueChangeFinished = onEndGesture) { sp ->
+                onBeginGesture(); onUpdateBezier { it.copy(textOnPathEnabled = true, pathLetterSpacing = sp) }
             }
-            PixelLabSlider("H Offset", layer.pathHOffset, -100f..100f, "${layer.pathHOffset.roundToInt()}%", resetValue = 0f, nudgeStep = 2f) { hx ->
-                onUpdateBezier { it.copy(textOnPathEnabled = true, pathHOffset = hx) }
+            PixelLabSlider("H Offset", layer.pathHOffset, -100f..100f, "${layer.pathHOffset.roundToInt()}%", resetValue = 0f, nudgeStep = 2f, onValueChangeFinished = onEndGesture) { hx ->
+                onBeginGesture(); onUpdateBezier { it.copy(textOnPathEnabled = true, pathHOffset = hx) }
             }
-            PixelLabSlider("V Offset", layer.pathVOffset, -100f..100f, "${layer.pathVOffset.roundToInt()}", resetValue = 0f, nudgeStep = 2f) { vy ->
-                onUpdateBezier { it.copy(textOnPathEnabled = true, pathVOffset = vy) }
+            PixelLabSlider("V Offset", layer.pathVOffset, -100f..100f, "${layer.pathVOffset.roundToInt()}", resetValue = 0f, nudgeStep = 2f, onValueChangeFinished = onEndGesture) { vy ->
+                onBeginGesture(); onUpdateBezier { it.copy(textOnPathEnabled = true, pathVOffset = vy) }
             }
 
             PixelLabToggleRow("Show Curve / Ribbon", layer.pathShowRibbon) { show ->
                 onUpdateBezier { it.copy(pathShowRibbon = show) }
             }
             if (layer.pathShowRibbon) {
-                PixelLabSlider("Ribbon Width", layer.pathRibbonWidth, 0f..120f, "${layer.pathRibbonWidth.roundToInt()}px", resetValue = 0f, nudgeStep = 2f) { rw ->
-                    onUpdateBezier { it.copy(textOnPathEnabled = true, pathRibbonWidth = rw) }
+                PixelLabSlider("Ribbon Width", layer.pathRibbonWidth, 0f..120f, "${layer.pathRibbonWidth.roundToInt()}px", resetValue = 0f, nudgeStep = 2f, onValueChangeFinished = onEndGesture) { rw ->
+                    onBeginGesture(); onUpdateBezier { it.copy(textOnPathEnabled = true, pathRibbonWidth = rw) }
                 }
                 if (layer.pathRibbonWidth > 0.5f) {
                     Text("Ribbon Color", color = LumaColors.TextSecondary, fontSize = 11.sp)
@@ -3494,8 +3499,8 @@ private fun BezierEditorDrawerContent(
                 }
             }
             if (layer.stroke.enabled) {
-                PixelLabSlider("stroke width", layer.stroke.width, 1f..32f, "${layer.stroke.width.roundToInt()}", nudgeStep = 1f) { w ->
-                    onUpdateBezier { it.copy(stroke = it.stroke.copy(enabled = true, width = w)) }
+                PixelLabSlider("stroke width", layer.stroke.width, 1f..32f, "${layer.stroke.width.roundToInt()}", nudgeStep = 1f, onValueChangeFinished = onEndGesture) { w ->
+                    onBeginGesture(); onUpdateBezier { it.copy(stroke = it.stroke.copy(enabled = true, width = w)) }
                 }
                 Text("Stroke Color", color = LumaColors.TextSecondary, fontSize = 11.sp)
                 ColorSwatchStrip(
@@ -3519,8 +3524,8 @@ private fun BezierEditorDrawerContent(
                 )
             }
 
-            PixelLabSlider("opacity", layer.opacity * 100f, 5f..100f, "${(layer.opacity * 100).roundToInt()}%") { op ->
-                onUpdateBezier { it.copy(opacity = op / 100f) }
+            PixelLabSlider("opacity", layer.opacity * 100f, 5f..100f, "${(layer.opacity * 100).roundToInt()}%", onValueChangeFinished = onEndGesture) { op ->
+                onBeginGesture(); onUpdateBezier { it.copy(opacity = op / 100f) }
             }
         }
     }
@@ -3584,8 +3589,8 @@ private fun ArrowEditorDrawerContent(
             onUpdateArrow { it.copy(stroke = it.stroke.copy(enabled = en)) }
         }
         if (layer.stroke.enabled) {
-            PixelLabSlider("stroke width", layer.stroke.width, 1f..28f, "${layer.stroke.width.roundToInt()}") { w ->
-                onUpdateArrow { it.copy(stroke = it.stroke.copy(width = w)) }
+            PixelLabSlider("stroke width", layer.stroke.width, 1f..28f, "${layer.stroke.width.roundToInt()}", onValueChangeFinished = onEndGesture) { w ->
+                onBeginGesture(); onUpdateArrow { it.copy(stroke = it.stroke.copy(width = w)) }
             }
             ColorSwatchStrip(
                 selectedColor = layer.stroke.color,
@@ -3596,8 +3601,8 @@ private fun ArrowEditorDrawerContent(
             }
         }
 
-        PixelLabSlider("opacity", layer.opacity * 100f, 5f..100f, "${(layer.opacity * 100).roundToInt()}%") { op ->
-            onUpdateArrow { it.copy(opacity = op / 100f) }
+        PixelLabSlider("opacity", layer.opacity * 100f, 5f..100f, "${(layer.opacity * 100).roundToInt()}%", onValueChangeFinished = onEndGesture) { op ->
+            onBeginGesture(); onUpdateArrow { it.copy(opacity = op / 100f) }
         }
     }
 }

@@ -485,7 +485,7 @@ object FontManager {
     suspend fun scanAllDeviceFonts(
         context: Context,
         onProgress: (partial: List<FontEntry>, foundCount: Int) -> Unit = { _, _ -> }
-    ): List<FontEntry> = withContext(Dispatchers.IO) {
+    ): List<FontEntry> = withContext(BitmapUtils.decodeDispatcher) {
         val result = scanAllDeviceFontsBlocking(context, onProgress)
         saveCachedCustomFontsIndex(context, result)
         result
@@ -798,7 +798,7 @@ object FontManager {
         return count
     }
 
-    suspend fun loadTypefaceAsync(fontKey: String): Typeface = withContext(Dispatchers.IO) {
+    suspend fun loadTypefaceAsync(fontKey: String): Typeface = withContext(BitmapUtils.decodeDispatcher) {
         resolveBaseTypeface(fontKey)
     }
 

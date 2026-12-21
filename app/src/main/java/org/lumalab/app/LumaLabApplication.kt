@@ -32,11 +32,17 @@ class LumaLabApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         runCatching { org.lumalab.app.engine.BitmapUtils.onTrimMemory(level) }
+        runCatching { org.lumalab.app.engine.BundledAssetManager.onTrimMemory(level) }
+        runCatching { org.lumalab.app.engine.MyProjectsRepository.onTrimMemory(level) }
+        runCatching { org.lumalab.app.engine.CanvasRenderer.onTrimMemory(level) }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         runCatching { org.lumalab.app.engine.BitmapUtils.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL) }
+        runCatching { org.lumalab.app.engine.BundledAssetManager.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL) }
+        runCatching { org.lumalab.app.engine.MyProjectsRepository.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL) }
+        runCatching { org.lumalab.app.engine.CanvasRenderer.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL) }
     }
 
     private fun installCrashHandler() {

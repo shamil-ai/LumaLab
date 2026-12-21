@@ -39,11 +39,27 @@ object MyProjectsRepository {
     private const val PROJECTS_CACHE_FILE = "my_projects_index_v9.tsv"
     private const val PROJECTS_CACHE_HEADER = "LUMALAB_PROJECTS_V1"
 
-    private val thumbLru = object : LruCache<String, Bitmap>(16 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int =
-            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    private val thumbLru by lazy {
+        object : LruCache<String, Bitmap>(BitmapUtils.projectThumbCacheSizeKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int =
+                (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
     }
-    private val thumbLoadSemaphore = Semaphore(4)
+    private val thumbLoadSemaphore by lazy { Semaphore(BitmapUtils.ioDecodeParallelism) }
+
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            thumbLru.evictAll()
+            parsedPresetCache.evictAll()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            thumbLru.trimToSize(thumbLru.maxSize() / 3)
+            parsedPresetCache.trimToSize(2)
+        }
+    }
 
     fun getCachedThumbnailSync(meta: SavedProjectMeta): Bitmap? {
         val cacheKey = "${meta.fileName}@${meta.updatedAtMs}"
@@ -154,7 +170,7 @@ object MyProjectsRepository {
         return if (allAccess) "Storage ready • Tap Refresh (↻) to rescan" else "Grant All Files Access to load projects"
     }
 
-    suspend fun scanAllPresets(context: Context): List<SavedProjectMeta> = withContext(Dispatchers.IO) {
+    suspend fun scanAllPresets(context: Context): List<SavedProjectMeta> = withContext(BitmapUtils.decodeDispatcher) {
         val out = ArrayList<SavedProjectMeta>(1280)
         val seenCanonical = HashSet<String>(2048)
 
@@ -402,7 +418,7 @@ object MyProjectsRepository {
         out
     }
 
-    suspend fun loadThumbnail(context: Context, meta: SavedProjectMeta): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun loadThumbnail(context: Context, meta: SavedProjectMeta): Bitmap? = withContext(BitmapUtils.decodeDispatcher) {
         val cacheKey = "${meta.fileName}@${meta.updatedAtMs}"
         thumbLru.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 

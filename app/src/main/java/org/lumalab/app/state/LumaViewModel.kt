@@ -3,6 +3,7 @@ package org.lumalab.app.state
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -52,18 +53,21 @@ enum class ToolKey {
     FX_BRIGHTNESS, FX_CONTRAST, FX_HUE, FX_SATURATION
 }
 
+@Immutable
 data class OperationProgress(
     val title: String,
     val step: String,
     val fraction: Float
 )
 
+@Immutable
 data class FileErrorReport(
     val title: String,
     val message: String,
     val diagnosticLog: String
 )
 
+@Immutable
 data class LumaUiState(
     val activeTab: BottomTab = BottomTab.TEXT,
     val activeTool: ToolKey = ToolKey.NONE,
@@ -261,25 +265,60 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun preloadBundledAssets() {
         val ctx = getApplication<Application>()
-        viewModelScope.launch(Dispatchers.IO) {
+        // Load fast bundled font catalog first; load heavy visual asset packs lazily on demand or after idle delay
+        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
             val fonts = FontManager.listBundledFonts(ctx)
+            _ui.update { it.copy(bundledFonts = fonts) }
+            kotlinx.coroutines.delay(1800L)
+            ensureStickersLoaded()
+            ensureTextStylesLoaded()
+            ensureBackgroundsLoaded()
+            ensurePresetsLoaded()
+        }
+    }
+
+    private fun ensureStickersLoaded() {
+        val cur = _ui.value
+        if (cur.typography.isNotEmpty() && cur.stickers.isNotEmpty() && cur.proStickers.isNotEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
             val typography = BundledAssetManager.loadTypography(ctx)
             val stickers = BundledAssetManager.loadStickers(ctx)
             val proStickers = BundledAssetManager.loadProStickers(ctx)
-            val bgs = BundledAssetManager.loadBackgrounds(ctx)
-            val styles = BundledAssetManager.loadTextStyles(ctx)
-            val presets = BundledAssetManager.loadPresets(ctx)
             _ui.update {
                 it.copy(
-                    bundledFonts = fonts,
                     typography = typography,
                     stickers = stickers,
-                    proStickers = proStickers,
-                    bundledBackgrounds = bgs,
-                    plabTextStyles = styles,
-                    plabPresets = presets
+                    proStickers = proStickers
                 )
             }
+        }
+    }
+
+    private fun ensureBackgroundsLoaded() {
+        if (_ui.value.bundledBackgrounds.isNotEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
+            val bgs = BundledAssetManager.loadBackgrounds(ctx)
+            _ui.update { it.copy(bundledBackgrounds = bgs) }
+        }
+    }
+
+    private fun ensureTextStylesLoaded() {
+        if (_ui.value.plabTextStyles.isNotEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
+            val styles = BundledAssetManager.loadTextStyles(ctx)
+            _ui.update { it.copy(plabTextStyles = styles) }
+        }
+    }
+
+    private fun ensurePresetsLoaded() {
+        if (_ui.value.plabPresets.isNotEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
+            val presets = BundledAssetManager.loadPresets(ctx)
+            _ui.update { it.copy(plabPresets = presets) }
         }
     }
 
@@ -517,6 +556,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setActiveTab(tab: BottomTab) {
+        if (tab == BottomTab.PRESETS) ensurePresetsLoaded()
         _ui.update {
             it.copy(
                 activeTab = tab,
@@ -534,6 +574,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(showFontDialog = true) }
                 return
             }
+            ToolKey.TEXT_STYLES -> ensureTextStylesLoaded()
+            ToolKey.STICKER_PICKER -> ensureStickersLoaded()
             ToolKey.BG_SIZE -> {
                 _ui.update { it.copy(showCustomBgSizeDialog = true) }
                 return
@@ -1079,6 +1121,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openStickerDrawer() {
+        ensureStickersLoaded()
         toolSnapshot = _project.value
         _ui.update {
             it.copy(
@@ -2941,6 +2984,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         maskEditTabIsBezier: Boolean? = null,
         maskEditMode: Int? = null
     ) {
+        if (showStickerBrowserDialog == true) ensureStickersLoaded()
+        if (showBgGalleryDialog == true) ensureBackgroundsLoaded()
+        if (showTextStylesDialog == true) ensureTextStylesLoaded()
         _ui.update {
             it.copy(
                 showExportSheet = showExportSheet ?: it.showExportSheet,

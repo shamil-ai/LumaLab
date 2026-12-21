@@ -331,7 +331,11 @@ fun SlideOutLayerDrawer(
                             .fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        itemsIndexed(displayRows, key = { _, pair -> pair.first.id }) { displayIdx, (layer, depth) ->
+                        itemsIndexed(
+                            items = displayRows,
+                            key = { _, pair -> pair.first.id },
+                            contentType = { _, pair -> if (pair.first is GroupLayer) "group_row" else "layer_row" }
+                        ) { displayIdx, (layer, depth) ->
                             val actualIndex = layerIndexMap[layer.id] ?: 0
                             val isSelected = layer.id == selectedLayerId
                             val isChecked = layer.id in multiSelectedIds

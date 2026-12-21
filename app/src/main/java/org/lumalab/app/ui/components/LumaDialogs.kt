@@ -1410,8 +1410,10 @@ fun AssetLibraryBrowserBody(
                         }
                     }
                 } else {
-                    items(myStickers, key = { it.id }) { st ->
-                        val bmp = remember(st.path) { BitmapUtils.getCachedBitmap(st.path, 220, allowSyncDecode = true) }
+                    items(myStickers, key = { it.id }, contentType = { "my_sticker" }) { st ->
+                        val bmp by produceState<Bitmap?>(initialValue = null, key1 = st.path) {
+                            value = BundledAssetManager.getThumbnailBitmap(st.path, 220)
+                        }
                         Box(
                             modifier = Modifier
                                 .aspectRatio(1f)
@@ -1422,9 +1424,10 @@ fun AssetLibraryBrowserBody(
                                 .padding(6.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (bmp != null && !bmp.isRecycled) {
+                            val curBmp = bmp
+                            if (curBmp != null && !curBmp.isRecycled) {
                                 Image(
-                                    bitmap = bmp.asImageBitmap(),
+                                    bitmap = curBmp.asImageBitmap(),
                                     contentDescription = st.name,
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()
@@ -1455,7 +1458,7 @@ fun AssetLibraryBrowserBody(
                         }
                     }
                 } else {
-                    items(folders, key = { "folder_${it.name}" }) { folder ->
+                    items(folders, key = { "folder_${it.name}" }, contentType = { "asset_folder" }) { folder ->
                         AssetFolderCard(
                             folder = folder,
                             onClick = { openFolder = folder.name }
@@ -1476,7 +1479,7 @@ fun AssetLibraryBrowserBody(
                     }
                 }
             } else {
-                items(displayedItems, key = { it.id }) { item ->
+                items(displayedItems, key = { it.id }, contentType = { "asset_item" }) { item ->
                     Box(modifier = Modifier.aspectRatio(1f)) {
                         AsyncAssetThumbCard(
                             thumbAssetPath = item.thumbAssetPath,
@@ -1709,7 +1712,7 @@ fun BackgroundGalleryDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filtered, key = { it.id }) { item ->
+                    items(filtered, key = { it.id }, contentType = { "bg_item" }) { item ->
                         AsyncAssetThumbCard(
                             thumbAssetPath = item.thumbAssetPath,
                             onClick = { onPickBackground(item) },
@@ -1788,7 +1791,7 @@ fun TextStylesBrowserDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(shownList, key = { "${activeTab}_${it.id}" }) { st ->
+                        items(shownList, key = { "${activeTab}_${it.id}" }, contentType = { "text_style" }) { st ->
                             Box(
                                 modifier = Modifier
                                     .aspectRatio(1.25f)
@@ -2374,7 +2377,7 @@ fun AboutLumaLabDialog(onDismiss: () -> Unit) {
             contentAlignment = Alignment.Center
         ) {
             PixelLabDialogBox(modifier = Modifier.heightIn(max = 520.dp)) {
-                Text("Shamil • LumaLab Studio", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(14.dp))
+                Text("LumaLab", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(14.dp))
                 FlatHDivider()
                 Column(
                     modifier = Modifier
@@ -2384,10 +2387,30 @@ fun AboutLumaLabDialog(onDismiss: () -> Unit) {
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("Crafted by Shamil • Offline Creative Studio", color = LumaColors.TextSecondary, fontSize = 12.sp)
+                    Text(
+                        "LumaLab v${org.lumalab.app.BuildConfig.VERSION_NAME} • By shamil-ai",
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Offline Graphic Design, Typography & Vector Studio",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        "MIT Open Source • Zero Watermarks • 100% Local Processing",
+                        color = LumaColors.TextMuted,
+                        fontSize = 11.sp
+                    )
                     Text(
                         "OpenCV 4.10.0 Engine: ${if (LumaLabApplication.isOpenCvReady) "Active (ARM64)" else "Fallback"}",
                         color = LumaColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        "github.com/shamil-ai/LumaLab",
+                        color = LumaColors.AccentBlue,
                         fontSize = 11.sp
                     )
                 }
@@ -3425,7 +3448,6 @@ private fun CropBottomBtn(
 
 @Composable
 private fun GetFontsGuideBanner() {
-    val fontLinkCtx = androidx.compose.ui.platform.LocalContext.current
     var langIndex by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
@@ -3435,24 +3457,16 @@ private fun GetFontsGuideBanner() {
         }
     }
 
-    fun openUrl(url: String) {
-        runCatching {
-            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            fontLinkCtx.startActivity(intent)
-        }
-    }
-
     val langTags = listOf("ML", "EN", "AR")
     val titles = listOf(
-        "Get Fonts • എല്ലാ ഫോണ്ടുകളും & ഫോണ്ട് പാക്കുകളും",
-        "Get Fonts • All Fonts & Complete Font Packs",
-        "Get Fonts • جميع الخطوط وحزم الخطوط الكاملة"
+        "LumaLab Fonts • കസ്റ്റം ഫോണ്ടുകൾ",
+        "LumaLab Fonts • Custom Font Library",
+        "LumaLab Fonts • مكتبة الخطوط المخصصة"
     )
     val messages = listOf(
-        "മലയാളം, ഇംഗ്ലീഷ്, അറബി തുടങ്ങി എല്ലാ ഫോണ്ടുകളും ഫോണ്ട് പാക്കുകളും (പ്രത്യേകിച്ച് Pencemo-ൽ) താഴെയുള്ള ലിങ്കുകളിൽ നിന്ന് ZIP ആയി ഡൗൺലോഡ് ചെയ്യാം. എക്സ്ട്രാക്ട് ചെയ്താൽ ഇതിൽ ഓട്ടോമാറ്റിക് വരും.",
-        "Download all fonts — Malayalam, English, Arabic & complete font packs (especially on Pencemo Telegram) from the links below. Extract the ZIP files and they will appear here automatically.",
-        "قم بتحميل جميع الخطوط وحزم الخطوط الكاملة (العربية والإنجليزية والمالايالامية، خاصةً في Pencemo) من الروابط أدناه. فك ضغط ملفات ZIP وستظهر هنا تلقائياً."
+        "മലയാളം, ഇംഗ്ലീഷ്, അറബി ഫോണ്ടുകൾ (.ttf, .otf, .woff) ചേർക്കാൻ മുകളിലുള്ള +T / +📁 ബട്ടണുകൾ ഉപയോഗിക്കുക, അല്ലെങ്കിൽ LumaLab/fonts ഫോൾഡറിൽ സേവ് ചെയ്യുക.",
+        "Import Malayalam, English, or Arabic fonts (.ttf, .otf, .woff) using the +T or +📁 buttons above, or place extracted font files inside LumaLab/fonts/ for automatic detection.",
+        "أضف خطوطك المخصصة (.ttf, .otf, .woff) عبر أزرار +T أو +📁 أعلاه، أو ضعها داخل مجلد LumaLab/fonts/ ليتم التعرف عليها تلقائياً."
     )
 
     Column(
@@ -3530,35 +3544,6 @@ private fun GetFontsGuideBanner() {
                     textAlign = if (idx == 2) TextAlign.End else TextAlign.Start,
                     modifier = Modifier.fillMaxWidth()
                 )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf(
-                "Pencemo Font Packs" to "https://t.me/pencemodesign",
-                "Kalkandam.in" to "https://kalkandam.in/",
-                "MalayalamFontFinder.in" to "https://malayalamfontfinder.in/"
-            ).forEach { (label, url) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF1D4ED8))
-                        .clickable { openUrl(url) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = "↗ $label",
-                        color = Color.White,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
             }
         }
     }

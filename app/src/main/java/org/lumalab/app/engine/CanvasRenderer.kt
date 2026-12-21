@@ -31,12 +31,19 @@ object CanvasRenderer {
 
     private class ScratchDrawObjects {
         val matrix = Matrix()
+        val camMatrix = Matrix()
+        val perspMatrix = Matrix()
+        val camera = Camera()
         val rectF = RectF()
         val rectF2 = RectF()
+        val shapeRectF = RectF()
         val rect = Rect()
         val path = Path()
         val path2 = Path()
+        val float8Src = FloatArray(8)
+        val float8Dst = FloatArray(8)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val paint2 = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -44,16 +51,36 @@ object CanvasRenderer {
             strokeJoin = Paint.Join.ROUND
         }
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        val textPaint2 = TextPaint(Paint.ANTI_ALIAS_FLAG)
         val clearXfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
         val srcInXfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        val srcAtopXfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
         val dstInXfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
         val dstOutXfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
     }
 
     private val scratchDraw = ThreadLocal.withInitial(::ScratchDrawObjects)
+    private val shapePathCache = LruCache<String, Path>(128)
     private val activeViewportZoom = ThreadLocal.withInitial { 1f }
     private val activeVisibleCanvasRect = ThreadLocal<RectF?>()
     private val activeProjectLayers = ThreadLocal<List<CanvasLayer>?>()
+
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            textHeightCache.evictAll()
+            textTightBoundsCache.evictAll()
+            shapePathCache.evictAll()
+            svgPathCache.evictAll()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            textHeightCache.trimToSize(128)
+            textTightBoundsCache.trimToSize(128)
+            shapePathCache.trimToSize(48)
+            svgPathCache.trimToSize(64)
+        }
+    }
 
     data class ThreeTierDragCache(
         val layerId: String,
@@ -360,6 +387,10 @@ object CanvasRenderer {
         }
         bmp.setPixels(pixels, 0, size, 0, 0, size, size)
         bmp
+    }
+
+    private val noiseShader: BitmapShader by lazy {
+        BitmapShader(noiseBitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
     }
 
     fun renderProject(
@@ -717,7 +748,12 @@ object CanvasRenderer {
         } else null
 
         if (nativeBlend != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { blendMode = nativeBlend }
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+            val blendPaint = scratch.paint2.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                blendMode = nativeBlend
+            }
             val sc = canvas.saveLayer(0f, 0f, canvasW, canvasH, blendPaint)
             drawLayer(canvas, layer, bitmapMaxDim, synchronous)
             canvas.restoreToCount(sc)
@@ -1645,14 +1681,22 @@ object CanvasRenderer {
         bitmapMaxDim: Int,
         synchronous: Boolean = false
     ) {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         when (bg) {
             is CanvasBackground.Transparent -> Unit
             is CanvasBackground.SolidColor -> {
-                val p = Paint().apply { color = bg.color }
+                val p = scratch.fillPaint.apply {
+                    reset()
+                    style = Paint.Style.FILL
+                    color = bg.color
+                }
                 canvas.drawRect(0f, 0f, w, h, p)
             }
             is CanvasBackground.Gradient -> {
-                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val p = scratch.fillPaint.apply {
+                    reset()
+                    flags = Paint.ANTI_ALIAS_FLAG
+                    style = Paint.Style.FILL
                     shader = buildGradientShader(bg.config, 0f, 0f, w, h)
                 }
                 canvas.drawRect(0f, 0f, w, h, p)
@@ -1667,8 +1711,11 @@ object CanvasRenderer {
                     val drawH = srcH * scale
                     val left = (w - drawW) / 2f
                     val top = (h - drawH) / 2f
-                    val dst = RectF(left, top, left + drawW, top + drawH)
-                    val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                    val dst = scratch.rectF.apply { set(left, top, left + drawW, top + drawH) }
+                    val p = scratch.paint.apply {
+                        reset()
+                        flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+                    }
                     canvas.drawBitmap(bmp, null, dst, p)
                 } else {
                     canvas.drawColor(0xFF0D0E12.toInt())
@@ -1684,6 +1731,7 @@ object CanvasRenderer {
         bitmapMaxDim: Int,
         synchronous: Boolean = false
     ) {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hw = layer.width.coerceAtLeast(1f) / 2f
         val hh = if (layer is TextLayer) {
             maxOf(layer.height, measureTextLayerHeight(layer)).coerceAtLeast(1f) / 2f
@@ -1696,15 +1744,15 @@ object CanvasRenderer {
         canvas.rotate(layer.rotation)
 
         if (layer.rotateX != 0f || layer.rotateY != 0f) {
-            val cam = Camera()
+            val cam = scratch.camera
             cam.save()
             cam.setLocation(0f, 0f, -12f)
             cam.rotateX(layer.rotateX)
             cam.rotateY(layer.rotateY)
-            val camMatrix = Matrix()
-            cam.getMatrix(camMatrix)
+            scratch.camMatrix.reset()
+            cam.getMatrix(scratch.camMatrix)
             cam.restore()
-            canvas.concat(camMatrix)
+            canvas.concat(scratch.camMatrix)
         }
 
         val isFreeWarpMesh = layer.perspective.enabled &&
@@ -1769,30 +1817,32 @@ object CanvasRenderer {
             val p = layer.perspective
             val w = hw * 2f
             val h = hh * 2f
-            val src4 = floatArrayOf(-hw, -hh, hw, -hh, hw, hh, -hw, hh)
-            val dst4 = floatArrayOf(
-                -hw + p.tlX * w, -hh + p.tlY * h,
-                -hw + p.trX * w, -hh + p.trY * h,
-                -hw + p.brX * w, -hh + p.brY * h,
-                -hw + p.blX * w, -hh + p.blY * h
-            )
-            val pMatrix = Matrix()
-            if (pMatrix.setPolyToPoly(src4, 0, dst4, 0, 4)) {
-                canvas.concat(pMatrix)
+            val src4 = scratch.float8Src
+            src4[0] = -hw; src4[1] = -hh; src4[2] = hw; src4[3] = -hh
+            src4[4] = hw; src4[5] = hh; src4[6] = -hw; src4[7] = hh
+            val dst4 = scratch.float8Dst
+            dst4[0] = -hw + p.tlX * w; dst4[1] = -hh + p.tlY * h
+            dst4[2] = -hw + p.trX * w; dst4[3] = -hh + p.trY * h
+            dst4[4] = -hw + p.brX * w; dst4[5] = -hh + p.brY * h
+            dst4[6] = -hw + p.blX * w; dst4[7] = -hh + p.blY * h
+            scratch.perspMatrix.reset()
+            if (scratch.perspMatrix.setPolyToPoly(src4, 0, dst4, 0, 4)) {
+                canvas.concat(scratch.perspMatrix)
             }
         } else if (layer.perspectiveX != 0f || layer.perspectiveY != 0f) {
             val px = layer.perspectiveX.coerceIn(-0.45f, 0.45f) * hw
             val py = layer.perspectiveY.coerceIn(-0.45f, 0.45f) * hh
-            val src = floatArrayOf(-hw, -hh, hw, -hh, hw, hh, -hw, hh)
-            val dst = floatArrayOf(
-                -hw + px, -hh + py,
-                hw - px, -hh - py,
-                hw + px, hh + py,
-                -hw - px, hh - py
-            )
-            val pMatrix = Matrix()
-            if (pMatrix.setPolyToPoly(src, 0, dst, 0, 4)) {
-                canvas.concat(pMatrix)
+            val src = scratch.float8Src
+            src[0] = -hw; src[1] = -hh; src[2] = hw; src[3] = -hh
+            src[4] = hw; src[5] = hh; src[6] = -hw; src[7] = hh
+            val dst = scratch.float8Dst
+            dst[0] = -hw + px; dst[1] = -hh + py
+            dst[2] = hw - px; dst[3] = -hh - py
+            dst[4] = hw + px; dst[5] = hh + py
+            dst[6] = -hw - px; dst[7] = hh - py
+            scratch.perspMatrix.reset()
+            if (scratch.perspMatrix.setPolyToPoly(src, 0, dst, 0, 4)) {
+                canvas.concat(scratch.perspMatrix)
             }
         }
 
@@ -2217,16 +2267,17 @@ object CanvasRenderer {
 
     private fun applyLayer3DCamera(canvas: Canvas, cfg: Layer3DConfig) {
         if (cfg.rotateX != 0f || cfg.rotateY != 0f || cfg.rotateZ != 0f) {
-            val cam = Camera()
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+            val cam = scratch.camera
             cam.save()
             cam.setLocation(0f, 0f, -14f)
             cam.rotateX(cfg.rotateX)
             cam.rotateY(cfg.rotateY)
             cam.rotateZ(cfg.rotateZ)
-            val m3 = Matrix()
-            cam.getMatrix(m3)
+            scratch.camMatrix.reset()
+            cam.getMatrix(scratch.camMatrix)
             cam.restore()
-            canvas.concat(m3)
+            canvas.concat(scratch.camMatrix)
         }
     }
 
@@ -3482,13 +3533,17 @@ object CanvasRenderer {
             }
 
             val crop = layer.cropRect.clamped()
-            val src = Rect(
-                (crop.left * bmp.width).roundToInt().coerceIn(0, bmp.width - 1),
-                (crop.top * bmp.height).roundToInt().coerceIn(0, bmp.height - 1),
-                (crop.right * bmp.width).roundToInt().coerceIn(1, bmp.width),
-                (crop.bottom * bmp.height).roundToInt().coerceIn(1, bmp.height)
-            )
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            val src = scratch.rect.apply {
+                set(
+                    (crop.left * bmp.width).roundToInt().coerceIn(0, bmp.width - 1),
+                    (crop.top * bmp.height).roundToInt().coerceIn(0, bmp.height - 1),
+                    (crop.right * bmp.width).roundToInt().coerceIn(1, bmp.width),
+                    (crop.bottom * bmp.height).roundToInt().coerceIn(1, bmp.height)
+                )
+            }
+            val paint = scratch.paint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
                 if (useFastMatrix) {
                     colorFilter = GpuAdjustShaderEngine.buildFastColorMatrix(adj)
                 }
@@ -4001,12 +4056,15 @@ object CanvasRenderer {
     }
 
     private fun drawShapeLayerDirect(canvas: Canvas, layer: ShapeLayer) {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hw = layer.width / 2f
         val hh = layer.height / 2f
         val path = buildShapePath(layer.shapeType, -hw, -hh, hw, hh, layer.cornerRadius)
 
         if (layer.shadow.enabled) {
-            val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val shadowPaint = scratch.shadowPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.FILL
                 color = layer.shadow.color
                 if (layer.shadow.blurRadius > 0.5f) {
@@ -4027,7 +4085,9 @@ object CanvasRenderer {
         if (cfg3d.enabled && cfg3d.depth > 0.5f) {
             val steps = (cfg3d.depth * 1.4f).roundToInt().coerceIn(2, 90)
             val autoColor = layer.fillGradient?.resolvedStops()?.firstOrNull()?.color ?: layer.fillColor
-            val depthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val depthPaint = scratch.fillPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.FILL
                 if (cfg3d.colorMode == 2 && cfg3d.gradient != null) {
                     shader = buildGradientShader(cfg3d.gradient, -hw, -hh, hw, hh)
@@ -4063,7 +4123,9 @@ object CanvasRenderer {
         )
         val fillAlphaFrac = layer.fillOpacity.coerceIn(0f, 1f)
         if (fillAlphaFrac > 0.004f) {
-            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val fillPaint = scratch.fillPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.FILL
                 when {
                     texShader != null -> {
@@ -4087,12 +4149,20 @@ object CanvasRenderer {
         if (layer.innerShadow.enabled) {
             val margin = 32f
             val sc = canvas.saveLayer(-hw - margin, -hh - margin, hw + margin, hh + margin, null)
-            canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-            val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val maskP = scratch.fillPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                style = Paint.Style.FILL
+                color = Color.WHITE
+            }
+            canvas.drawPath(path, maskP)
+            val innerPaint = scratch.strokePaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.STROKE
                 strokeWidth = (layer.innerShadow.blurRadius * 1.5f).coerceAtLeast(8f)
                 color = layer.innerShadow.color
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                xfermode = scratch.srcAtopXfermode
                 if (layer.innerShadow.blurRadius > 0.5f) {
                     maskFilter = BlurMaskFilter((layer.innerShadow.blurRadius * 0.7f).coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
                 }
@@ -4106,7 +4176,9 @@ object CanvasRenderer {
 
         val stAlphaFrac = layer.strokeOpacity.coerceIn(0f, 1f)
         if (layer.stroke.enabled && layer.stroke.width > 0f && stAlphaFrac > 0.004f) {
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val strokePaint = scratch.strokePaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.STROKE
                 strokeWidth = layer.stroke.width
                 when (layer.strokeCapMode) {
@@ -4302,9 +4374,10 @@ object CanvasRenderer {
 
     private fun drawBezierLayer(canvas: Canvas, layer: BezierLayer) {
         if (layer.nodes.size < 2) return
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hw = layer.width / 2f
         val hh = layer.height / 2f
-        val path = Path()
+        val path = scratch.path.apply { reset() }
         val nodes = layer.nodes
         fun nx(v: Float) = -hw + v * layer.width
         fun ny(v: Float) = -hh + v * layer.height
@@ -4331,7 +4404,9 @@ object CanvasRenderer {
         }
 
         if (layer.shadow.enabled) {
-            val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val sp = scratch.shadowPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = if (layer.fillEnabled && layer.isClosed) Paint.Style.FILL else Paint.Style.STROKE
                 strokeWidth = layer.stroke.width
                 color = layer.shadow.color
@@ -4346,7 +4421,9 @@ object CanvasRenderer {
         }
 
         if (layer.fillEnabled) {
-            val fp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val fp = scratch.fillPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.FILL
                 if (layer.fillGradient != null) {
                     shader = buildGradientShader(layer.fillGradient, -hw, -hh, hw, hh)
@@ -4358,7 +4435,9 @@ object CanvasRenderer {
         }
 
         if (layer.stroke.enabled && layer.stroke.width > 0f && (!layer.textOnPathEnabled || layer.pathShowRibbon)) {
-            val stP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val stP = scratch.strokePaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.STROKE
                 strokeWidth = layer.stroke.width
                 color = layer.stroke.color
@@ -4370,7 +4449,9 @@ object CanvasRenderer {
 
         // Curved editorial ribbon band behind text when pathShowRibbon && pathRibbonWidth > 0
         if (layer.textOnPathEnabled && layer.pathShowRibbon && layer.pathRibbonWidth > 0.5f) {
-            val ribP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val ribP = scratch.strokePaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.STROKE
                 strokeWidth = layer.pathRibbonWidth
                 color = layer.pathRibbonColor ?: if (layer.fillEnabled) layer.fillColor else layer.stroke.color
@@ -4382,7 +4463,9 @@ object CanvasRenderer {
 
         // Section 3: Text on Bezier Path (drawTextOnPath for open/ribbon, clipped wrapped text for closed inside-shape)
         if (layer.textOnPathEnabled && layer.pathText.isNotBlank() && nodes.size >= 2) {
-            val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            val textPaint = scratch.textPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 typeface = FontManager.resolveTypeface(layer.pathFontKey, isBold = layer.pathTextBold, isItalic = layer.pathTextItalic)
                 textSize = layer.pathTextSize.coerceIn(10f, 220f)
                 color = layer.pathTextColor
@@ -4391,7 +4474,8 @@ object CanvasRenderer {
             }
             if (!layer.isClosed || !layer.pathTextInsideClosed) {
                 val textPath = if (layer.pathReverse) {
-                    Path().apply {
+                    scratch.path2.apply {
+                        reset()
                         val revNodes = nodes.asReversed()
                         moveTo(nx(revNodes[0].x), ny(revNodes[0].y))
                         for (i in 1 until revNodes.size) {
@@ -4424,10 +4508,14 @@ object CanvasRenderer {
                 canvas.save()
                 canvas.clipPath(path)
                 val availW = (layer.width * 0.78f).roundToInt().coerceAtLeast(48)
-                val layout = StaticLayout.Builder.obtain(layer.pathText, 0, layer.pathText.length, AndroidTextPaint(textPaint).apply { textAlign = Paint.Align.LEFT }, availW)
+                val layoutPaint = scratch.textPaint2.apply {
+                    set(textPaint)
+                    textAlign = Paint.Align.LEFT
+                }
+                val layout = StaticLayout.Builder.obtain(layer.pathText, 0, layer.pathText.length, layoutPaint, availW)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
                     .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
-            .setIncludePad(true)
+                    .setIncludePad(true)
                     .build()
                 canvas.translate(-availW / 2f + layer.pathHOffset, -layout.height / 2f + layer.pathVOffset)
                 layout.draw(canvas)
@@ -4450,6 +4538,7 @@ object CanvasRenderer {
 
     fun drawVectorLayer(canvas: Canvas, layer: VectorLayer) {
         if (layer.paths.isEmpty()) return
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hw = layer.width.coerceAtLeast(1f) / 2f
         val hh = layer.height.coerceAtLeast(1f) / 2f
         val srcW = layer.sourceWidth.coerceAtLeast(1f)
@@ -4461,24 +4550,34 @@ object CanvasRenderer {
         canvas.translate(-hw, -hh)
         canvas.scale(sx, sy)
 
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val fillPaint = scratch.fillPaint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG
+            style = Paint.Style.FILL
+        }
+        val strokePaint = scratch.strokePaint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG
             style = Paint.Style.STROKE
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
         }
+        val sp = if (layer.shadow.enabled) {
+            scratch.shadowPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                style = Paint.Style.FILL
+                color = layer.shadow.color
+                if (layer.shadow.blurRadius > 0.5f) {
+                    maskFilter = BlurMaskFilter((layer.shadow.blurRadius / maxOf(sx, sy)).coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
+                }
+            }
+        } else null
 
         for (item in layer.paths) {
             if (item.svgPathData.isBlank()) continue
             val p = parseSvgPathCached(item.svgPathData, item.useEvenOdd)
-            if (layer.shadow.enabled) {
-                val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.FILL
-                    color = layer.shadow.color
-                    if (layer.shadow.blurRadius > 0.5f) {
-                        maskFilter = BlurMaskFilter((layer.shadow.blurRadius / maxOf(sx, sy)).coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
-                    }
-                }
+            if (sp != null) {
                 canvas.save()
                 canvas.translate(layer.shadow.offsetX / sx, layer.shadow.offsetY / sy)
                 canvas.drawPath(p, sp)
@@ -4501,6 +4600,7 @@ object CanvasRenderer {
     }
 
     private fun drawArrowLayer(canvas: Canvas, layer: ArrowLayer) {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hw = layer.width / 2f
         val hh = layer.height / 2f
         val shaftHalf = (layer.shaftThickness / 2f).coerceIn(2f, hh * 0.7f)
@@ -4518,8 +4618,8 @@ object CanvasRenderer {
             ArrowTailStyle.DIAMOND -> (leftX + headSize * 0.65f).coerceAtMost(headBaseX - 8f)
         }
 
-        val arrowPath = Path()
-        val openHeadPath = Path()
+        val arrowPath = scratch.path.apply { reset() }
+        val openHeadPath = scratch.path2.apply { reset() }
 
         // Build closed shaft + head/tail silhouette
         if (layer.headStyle == ArrowHeadStyle.OPEN) {
@@ -4592,7 +4692,9 @@ object CanvasRenderer {
         }
 
         if (layer.shadow.enabled) {
-            val sp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val sp = scratch.shadowPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.FILL
                 color = layer.shadow.color
                 if (layer.shadow.blurRadius > 0.5f) {
@@ -4605,7 +4707,9 @@ object CanvasRenderer {
             canvas.restore()
         }
 
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val fillPaint = scratch.fillPaint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG
             style = Paint.Style.FILL
             if (layer.fillGradient != null) {
                 shader = buildGradientShader(layer.fillGradient, -hw, -hh, hw, hh)
@@ -4616,7 +4720,8 @@ object CanvasRenderer {
         canvas.drawPath(arrowPath, fillPaint)
 
         if (layer.headStyle == ArrowHeadStyle.OPEN) {
-            val openP = Paint(fillPaint).apply {
+            val openP = scratch.strokePaint.apply {
+                set(fillPaint)
                 style = Paint.Style.STROKE
                 strokeWidth = layer.shaftThickness.coerceAtLeast(4f)
                 strokeCap = Paint.Cap.ROUND
@@ -4626,7 +4731,9 @@ object CanvasRenderer {
         }
 
         if (layer.stroke.enabled && layer.stroke.width > 0f) {
-            val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val strokeP = scratch.strokePaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 style = Paint.Style.STROKE
                 color = layer.stroke.color
                 strokeWidth = layer.stroke.width
@@ -4644,6 +4751,7 @@ object CanvasRenderer {
         w: Float,
         h: Float
     ) {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val adj = effects.proAdjustments
         val vigEnabled = effects.vignetteEnabled || adj.vignette != 0f
         if (vigEnabled) {
@@ -4658,7 +4766,10 @@ object CanvasRenderer {
             } else {
                 Color.argb(edgeAlpha, 0, 0, 0)
             }
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val paint = scratch.fillPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                style = Paint.Style.FILL
                 shader = RadialGradient(
                     w / 2f, h / 2f, radius,
                     intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, edgeColor),
@@ -4673,19 +4784,23 @@ object CanvasRenderer {
         if (noiseOn) {
             val intensity = if (effects.noiseEnabled) effects.noiseIntensity else (adj.grain / 100f)
             val noiseScale = (0.6f + (effects.noiseSize / 100f) * 2.2f).coerceIn(0.5f, 3f)
-            val shaderMat = Matrix().apply { setScale(noiseScale, noiseScale) }
-            val paint = Paint().apply {
+            scratch.matrix.reset()
+            scratch.matrix.setScale(noiseScale, noiseScale)
+            noiseShader.setLocalMatrix(scratch.matrix)
+            val paint = scratch.paint2.apply {
+                reset()
                 alpha = (intensity.coerceIn(0f, 1f) * 190f).roundToInt()
-                shader = BitmapShader(noiseBitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT).apply {
-                    setLocalMatrix(shaderMat)
-                }
+                shader = noiseShader
             }
             canvas.drawRect(0f, 0f, w, h, paint)
         }
 
         if (effects.stripesEnabled && effects.stripesIntensity > 0f) {
             val spacing = effects.stripesSpacing.coerceIn(4f, 64f)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val paint = scratch.strokePaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                style = Paint.Style.STROKE
                 color = Color.argb((effects.stripesIntensity.coerceIn(0f, 1f) * 150f).roundToInt(), 255, 255, 255)
                 strokeWidth = (spacing * 0.28f).coerceAtLeast(1.5f)
             }
@@ -4711,7 +4826,11 @@ object CanvasRenderer {
         bottom: Float,
         cornerRadius: Float = 32f
     ): Path {
+        val key = "${shapeType.ordinal}|${(left * 10f).roundToInt()}|${(top * 10f).roundToInt()}|${(right * 10f).roundToInt()}|${(bottom * 10f).roundToInt()}|${(cornerRadius * 10f).roundToInt()}"
+        shapePathCache.get(key)?.let { return it }
         val path = Path()
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+        val tmpRect = scratch.shapeRectF
         val w = right - left
         val h = bottom - top
         val cx = (left + right) / 2f
@@ -4721,16 +4840,21 @@ object CanvasRenderer {
             ShapeType.RECTANGLE -> {
                 if (cornerRadius > 0.5f) {
                     val r = cornerRadius.coerceIn(0f, minOf(w, h) / 2f)
-                    path.addRoundRect(RectF(left, top, right, bottom), r, r, Path.Direction.CW)
+                    tmpRect.set(left, top, right, bottom)
+                    path.addRoundRect(tmpRect, r, r, Path.Direction.CW)
                 } else {
                     path.addRect(left, top, right, bottom, Path.Direction.CW)
                 }
             }
             ShapeType.ROUNDED_RECT -> {
                 val r = cornerRadius.coerceIn(0f, minOf(w, h) / 2f)
-                path.addRoundRect(RectF(left, top, right, bottom), r, r, Path.Direction.CW)
+                tmpRect.set(left, top, right, bottom)
+                path.addRoundRect(tmpRect, r, r, Path.Direction.CW)
             }
-            ShapeType.CIRCLE -> path.addOval(RectF(left, top, right, bottom), Path.Direction.CW)
+            ShapeType.CIRCLE -> {
+                tmpRect.set(left, top, right, bottom)
+                path.addOval(tmpRect, Path.Direction.CW)
+            }
             ShapeType.TRIANGLE -> {
                 path.moveTo(cx, top)
                 path.lineTo(right, bottom)
@@ -4900,6 +5024,7 @@ object CanvasRenderer {
                 path.close()
             }
         }
+        shapePathCache.put(key, path)
         return path
     }
 
