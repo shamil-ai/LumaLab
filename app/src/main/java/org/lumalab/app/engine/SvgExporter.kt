@@ -360,8 +360,8 @@ object SvgExporter {
     fun buildArrowOutlinePath(layer: ArrowLayer): Path {
         val hw = layer.width / 2f
         val hh = layer.height / 2f
-        val shaftHalf = (layer.shaftThickness / 2f).coerceIn(2f, hh * 0.7f)
-        val headSize = layer.headSize.coerceIn(16f, hw * 0.9f)
+        val shaftHalf = (layer.shaftThickness / 2f).coerceIn(2f, maxOf(2f, hh * 0.7f))
+        val headSize = layer.headSize.coerceIn(16f, maxOf(16f, hw * 0.9f))
         val headHalfH = (headSize * 0.72f).coerceAtMost(hh)
         val leftX = -hw
         val rightX = hw
@@ -446,9 +446,19 @@ object SvgExporter {
                     PathIterator.VERB_MOVE -> sb.append("M${fmt(pts[0])} ${fmt(pts[1])} ")
                     PathIterator.VERB_LINE -> sb.append("L${fmt(pts[2])} ${fmt(pts[3])} ")
                     PathIterator.VERB_QUAD -> sb.append("Q${fmt(pts[2])} ${fmt(pts[3])} ${fmt(pts[4])} ${fmt(pts[5])} ")
-                    PathIterator.VERB_CONIC -> sb.append("Q${fmt(pts[2])} ${fmt(pts[3])} ${fmt(pts[4])} ${fmt(pts[5])} ")
+                    PathIterator.VERB_CONIC -> {
+                        val w = if (pts[6].isFinite() && pts[6] >= 0f) pts[6] else 0.70710678f
+                        val a = (4f * w) / (3f * (1f + w))
+                        val cx1 = pts[0] + a * (pts[2] - pts[0])
+                        val cy1 = pts[1] + a * (pts[3] - pts[1])
+                        val cx2 = pts[4] + a * (pts[2] - pts[4])
+                        val cy2 = pts[5] + a * (pts[3] - pts[5])
+                        sb.append("C${fmt(cx1)} ${fmt(cy1)} ${fmt(cx2)} ${fmt(cy2)} ${fmt(pts[4])} ${fmt(pts[5])} ")
+                    }
                     PathIterator.VERB_CUBIC -> sb.append("C${fmt(pts[2])} ${fmt(pts[3])} ${fmt(pts[4])} ${fmt(pts[5])} ${fmt(pts[6])} ${fmt(pts[7])} ")
                     PathIterator.VERB_CLOSE -> sb.append("Z ")
+                    PathIterator.VERB_DONE -> Unit
+                    else -> Unit
                 }
             }
             return sb.toString().trim()

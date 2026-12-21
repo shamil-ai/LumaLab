@@ -809,8 +809,9 @@ fun FullScreenEraserEditor(
                     }
                 }
 
-                val displayImg = if (showSmoothFinishBar && smoothPreviewBmp != null && !smoothPreviewBmp!!.isRecycled) {
-                    smoothPreviewBmp!!
+                val previewSnap = smoothPreviewBmp
+                val displayImg = if (showSmoothFinishBar && previewSnap != null && !previewSnap.isRecycled) {
+                    previewSnap
                 } else {
                     workingBmp
                 }

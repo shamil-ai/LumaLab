@@ -1077,9 +1077,11 @@ object ProjectSerializer {
                 put("color", layer.color)
                 layer.gradient?.let { put("gradient", gradientToJson(it)) }
                 put("isBold", layer.isBold); put("isItalic", layer.isItalic)
+                put("fontWeight", layer.fontWeight)
                 put("isUnderline", layer.isUnderline); put("isStrikethrough", layer.isStrikethrough)
                 put("alignment", layer.alignment.name)
                 put("verticalAlignment", layer.verticalAlignment.name)
+                put("textDirection", layer.textDirection.name)
                 put("isVerticalText", layer.isVerticalText)
                 put("kerningMode", layer.kerningMode.name)
                 put("kerningValue", layer.kerningValue.toDouble())
@@ -1121,6 +1123,7 @@ object ProjectSerializer {
                 layer.dropCapColor?.let { put("dropCapColor", it) }
                 layer.dropCapFontKey?.let { put("dropCapFontKey", it) }
                 put("textWrapOptIn", layer.textWrapOptIn)
+                put("textWrapMargin", layer.textWrapMargin.toDouble())
                 put("innerShadow", shadowToJson(layer.innerShadow))
                 put("curveAngle", layer.curveAngle.toDouble())
                 put("depth3d", layer.depth3d.toDouble())
@@ -1536,12 +1539,15 @@ object ProjectSerializer {
                 gradient = json.optJSONObject("gradient")?.let { jsonToGradient(it) },
                 isBold = json.optBoolean("isBold", true),
                 isItalic = json.optBoolean("isItalic", false),
+                fontWeight = json.optInt("fontWeight", if (json.optBoolean("isBold", true)) 700 else 400),
                 isUnderline = json.optBoolean("isUnderline", false),
                 isStrikethrough = json.optBoolean("isStrikethrough", false),
                 alignment = runCatching { TextAlignMode.valueOf(json.optString("alignment", "CENTER")) }
                     .getOrDefault(TextAlignMode.CENTER),
                 verticalAlignment = runCatching { TextVerticalAlign.valueOf(json.optString("verticalAlignment", "MIDDLE")) }
                     .getOrDefault(TextVerticalAlign.MIDDLE),
+                textDirection = runCatching { TextDirectionMode.valueOf(json.optString("textDirection", "AUTO")) }
+                    .getOrDefault(TextDirectionMode.AUTO),
                 isVerticalText = json.optBoolean("isVerticalText", false),
                 kerningMode = runCatching { KerningMode.valueOf(json.optString("kerningMode", "METRICS")) }
                     .getOrDefault(KerningMode.METRICS),
@@ -1585,6 +1591,7 @@ object ProjectSerializer {
                 dropCapColor = if (json.has("dropCapColor")) json.optInt("dropCapColor") else null,
                 dropCapFontKey = if (json.has("dropCapFontKey")) json.optString("dropCapFontKey").takeIf { it.isNotBlank() } else null,
                 textWrapOptIn = json.optBoolean("textWrapOptIn", true),
+                textWrapMargin = json.optDouble("textWrapMargin", 0.0).toFloat(),
                 innerShadow = jsonToShadow(json.optJSONObject("innerShadow")),
                 curveAngle = json.optDouble("curveAngle", 0.0).toFloat(),
                 depth3d = json.optDouble("depth3d", 0.0).toFloat(),
@@ -2370,8 +2377,11 @@ object ProjectSerializer {
             val th = (state.canvasHeight * scale).roundToInt().coerceIn(64, 256)
             val bmp = BitmapUtils.safeCreateBitmap(tw, th)
             val c = Canvas(bmp)
+            if (state.background is CanvasBackground.Transparent) {
+                CanvasRenderer.drawThumbCheckerboard(c, tw, th, 16)
+            }
             c.scale(tw.toFloat() / state.canvasWidth.coerceAtLeast(1), th.toFloat() / state.canvasHeight.coerceAtLeast(1))
-            CanvasRenderer.renderProject(c, state, 256)
+            CanvasRenderer.renderProject(c, state, 256, synchronous = true)
             outFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 86, it) }
             if (!bmp.isRecycled) bmp.recycle()
         }

@@ -356,6 +356,32 @@ fun FontPickerDialog(
         (bundledFonts + userCustomFonts).associateBy { it.key }
     }
 
+    val resolvedInitialKey = remember(selectedFontKey, bundledFonts, userCustomFonts, allLookup) {
+        if (selectedFontKey in allLookup) {
+            selectedFontKey
+        } else {
+            fun normFont(s: String) = s.lowercase().replace(Regex("[^a-z0-9]"), "")
+            val targetName = normFont(FontManager.resolveFontDisplayName(selectedFontKey))
+            val pool = userCustomFonts + bundledFonts
+            val exact = if (targetName.isNotBlank()) {
+                pool.firstOrNull { normFont(it.displayName) == targetName }
+            } else null
+            val partial = if (exact == null && targetName.length >= 4) {
+                pool.firstOrNull {
+                    val dn = normFont(it.displayName)
+                    dn.isNotBlank() && (dn.contains(targetName) || targetName.contains(dn))
+                }
+            } else null
+            (exact ?: partial)?.key ?: selectedFontKey
+        }
+    }
+
+    LaunchedEffect(resolvedInitialKey) {
+        if (highlightedKey == selectedFontKey && resolvedInitialKey != selectedFontKey) {
+            highlightedKey = resolvedInitialKey
+        }
+    }
+
     val activeTabBase = remember(bundledFonts, userCustomFonts, recentKeys, favoriteFontKeys, tabIndex, allLookup) {
         val raw = when (tabIndex) {
             0 -> bundledFonts
@@ -427,9 +453,16 @@ fun FontPickerDialog(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(tabIndex, activeLang, activeStyle, query) {
+    LaunchedEffect(tabIndex, activeLang, activeStyle, query, resolvedInitialKey, listItems.size) {
         if (listItems.isNotEmpty()) {
-            listState.scrollToItem(0)
+            val selIdx = if (query.isBlank() && activeLang == "All" && activeStyle == "All") {
+                listItems.indexOfFirst { it is FontListItem.Row && it.entry.key == highlightedKey }
+            } else -1
+            if (selIdx >= 0) {
+                listState.scrollToItem((selIdx - 2).coerceAtLeast(0))
+            } else {
+                listState.scrollToItem(0)
+            }
         }
     }
 
@@ -1530,7 +1563,7 @@ fun StickerEmojiBrowserDialog(
     initialFraction: Float = 0.62f
 ) {
     val screenH = LocalConfiguration.current.screenHeightDp.toFloat().coerceAtLeast(600f)
-    var targetFraction by remember { mutableFloatStateOf(initialFraction) }
+    var targetFraction by remember(initialFraction) { mutableFloatStateOf(initialFraction) }
     val sheetFraction by animateFloatAsState(
         targetValue = targetFraction.coerceIn(0.45f, 1.0f),
         animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
@@ -2105,8 +2138,8 @@ fun GridSettingsDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int, Int) -> Unit
 ) {
-    var hText by remember { mutableStateOf(initialH.toString()) }
-    var vText by remember { mutableStateOf(initialV.toString()) }
+    var hText by remember(initialH) { mutableStateOf(initialH.toString()) }
+    var vText by remember(initialV) { mutableStateOf(initialV.toString()) }
 
     RootFullScreenOverlay(onBack = onDismiss) {
         Box(

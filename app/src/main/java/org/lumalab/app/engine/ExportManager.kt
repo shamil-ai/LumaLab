@@ -62,7 +62,7 @@ object ExportManager {
                 }
             }
         }
-        return if (parsed.isEmpty()) listOf(currentIdx.coerceIn(0, totalPages - 1)) else parsed.toList()
+        return if (parsed.isEmpty()) listOf(currentIdx.coerceIn(0, (totalPages - 1).coerceAtLeast(0))) else parsed.toList()
     }
 
     suspend fun exportProject(
@@ -472,7 +472,7 @@ object ExportManager {
             pdfCanvas.drawColor(Color.WHITE)
         }
         val hasClippingOrPixelBlend = state.layers.any {
-            it.isVisible && (it.isClippedToBelow || BlendModeEngine.requiresPixelBuffer(it.blendMode))
+            it.isVisible && (it.isClippedToBelow || it.blendMode != LayerBlendMode.NORMAL)
         }
         if (hasClippingOrPixelBlend) {
             CanvasRenderer.renderProject(pdfCanvas, state, MAX_EXPORT_DIM, synchronous = true)
@@ -539,7 +539,16 @@ object ExportManager {
             .setLineSpacing(0f, layer.lineSpacing)
             .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
             .setIncludePad(true)
-            .apply { if (layer.alignment == TextAlignMode.JUSTIFY) setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD) }
+            .apply {
+                if (layer.alignment == TextAlignMode.JUSTIFY) {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+                    } else {
+                        @Suppress("WrongConstant")
+                        setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                    }
+                }
+            }
             .build()
 
         val totalHeight = layout.height.toFloat().coerceAtLeast(layer.fontSize * 1.15f)

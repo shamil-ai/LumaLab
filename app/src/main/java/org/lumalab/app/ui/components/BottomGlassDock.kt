@@ -91,6 +91,7 @@ import org.lumalab.app.engine.PlabPreset
 import org.lumalab.app.engine.PosterPreset
 import org.lumalab.app.engine.ProAdjustmentEngine
 import org.lumalab.app.model.*
+import org.lumalab.app.state.LiveTransformPreview
 import org.lumalab.app.state.LumaUiState
 import org.lumalab.app.state.ToolKey
 import org.lumalab.app.engine.MaskRenderer
@@ -140,6 +141,9 @@ fun BottomGlassDock(
     onUpdateShape: (recordHistory: Boolean, (ShapeLayer) -> ShapeLayer) -> Unit,
     onUpdateImage: (recordHistory: Boolean, (ImageLayer) -> ImageLayer) -> Unit,
     onUpdateTransform: (x: Float?, y: Float?, scaleX: Float?, scaleY: Float?, rotation: Float?, recordHistory: Boolean) -> Unit,
+    liveTransform: LiveTransformPreview? = null,
+    onUpdateLiveTransform: (layerId: String, x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float, pendingTextFontSize: Float?) -> Unit = { _, _, _, _, _, _, _ -> },
+    onCommitLiveTransform: () -> Unit = {},
     onDuplicateSelected: () -> Unit,
     onDeleteSelected: () -> Unit,
     onToFrontSelected: () -> Unit,
@@ -402,6 +406,9 @@ fun BottomGlassDock(
                                 onSelectBezierNode = onSelectBezierNode,
                                 onAddStickerItem = onAddStickerItem,
                                 onUpdateTransform = onUpdateTransform,
+                                liveTransform = liveTransform,
+                                onUpdateLiveTransform = onUpdateLiveTransform,
+                                onCommitLiveTransform = onCommitLiveTransform,
                                 onAlignRelative = onAlignRelative,
                                 onDistributeLayers = onDistributeLayers,
                                 onAddShape = onAddShape,
@@ -1813,6 +1820,9 @@ private fun ToolParameterContent(
     onSelectBezierNode: (Int?) -> Unit,
     onAddStickerItem: (AssetMediaItem) -> Unit,
     onUpdateTransform: (Float?, Float?, Float?, Float?, Float?, Boolean) -> Unit,
+    liveTransform: LiveTransformPreview? = null,
+    onUpdateLiveTransform: (String, Float, Float, Float, Float, Float, Float?) -> Unit = { _, _, _, _, _, _, _ -> },
+    onCommitLiveTransform: () -> Unit = {},
     onAlignRelative: (Float?, Float?, Int) -> Unit,
     onDistributeLayers: (Int, Int, Float?) -> Unit = { _, _, _ -> },
     onAddShape: (ShapeType) -> Unit,
@@ -1860,18 +1870,22 @@ private fun ToolParameterContent(
             }
         }
         ToolKey.TEXT_SIZE -> if (textLayer != null) {
-            val maxSliderFs = maxOf(1000f, textLayer.fontSize * 1.5f)
-            PixelLabSlider("size", textLayer.fontSize.coerceIn(6f, maxSliderFs), 6f..maxSliderFs, "${textLayer.fontSize.roundToInt()}", nudgeStep = 1f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
-                onBeginGesture()
-                onUpdateText(false) { l ->
-                    val nextFs = it.coerceAtLeast(6f)
-                    val ratio = if (l.fontSize > 1f) nextFs / l.fontSize else 1f
-                    val temp = l.copy(fontSize = nextFs)
-                    val minW = CanvasRenderer.measureMinWordWidth(temp)
-                    val nextW = maxOf(l.width * ratio, minW)
-                    val updated = temp.copy(width = nextW)
-                    updated.copy(height = CanvasRenderer.measureTextLayerHeight(updated))
-                }
+            val live = liveTransform?.takeIf { it.layerId == textLayer.id }
+            val effFs = live?.pendingTextFontSize ?: textLayer.fontSize
+            val isSliderIdle = live == null
+            val maxSliderFs = remember(textLayer.id, isSliderIdle) { maxOf(1000f, textLayer.fontSize * 1.5f) }
+            PixelLabSlider("size", effFs.coerceIn(6f, maxSliderFs), 6f..maxSliderFs, "${effFs.roundToInt()}", nudgeStep = 1f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { nextFsRaw ->
+                val nextFs = nextFsRaw.coerceAtLeast(6f)
+                val ratio = if (textLayer.fontSize > 1f) nextFs / textLayer.fontSize else 1f
+                onUpdateLiveTransform(
+                    textLayer.id,
+                    textLayer.x,
+                    textLayer.y,
+                    textLayer.scaleX * ratio,
+                    textLayer.scaleY * ratio,
+                    textLayer.rotation,
+                    nextFs
+                )
             }
         }
         ToolKey.TEXT_PADDING -> if (textLayer != null) {
@@ -2389,12 +2403,25 @@ private fun ToolParameterContent(
             }
         }
         ToolKey.TEXT_ROTATE, ToolKey.LAYER_ROTATE -> if (selected != null) {
-            PixelLabSlider("angle", selected.rotation, -180f..180f, "${selected.rotation.roundToInt()}°", resetValue = 0f, onValueChangeFinished = onEndGesture) {
-                onBeginGesture(); onUpdateTransform(null, null, null, null, it, false)
-            }
-            if (kotlin.math.abs(selected.rotation) > 0.1f) {
-                PixelLabFlatButton("↺ Reset 0°", false) {
-                    onBeginGesture(); onUpdateTransform(null, null, null, null, 0f, false); onEndGesture()
+            if (selected !is GroupLayer) {
+                val live = liveTransform?.takeIf { it.layerId == selected.id }
+                val effRot = live?.rotation ?: selected.rotation
+                PixelLabSlider("angle", effRot, -180f..180f, "${effRot.roundToInt()}°", resetValue = 0f, onValueChangeFinished = onCommitLiveTransform) { deg ->
+                    onUpdateLiveTransform(selected.id, selected.x, selected.y, selected.scaleX, selected.scaleY, deg, null)
+                }
+                if (kotlin.math.abs(effRot) > 0.1f) {
+                    PixelLabFlatButton("↺ Reset 0°", false) {
+                        onBeginGesture(); onUpdateTransform(null, null, null, null, 0f, false); onEndGesture()
+                    }
+                }
+            } else {
+                PixelLabSlider("angle", selected.rotation, -180f..180f, "${selected.rotation.roundToInt()}°", resetValue = 0f, onValueChangeFinished = onEndGesture) {
+                    onBeginGesture(); onUpdateTransform(null, null, null, null, it, false)
+                }
+                if (kotlin.math.abs(selected.rotation) > 0.1f) {
+                    PixelLabFlatButton("↺ Reset 0°", false) {
+                        onBeginGesture(); onUpdateTransform(null, null, null, null, 0f, false); onEndGesture()
+                    }
                 }
             }
         }
@@ -2978,24 +3005,50 @@ private fun ToolParameterContent(
             val ch = project.canvasHeight.toFloat().coerceAtLeast(1f)
             val baseW = selected.width.coerceAtLeast(1f)
             val baseH = selected.height.coerceAtLeast(1f)
-            val curWPct = ((baseW * selected.scaleX) / cw * 100f).coerceAtLeast(1f)
-            val curHPct = ((baseH * selected.scaleY) / ch * 100f).coerceAtLeast(1f)
-            val maxWPct = maxOf(100f, curWPct * 1.4f)
-            val maxHPct = maxOf(100f, curHPct * 1.4f)
-            PixelLabToggleRow("maintain ratio", maintainRatio) { maintainRatio = it }
-            PixelLabSlider("width", curWPct, 1f..maxWPct, "${curWPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) { wPct ->
-                val targetW = (wPct / 100f) * cw
-                val sx = (targetW / baseW).coerceAtLeast(0.02f)
-                val scaleRatio = (selected.scaleY / selected.scaleX.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
-                val sy = if (maintainRatio) (sx * scaleRatio).coerceAtLeast(0.02f) else selected.scaleY
-                onBeginGesture(); onUpdateTransform(null, null, sx, sy, null, false)
-            }
-            PixelLabSlider("height", curHPct, 1f..maxHPct, "${curHPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) { hPct ->
-                val targetH = (hPct / 100f) * ch
-                val sy = (targetH / baseH).coerceAtLeast(0.02f)
-                val scaleRatio = (selected.scaleX / selected.scaleY.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
-                val sx = if (maintainRatio) (sy * scaleRatio).coerceAtLeast(0.02f) else selected.scaleX
-                onBeginGesture(); onUpdateTransform(null, null, sx, sy, null, false)
+            if (selected !is GroupLayer) {
+                val live = liveTransform?.takeIf { it.layerId == selected.id }
+                val effScaleX = live?.scaleX ?: selected.scaleX
+                val effScaleY = live?.scaleY ?: selected.scaleY
+                val curWPct = ((baseW * effScaleX) / cw * 100f).coerceAtLeast(1f)
+                val curHPct = ((baseH * effScaleY) / ch * 100f).coerceAtLeast(1f)
+                val isSliderIdle = live == null
+                val maxWPct = remember(selected.id, isSliderIdle) { maxOf(100f, curWPct * 1.4f) }
+                val maxHPct = remember(selected.id, isSliderIdle) { maxOf(100f, curHPct * 1.4f) }
+                PixelLabToggleRow("maintain ratio", maintainRatio) { maintainRatio = it }
+                PixelLabSlider("width", curWPct, 1f..maxWPct, "${curWPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { wPct ->
+                    val targetW = (wPct / 100f) * cw
+                    val sx = (targetW / baseW).coerceAtLeast(0.02f)
+                    val scaleRatio = (selected.scaleY / selected.scaleX.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
+                    val sy = if (maintainRatio) (sx * scaleRatio).coerceAtLeast(0.02f) else effScaleY
+                    onUpdateLiveTransform(selected.id, selected.x, selected.y, sx, sy, selected.rotation, null)
+                }
+                PixelLabSlider("height", curHPct, 1f..maxHPct, "${curHPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { hPct ->
+                    val targetH = (hPct / 100f) * ch
+                    val sy = (targetH / baseH).coerceAtLeast(0.02f)
+                    val scaleRatio = (selected.scaleX / selected.scaleY.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
+                    val sx = if (maintainRatio) (sy * scaleRatio).coerceAtLeast(0.02f) else effScaleX
+                    onUpdateLiveTransform(selected.id, selected.x, selected.y, sx, sy, selected.rotation, null)
+                }
+            } else {
+                val curWPct = ((baseW * selected.scaleX) / cw * 100f).coerceAtLeast(1f)
+                val curHPct = ((baseH * selected.scaleY) / ch * 100f).coerceAtLeast(1f)
+                val maxWPct = maxOf(100f, curWPct * 1.4f)
+                val maxHPct = maxOf(100f, curHPct * 1.4f)
+                PixelLabToggleRow("maintain ratio", maintainRatio) { maintainRatio = it }
+                PixelLabSlider("width", curWPct, 1f..maxWPct, "${curWPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) { wPct ->
+                    val targetW = (wPct / 100f) * cw
+                    val sx = (targetW / baseW).coerceAtLeast(0.02f)
+                    val scaleRatio = (selected.scaleY / selected.scaleX.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
+                    val sy = if (maintainRatio) (sx * scaleRatio).coerceAtLeast(0.02f) else selected.scaleY
+                    onBeginGesture(); onUpdateTransform(null, null, sx, sy, null, false)
+                }
+                PixelLabSlider("height", curHPct, 1f..maxHPct, "${curHPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) { hPct ->
+                    val targetH = (hPct / 100f) * ch
+                    val sy = (targetH / baseH).coerceAtLeast(0.02f)
+                    val scaleRatio = (selected.scaleX / selected.scaleY.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
+                    val sx = if (maintainRatio) (sy * scaleRatio).coerceAtLeast(0.02f) else selected.scaleX
+                    onBeginGesture(); onUpdateTransform(null, null, sx, sy, null, false)
+                }
             }
         }
         ToolKey.LAYER_POSITION -> if (selected != null) {
@@ -3764,13 +3817,18 @@ private fun TextFormatPanelContent(
 ) {
     var activeTab by remember { mutableIntStateOf(0) } // 0=Character, 1=Paragraph, 2=Align
     var styleMenuOpen by remember { mutableStateOf(false) }
+    var kernMenuOpen by remember { mutableStateOf(false) }
     var alignToMode by remember { mutableIntStateOf(0) } // 0=Canvas, 1=Selection, 2=Key Object
 
     val fontTitle = remember(layer.fontKey) {
-        layer.fontKey.substringAfter(':').substringAfterLast('/').substringBeforeLast('.').ifBlank { layer.fontKey }
+        org.lumalab.app.engine.FontManager.resolveFontDisplayName(layer.fontKey)
     }
     val styleLabel = when {
         layer.isBold && layer.isItalic -> "Bold Italic"
+        layer.fontWeight <= 350 && !layer.isBold && !layer.isItalic -> "Light"
+        layer.fontWeight in 450..550 && !layer.isBold && !layer.isItalic -> "Medium"
+        layer.fontWeight in 551..650 && !layer.isItalic -> "SemiBold"
+        layer.fontWeight >= 850 && !layer.isItalic -> "Black"
         layer.isBold -> "Bold"
         layer.isItalic -> "Italic"
         else -> "Regular"
@@ -3859,16 +3917,23 @@ private fun TextFormatPanelContent(
                             modifier = Modifier.background(Color(0xFF1F1F1F))
                         ) {
                             listOf(
-                                Triple("Regular", false, false),
-                                Triple("Bold", true, false),
-                                Triple("Italic", false, true),
-                                Triple("Bold Italic", true, true)
-                            ).forEach { (lbl, b, i) ->
+                                Triple("Regular", false to false, 400),
+                                Triple("Bold", true to false, 700),
+                                Triple("Italic", false to true, 400),
+                                Triple("Bold Italic", true to true, 700),
+                                Triple("Light", false to false, 300),
+                                Triple("Medium", false to false, 500),
+                                Triple("SemiBold", true to false, 600),
+                                Triple("Black", true to false, 900)
+                            ).forEach { (lbl, bi, wt) ->
                                 DropdownMenuItem(
                                     text = { Text(lbl, color = Color.White, fontSize = 11.sp) },
                                     onClick = {
                                         styleMenuOpen = false
-                                        onUpdateText(true) { it.copy(isBold = b, isItalic = i) }
+                                        onUpdateText(false) { l ->
+                                            val u = l.copy(isBold = bi.first, isItalic = bi.second, fontWeight = wt)
+                                            u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                                        }
                                     }
                                 )
                             }
@@ -3883,7 +3948,7 @@ private fun TextFormatPanelContent(
                         contentDesc = "Font Size",
                         valueText = "${layer.fontSize.roundToInt()} pt",
                         onDecrement = {
-                            onUpdateText(true) { l ->
+                            onUpdateText(false) { l ->
                                 val nextFs = (l.fontSize - 2f).coerceAtLeast(6f)
                                 val ratio = if (l.fontSize > 1f) nextFs / l.fontSize else 1f
                                 val temp = l.copy(fontSize = nextFs)
@@ -3893,8 +3958,20 @@ private fun TextFormatPanelContent(
                             }
                         },
                         onIncrement = {
-                            onUpdateText(true) { l ->
+                            onUpdateText(false) { l ->
                                 val nextFs = (l.fontSize + 2f).coerceAtLeast(6f)
+                                val ratio = if (l.fontSize > 1f) nextFs / l.fontSize else 1f
+                                val temp = l.copy(fontSize = nextFs)
+                                val nw = maxOf(l.width * ratio, CanvasRenderer.measureMinWordWidth(temp))
+                                val u = temp.copy(width = nw)
+                                u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                            }
+                        },
+                        editValue = layer.fontSize,
+                        editRange = 6f..600f,
+                        onValueEdit = { nextFsRaw ->
+                            onUpdateText(false) { l ->
+                                val nextFs = nextFsRaw.coerceAtLeast(6f)
                                 val ratio = if (l.fontSize > 1f) nextFs / l.fontSize else 1f
                                 val temp = l.copy(fontSize = nextFs)
                                 val nw = maxOf(l.width * ratio, CanvasRenderer.measureMinWordWidth(temp))
@@ -3909,22 +3986,31 @@ private fun TextFormatPanelContent(
                         contentDesc = "Leading",
                         valueText = if (layer.autoLeading) "Auto" else "${(layer.lineSpacing * 100).roundToInt()}%",
                         onDecrement = {
-                            onUpdateText(true) { l ->
+                            onUpdateText(false) { l ->
                                 val next = ((if (l.autoLeading) 1.15f else l.lineSpacing) - 0.05f).coerceIn(0.6f, 2.8f)
                                 val u = l.copy(autoLeading = false, lineSpacing = next)
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }
                         },
                         onIncrement = {
-                            onUpdateText(true) { l ->
+                            onUpdateText(false) { l ->
                                 val next = ((if (l.autoLeading) 1.15f else l.lineSpacing) + 0.05f).coerceIn(0.6f, 2.8f)
                                 val u = l.copy(autoLeading = false, lineSpacing = next)
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }
                         },
-                        onLabelClick = {
-                            onUpdateText(true) { l ->
+                        onIconClick = {
+                            onUpdateText(false) { l ->
                                 val u = l.copy(autoLeading = !l.autoLeading)
+                                u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                            }
+                        },
+                        editValue = (if (layer.autoLeading) 1.15f else layer.lineSpacing) * 100f,
+                        editRange = 60f..280f,
+                        editTitle = "Leading (%)",
+                        onValueEdit = { pct ->
+                            onUpdateText(false) { l ->
+                                val u = l.copy(autoLeading = false, lineSpacing = (pct / 100f).coerceIn(0.6f, 2.8f))
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }
                         },
@@ -3932,34 +4018,60 @@ private fun TextFormatPanelContent(
                     )
                 }
 
-                // Row 3: V/A Kerning (Metrics/Optical + step) | VA Tracking
+                // Row 3: V/A Kerning (Metrics/Optical/0 dropdown + step) | VA Tracking
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     val kernText = if (layer.kerningValue == 0f) {
-                        if (layer.kerningMode == KerningMode.OPTICAL) "Optical" else "Metrics"
+                        when (layer.kerningMode) {
+                            KerningMode.OPTICAL -> "Optical"
+                            KerningMode.NONE -> "0"
+                            KerningMode.METRICS -> "Metrics"
+                        }
                     } else {
                         "${layer.kerningValue.roundToInt()}"
                     }
-                    PhotoshopMetricField(
-                        icon = LumaLabIcons.CharKerningVA,
-                        contentDesc = "Kerning",
-                        valueText = kernText,
-                        onDecrement = { onUpdateText(true) { it.copy(kerningValue = (it.kerningValue - 5f).coerceIn(-100f, 200f)) } },
-                        onIncrement = { onUpdateText(true) { it.copy(kerningValue = (it.kerningValue + 5f).coerceIn(-100f, 200f)) } },
-                        onLabelClick = {
-                            onUpdateText(true) {
-                                val nextM = if (it.kerningMode == KerningMode.METRICS) KerningMode.OPTICAL else KerningMode.METRICS
-                                it.copy(kerningMode = nextM, kerningValue = 0f)
+                    Box(modifier = Modifier.weight(1f)) {
+                        PhotoshopMetricField(
+                            icon = LumaLabIcons.CharKerningVA,
+                            contentDesc = "Kerning",
+                            valueText = kernText,
+                            onDecrement = { onUpdateText(false) { it.copy(kerningValue = (it.kerningValue - 5f).coerceIn(-100f, 200f)) } },
+                            onIncrement = { onUpdateText(false) { it.copy(kerningValue = (it.kerningValue + 5f).coerceIn(-100f, 200f)) } },
+                            onIconClick = { kernMenuOpen = true },
+                            onLabelClick = { kernMenuOpen = true },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        DropdownMenu(
+                            expanded = kernMenuOpen,
+                            onDismissRequest = { kernMenuOpen = false },
+                            modifier = Modifier.background(Color(0xFF1F1F1F))
+                        ) {
+                            listOf(
+                                KerningMode.METRICS to "Metrics",
+                                KerningMode.OPTICAL to "Optical",
+                                KerningMode.NONE to "0 (None)"
+                            ).forEach { (km, lbl) ->
+                                DropdownMenuItem(
+                                    text = { Text(lbl, color = Color.White, fontSize = 11.sp) },
+                                    onClick = {
+                                        kernMenuOpen = false
+                                        onUpdateText(false) { it.copy(kerningMode = km, kerningValue = 0f) }
+                                    }
+                                )
                             }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                        }
+                    }
                     PhotoshopMetricField(
                         icon = LumaLabIcons.CharTrackingVA,
                         contentDesc = "Tracking",
-                        valueText = "${(layer.letterSpacing * 100f).roundToInt()}",
-                        onDecrement = { onUpdateText(true) { it.copy(letterSpacing = (it.letterSpacing - 0.02f).coerceIn(-0.25f, 1.5f)) } },
-                        onIncrement = { onUpdateText(true) { it.copy(letterSpacing = (it.letterSpacing + 0.02f).coerceIn(-0.25f, 1.5f)) } },
-                        onLabelClick = { onUpdateText(true) { it.copy(letterSpacing = 0f) } },
+                        valueText = "${(layer.letterSpacing * 1000f).roundToInt()}",
+                        onDecrement = { onUpdateText(false) { it.copy(letterSpacing = (it.letterSpacing - 0.02f).coerceIn(-0.25f, 1.5f)) } },
+                        onIncrement = { onUpdateText(false) { it.copy(letterSpacing = (it.letterSpacing + 0.02f).coerceIn(-0.25f, 1.5f)) } },
+                        onIconClick = { onUpdateText(false) { it.copy(letterSpacing = 0f) } },
+                        editValue = layer.letterSpacing * 1000f,
+                        editRange = -250f..1500f,
+                        onValueEdit = { emThousand ->
+                            onUpdateText(false) { it.copy(letterSpacing = (emThousand / 1000f).coerceIn(-0.25f, 1.5f)) }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -3971,20 +4083,29 @@ private fun TextFormatPanelContent(
                         contentDesc = "Vertical Scale",
                         valueText = "${(layer.verticalScale * 100f).roundToInt()}%",
                         onDecrement = {
-                            onUpdateText(true) { l ->
+                            onUpdateText(false) { l ->
                                 val u = l.copy(verticalScale = (l.verticalScale - 0.05f).coerceIn(0.25f, 2.5f))
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }
                         },
                         onIncrement = {
-                            onUpdateText(true) { l ->
+                            onUpdateText(false) { l ->
                                 val u = l.copy(verticalScale = (l.verticalScale + 0.05f).coerceIn(0.25f, 2.5f))
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }
                         },
-                        onLabelClick = {
-                            onUpdateText(true) { l ->
+                        onIconClick = {
+                            onUpdateText(false) { l ->
                                 val u = l.copy(verticalScale = 1f)
+                                u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                            }
+                        },
+                        editValue = layer.verticalScale * 100f,
+                        editRange = 25f..250f,
+                        editTitle = "Vertical Scale (%)",
+                        onValueEdit = { pct ->
+                            onUpdateText(false) { l ->
+                                val u = l.copy(verticalScale = (pct / 100f).coerceIn(0.25f, 2.5f))
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }
                         },
@@ -3994,9 +4115,15 @@ private fun TextFormatPanelContent(
                         icon = LumaLabIcons.CharScaleH,
                         contentDesc = "Horizontal Scale",
                         valueText = "${(layer.horizontalScale * 100f).roundToInt()}%",
-                        onDecrement = { onUpdateText(true) { it.copy(horizontalScale = (it.horizontalScale - 0.05f).coerceIn(0.25f, 2.5f)) } },
-                        onIncrement = { onUpdateText(true) { it.copy(horizontalScale = (it.horizontalScale + 0.05f).coerceIn(0.25f, 2.5f)) } },
-                        onLabelClick = { onUpdateText(true) { it.copy(horizontalScale = 1f) } },
+                        onDecrement = { onUpdateText(false) { it.copy(horizontalScale = (it.horizontalScale - 0.05f).coerceIn(0.25f, 2.5f)) } },
+                        onIncrement = { onUpdateText(false) { it.copy(horizontalScale = (it.horizontalScale + 0.05f).coerceIn(0.25f, 2.5f)) } },
+                        onIconClick = { onUpdateText(false) { it.copy(horizontalScale = 1f) } },
+                        editValue = layer.horizontalScale * 100f,
+                        editRange = 25f..250f,
+                        editTitle = "Horizontal Scale (%)",
+                        onValueEdit = { pct ->
+                            onUpdateText(false) { it.copy(horizontalScale = (pct / 100f).coerceIn(0.25f, 2.5f)) }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -4007,9 +4134,15 @@ private fun TextFormatPanelContent(
                         icon = LumaLabIcons.CharBaselineShift,
                         contentDesc = "Baseline Shift",
                         valueText = "${layer.baselineShift.roundToInt()} pt",
-                        onDecrement = { onUpdateText(true) { it.copy(baselineShift = (it.baselineShift - 1f).coerceIn(-80f, 80f)) } },
-                        onIncrement = { onUpdateText(true) { it.copy(baselineShift = (it.baselineShift + 1f).coerceIn(-80f, 80f)) } },
-                        onLabelClick = { onUpdateText(true) { it.copy(baselineShift = 0f) } },
+                        onDecrement = { onUpdateText(false) { it.copy(baselineShift = (it.baselineShift - 1f).coerceIn(-80f, 80f)) } },
+                        onIncrement = { onUpdateText(false) { it.copy(baselineShift = (it.baselineShift + 1f).coerceIn(-80f, 80f)) } },
+                        onIconClick = { onUpdateText(false) { it.copy(baselineShift = 0f) } },
+                        editValue = layer.baselineShift,
+                        editRange = -80f..80f,
+                        editTitle = "Baseline Shift (pt)",
+                        onValueEdit = { v ->
+                            onUpdateText(false) { it.copy(baselineShift = v.coerceIn(-80f, 80f)) }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     Row(
@@ -4038,28 +4171,34 @@ private fun TextFormatPanelContent(
                 // Faux Bold | Faux Italic | All Caps | Small Caps | Superscript | Subscript | Underline | Strikethrough
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     CharSquareToggleTile("T", layer.fauxBold, Modifier.weight(1f), fontWeight = FontWeight.Black) {
-                        onUpdateText(true) { it.copy(fauxBold = !it.fauxBold) }
+                        onUpdateText(false) { it.copy(fauxBold = !it.fauxBold) }
                     }
                     CharSquareToggleTile("T", layer.fauxItalic, Modifier.weight(1f), fontStyle = FontStyle.Italic) {
-                        onUpdateText(true) { it.copy(fauxItalic = !it.fauxItalic) }
+                        onUpdateText(false) { it.copy(fauxItalic = !it.fauxItalic) }
                     }
                     CharSquareToggleTile("TT", layer.allCaps, Modifier.weight(1f), fontWeight = FontWeight.Bold) {
-                        onUpdateText(true) { it.copy(allCaps = !it.allCaps, smallCaps = if (!it.allCaps) false else it.smallCaps) }
+                        onUpdateText(false) { it.copy(allCaps = !it.allCaps, smallCaps = if (!it.allCaps) false else it.smallCaps) }
                     }
                     CharSquareToggleTile("Tᴛ", layer.smallCaps, Modifier.weight(1f), fontWeight = FontWeight.Bold) {
-                        onUpdateText(true) { it.copy(smallCaps = !it.smallCaps, allCaps = if (!it.smallCaps) false else it.allCaps) }
+                        onUpdateText(false) { it.copy(smallCaps = !it.smallCaps, allCaps = if (!it.smallCaps) false else it.allCaps) }
                     }
                     CharSquareToggleTile("T¹", layer.isSuperscript, Modifier.weight(1f)) {
-                        onUpdateText(true) { it.copy(isSuperscript = !it.isSuperscript, isSubscript = if (!it.isSuperscript) false else it.isSubscript) }
+                        onUpdateText(false) {
+                            val u = it.copy(isSuperscript = !it.isSuperscript, isSubscript = if (!it.isSuperscript) false else it.isSubscript)
+                            u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                        }
                     }
                     CharSquareToggleTile("T₁", layer.isSubscript, Modifier.weight(1f)) {
-                        onUpdateText(true) { it.copy(isSubscript = !it.isSubscript, isSuperscript = if (!it.isSubscript) false else it.isSuperscript) }
+                        onUpdateText(false) {
+                            val u = it.copy(isSubscript = !it.isSubscript, isSuperscript = if (!it.isSubscript) false else it.isSuperscript)
+                            u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                        }
                     }
                     CharSquareToggleTile("T", layer.isUnderline, Modifier.weight(1f), decoration = TextDecoration.Underline) {
-                        onUpdateText(true) { it.copy(isUnderline = !it.isUnderline) }
+                        onUpdateText(false) { it.copy(isUnderline = !it.isUnderline) }
                     }
                     CharSquareToggleTile("T", layer.isStrikethrough, Modifier.weight(1f), decoration = TextDecoration.LineThrough) {
-                        onUpdateText(true) { it.copy(isStrikethrough = !it.isStrikethrough) }
+                        onUpdateText(false) { it.copy(isStrikethrough = !it.isStrikethrough) }
                     }
                 }
 
@@ -4067,28 +4206,28 @@ private fun TextFormatPanelContent(
                 // Std Ligatures (fi) | Contextual Alt | Disc Ligatures | Swash | Stylistic Alt | Titling Alt | Ordinals | Fractions
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     CharSquareToggleTile("fi", layer.ligaturesEnabled, Modifier.weight(1f)) {
-                        onUpdateText(true) { it.copy(ligaturesEnabled = !it.ligaturesEnabled) }
+                        onUpdateText(false) { it.copy(ligaturesEnabled = !it.ligaturesEnabled) }
                     }
                     CharSquareToggleTile("O", layer.contextualAlternates, Modifier.weight(1f)) {
-                        onUpdateText(true) { it.copy(contextualAlternates = !it.contextualAlternates) }
+                        onUpdateText(false) { it.copy(contextualAlternates = !it.contextualAlternates) }
                     }
                     CharSquareToggleTile("st", layer.discretionaryLigatures, Modifier.weight(1f), fontStyle = FontStyle.Italic) {
-                        onUpdateText(true) { it.copy(discretionaryLigatures = !it.discretionaryLigatures) }
+                        onUpdateText(false) { it.copy(discretionaryLigatures = !it.discretionaryLigatures) }
                     }
                     CharSquareToggleTile("Sw", layer.swashEnabled, Modifier.weight(1f), fontStyle = FontStyle.Italic) {
-                        onUpdateText(true) { it.copy(swashEnabled = !it.swashEnabled) }
+                        onUpdateText(false) { it.copy(swashEnabled = !it.swashEnabled) }
                     }
                     CharSquareToggleTile("a*", layer.stylisticAlternates, Modifier.weight(1f)) {
-                        onUpdateText(true) { it.copy(stylisticAlternates = !it.stylisticAlternates) }
+                        onUpdateText(false) { it.copy(stylisticAlternates = !it.stylisticAlternates) }
                     }
                     CharSquareToggleTile("TL", layer.titlingAlternates, Modifier.weight(1f)) {
-                        onUpdateText(true) { it.copy(titlingAlternates = !it.titlingAlternates) }
+                        onUpdateText(false) { it.copy(titlingAlternates = !it.titlingAlternates) }
                     }
                     CharSquareToggleTile("1ˢᵗ", layer.ordinalsEnabled, Modifier.weight(1f)) {
-                        onUpdateText(true) { it.copy(ordinalsEnabled = !it.ordinalsEnabled) }
+                        onUpdateText(false) { it.copy(ordinalsEnabled = !it.ordinalsEnabled) }
                     }
                     CharSquareToggleTile("½", layer.fractionsEnabled, Modifier.weight(1f)) {
-                        onUpdateText(true) { it.copy(fractionsEnabled = !it.fractionsEnabled) }
+                        onUpdateText(false) { it.copy(fractionsEnabled = !it.fractionsEnabled) }
                     }
                 }
 
@@ -4112,7 +4251,7 @@ private fun TextFormatPanelContent(
                                 .height(34.dp)
                                 .background(if (active) Color(0xFF1D2A3D) else Color(0xFF181818))
                                 .border(1.dp, if (active) LumaColors.AccentBlue else Color(0xFF343434))
-                                .clickable { onUpdateText(true) { it.copy(antiAliasMode = mode) } },
+                                .clickable { onUpdateText(false) { it.copy(antiAliasMode = mode) } },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -4129,20 +4268,46 @@ private fun TextFormatPanelContent(
 
             // ======================== 2. PHOTOSHOP PARAGRAPH PANEL ========================
             1 -> {
-                // Top Row: Compact H/V Text Direction Toggle + 7 Crisp Line-Bar Vector Align Icons
+                // Top Row: LTR/RTL Direction Toggle + H/V Writing Mode Toggle + 7 Crisp Line-Bar Vector Align Icons
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Direction toggle icon button
+                    // LTR <-> RTL Bidi toggle button
+                    val effRtl = layer.textDirection == TextDirectionMode.RTL ||
+                        (layer.textDirection == TextDirectionMode.AUTO && CanvasRenderer.isParagraphRtl(layer.text))
+                    Box(
+                        modifier = Modifier
+                            .width(38.dp)
+                            .height(44.dp)
+                            .background(if (layer.textDirection != TextDirectionMode.AUTO) Color(0xFF1D2A3D) else Color(0xFF181818))
+                            .border(1.dp, if (layer.textDirection != TextDirectionMode.AUTO) LumaColors.AccentBlue else Color(0xFF3A3A3A))
+                            .clickable {
+                                onUpdateText(false) { l ->
+                                    val nextDir = if (effRtl) TextDirectionMode.LTR else TextDirectionMode.RTL
+                                    val u = l.copy(textDirection = nextDir)
+                                    u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (effRtl) "RTL" else "LTR",
+                            color = if (layer.textDirection != TextDirectionMode.AUTO) LumaColors.AccentBlue else Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // Horizontal / Vertical direction toggle icon button
                     Box(
                         modifier = Modifier
                             .size(44.dp)
                             .background(if (layer.isVerticalText) Color(0xFF1D2A3D) else Color(0xFF181818))
                             .border(1.dp, if (layer.isVerticalText) LumaColors.AccentBlue else Color(0xFF3A3A3A))
                             .clickable {
-                                onUpdateText(true) {
+                                onUpdateText(false) {
                                     val u = it.copy(isVerticalText = !it.isVerticalText)
                                     u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                                 }
@@ -4169,7 +4334,7 @@ private fun TextFormatPanelContent(
                             TextAlignMode.JUSTIFY_ALL to LumaLabIcons.ParaJustifyAll
                         ).forEach { (mode, ico) ->
                             FormatIconBtn(ico, mode.name, layer.alignment == mode, Modifier.weight(1f).height(44.dp)) {
-                                onUpdateText(true) {
+                                onUpdateText(false) {
                                     val u = it.copy(alignment = mode)
                                     u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                                 }
@@ -4186,7 +4351,7 @@ private fun TextFormatPanelContent(
                             TextVerticalAlign.JUSTIFY_ALL to LumaLabIcons.ParaVJustifyAll
                         ).forEach { (mode, ico) ->
                             FormatIconBtn(ico, mode.name, layer.verticalAlignment == mode, Modifier.weight(1f).height(32.dp)) {
-                                onUpdateText(true) {
+                                onUpdateText(false) {
                                     val u = it.copy(verticalAlignment = mode)
                                     u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                                 }
@@ -4253,8 +4418,15 @@ private fun PhotoshopMetricField(
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
     modifier: Modifier = Modifier,
-    onLabelClick: (() -> Unit)? = null
+    onIconClick: (() -> Unit)? = null,
+    onLabelClick: (() -> Unit)? = null,
+    editValue: Float? = null,
+    editRange: ClosedFloatingPointRange<Float> = -1000f..10000f,
+    editTitle: String = contentDesc,
+    onValueEdit: ((Float) -> Unit)? = null
 ) {
+    var showEditDialog by remember { mutableStateOf(false) }
+
     Row(
         modifier = modifier
             .height(40.dp)
@@ -4270,12 +4442,18 @@ private fun PhotoshopMetricField(
             tint = Color(0xFFCBD5E1),
             modifier = Modifier
                 .size(24.dp)
-                .then(if (onLabelClick != null) Modifier.clickable(onClick = onLabelClick) else Modifier)
+                .then(if (onIconClick != null) Modifier.clickable(onClick = onIconClick) else Modifier)
         )
         Box(
             modifier = Modifier
                 .weight(1f)
-                .then(if (onLabelClick != null) Modifier.clickable(onClick = onLabelClick) else Modifier),
+                .then(
+                    when {
+                        onLabelClick != null -> Modifier.clickable(onClick = onLabelClick)
+                        onValueEdit != null && editValue != null -> Modifier.clickable { showEditDialog = true }
+                        else -> Modifier
+                    }
+                ),
             contentAlignment = Alignment.CenterStart
         ) {
             Text(
@@ -4305,6 +4483,20 @@ private fun PhotoshopMetricField(
             Text("+", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
     }
+
+    if (showEditDialog && onValueEdit != null && editValue != null) {
+        NumericValueInputDialog(
+            title = editTitle,
+            initialValue = editValue,
+            minValue = editRange.start,
+            maxValue = editRange.endInclusive,
+            onDismiss = { showEditDialog = false },
+            onConfirm = { v ->
+                showEditDialog = false
+                onValueEdit(v)
+            }
+        )
+    }
 }
 
 @Composable
@@ -4312,22 +4504,62 @@ private fun ParagraphSpacingControls(
     layer: TextLayer,
     onUpdateText: (Boolean, (TextLayer) -> TextLayer) -> Unit
 ) {
+    var activeCaseMode by remember(layer.id) { mutableStateOf<Int?>(null) }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             PhotoshopMetricField(
                 icon = LumaLabIcons.ParaIndentLeft,
                 contentDesc = "Left Indent",
                 valueText = "${layer.indentLeft.roundToInt()} pt",
-                onDecrement = { onUpdateText(true) { it.copy(indentLeft = (it.indentLeft - 4f).coerceIn(0f, 160f)) } },
-                onIncrement = { onUpdateText(true) { it.copy(indentLeft = (it.indentLeft + 4f).coerceIn(0f, 160f)) } },
+                onDecrement = {
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentLeft = (l.indentLeft - 4f).coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                onIncrement = {
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentLeft = (l.indentLeft + 4f).coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                editValue = layer.indentLeft,
+                editRange = 0f..160f,
+                editTitle = "Left Indent (pt)",
+                onValueEdit = { v ->
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentLeft = v.coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
                 modifier = Modifier.weight(1f)
             )
             PhotoshopMetricField(
                 icon = LumaLabIcons.ParaIndentRight,
                 contentDesc = "Right Indent",
                 valueText = "${layer.indentRight.roundToInt()} pt",
-                onDecrement = { onUpdateText(true) { it.copy(indentRight = (it.indentRight - 4f).coerceIn(0f, 160f)) } },
-                onIncrement = { onUpdateText(true) { it.copy(indentRight = (it.indentRight + 4f).coerceIn(0f, 160f)) } },
+                onDecrement = {
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentRight = (l.indentRight - 4f).coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                onIncrement = {
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentRight = (l.indentRight + 4f).coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                editValue = layer.indentRight,
+                editRange = 0f..160f,
+                editTitle = "Right Indent (pt)",
+                onValueEdit = { v ->
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentRight = v.coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -4336,8 +4568,27 @@ private fun ParagraphSpacingControls(
                 icon = LumaLabIcons.ParaIndentFirstLine,
                 contentDesc = "First Line Indent",
                 valueText = "${layer.indentFirstLine.roundToInt()} pt",
-                onDecrement = { onUpdateText(true) { it.copy(indentFirstLine = (it.indentFirstLine - 4f).coerceIn(0f, 160f)) } },
-                onIncrement = { onUpdateText(true) { it.copy(indentFirstLine = (it.indentFirstLine + 4f).coerceIn(0f, 160f)) } },
+                onDecrement = {
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentFirstLine = (l.indentFirstLine - 4f).coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                onIncrement = {
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentFirstLine = (l.indentFirstLine + 4f).coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                editValue = layer.indentFirstLine,
+                editRange = 0f..160f,
+                editTitle = "First Line Indent (pt)",
+                onValueEdit = { v ->
+                    onUpdateText(false) { l ->
+                        val u = l.copy(indentFirstLine = v.coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
                 modifier = Modifier.weight(1f)
             )
             PhotoshopMetricField(
@@ -4345,14 +4596,23 @@ private fun ParagraphSpacingControls(
                 contentDesc = "Space Before",
                 valueText = "${layer.spaceBefore.roundToInt()} pt",
                 onDecrement = {
-                    onUpdateText(true) { l ->
+                    onUpdateText(false) { l ->
                         val u = l.copy(spaceBefore = (l.spaceBefore - 4f).coerceIn(0f, 120f))
                         u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                     }
                 },
                 onIncrement = {
-                    onUpdateText(true) { l ->
+                    onUpdateText(false) { l ->
                         val u = l.copy(spaceBefore = (l.spaceBefore + 4f).coerceIn(0f, 120f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                editValue = layer.spaceBefore,
+                editRange = 0f..120f,
+                editTitle = "Space Before (pt)",
+                onValueEdit = { v ->
+                    onUpdateText(false) { l ->
+                        val u = l.copy(spaceBefore = v.coerceIn(0f, 120f))
                         u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                     }
                 },
@@ -4365,14 +4625,23 @@ private fun ParagraphSpacingControls(
                 contentDesc = "Space After",
                 valueText = "${layer.spaceAfter.roundToInt()} pt",
                 onDecrement = {
-                    onUpdateText(true) { l ->
+                    onUpdateText(false) { l ->
                         val u = l.copy(spaceAfter = (l.spaceAfter - 4f).coerceIn(0f, 120f))
                         u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                     }
                 },
                 onIncrement = {
-                    onUpdateText(true) { l ->
+                    onUpdateText(false) { l ->
                         val u = l.copy(spaceAfter = (l.spaceAfter + 4f).coerceIn(0f, 120f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                editValue = layer.spaceAfter,
+                editRange = 0f..120f,
+                editTitle = "Space After (pt)",
+                onValueEdit = { v ->
+                    onUpdateText(false) { l ->
+                        val u = l.copy(spaceAfter = v.coerceIn(0f, 120f))
                         u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                     }
                 },
@@ -4384,7 +4653,12 @@ private fun ParagraphSpacingControls(
                     .height(40.dp)
                     .background(if (layer.hyphenate) Color(0xFF1D2A3D) else Color(0xFF191919))
                     .border(1.dp, if (layer.hyphenate) LumaColors.AccentBlue else Color(0xFF3A3A3A))
-                    .clickable { onUpdateText(true) { it.copy(hyphenate = !it.hyphenate) } }
+                    .clickable {
+                        onUpdateText(false) { l ->
+                            val u = l.copy(hyphenate = !l.hyphenate)
+                            u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                        }
+                    }
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -4425,17 +4699,21 @@ private fun ParagraphSpacingControls(
                 }
                 return sb.toString()
             }
-            PixelLabFlatButton("Sentence", false, Modifier.weight(1f)) {
-                onUpdateText(true) { it.copy(text = toSentenceCase(it.text), allCaps = false) }
+            PixelLabFlatButton("Sentence", activeCaseMode == 0, Modifier.weight(1f)) {
+                activeCaseMode = 0
+                onUpdateText(false) { it.copy(text = toSentenceCase(it.text), allCaps = false) }
             }
-            PixelLabFlatButton("Title", false, Modifier.weight(1f)) {
-                onUpdateText(true) { it.copy(text = toTitleCase(it.text), allCaps = false) }
+            PixelLabFlatButton("Title", activeCaseMode == 1, Modifier.weight(1f)) {
+                activeCaseMode = 1
+                onUpdateText(false) { it.copy(text = toTitleCase(it.text), allCaps = false) }
             }
-            PixelLabFlatButton("UPPER", false, Modifier.weight(1f)) {
-                onUpdateText(true) { it.copy(text = it.text.uppercase(Locale.getDefault()), allCaps = false) }
+            PixelLabFlatButton("UPPER", activeCaseMode == 2, Modifier.weight(1f)) {
+                activeCaseMode = 2
+                onUpdateText(false) { it.copy(text = it.text.uppercase(Locale.getDefault()), allCaps = false) }
             }
-            PixelLabFlatButton("lower", false, Modifier.weight(1f)) {
-                onUpdateText(true) { it.copy(text = it.text.lowercase(Locale.getDefault()), allCaps = false) }
+            PixelLabFlatButton("lower", activeCaseMode == 3, Modifier.weight(1f)) {
+                activeCaseMode = 3
+                onUpdateText(false) { it.copy(text = it.text.lowercase(Locale.getDefault()), allCaps = false) }
             }
         }
 
@@ -4443,7 +4721,7 @@ private fun ParagraphSpacingControls(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
             TextListStyle.entries.forEach { st ->
                 PixelLabFlatButton(st.label, layer.listStyle == st, Modifier.weight(1f)) {
-                    onUpdateText(true) { l ->
+                    onUpdateText(false) { l ->
                         val u = l.copy(listStyle = st)
                         u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                     }
@@ -4455,29 +4733,65 @@ private fun ParagraphSpacingControls(
                 icon = LumaLabIcons.ParaIndentFirstLine,
                 contentDesc = "Hanging Indent",
                 valueText = "${layer.hangingIndent.roundToInt()} pt",
-                onDecrement = { onUpdateText(true) { it.copy(hangingIndent = (it.hangingIndent - 4f).coerceIn(0f, 160f)) } },
-                onIncrement = { onUpdateText(true) { it.copy(hangingIndent = (it.hangingIndent + 4f).coerceIn(0f, 160f)) } },
+                onDecrement = {
+                    onUpdateText(false) { l ->
+                        val u = l.copy(hangingIndent = (l.hangingIndent - 4f).coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                onIncrement = {
+                    onUpdateText(false) { l ->
+                        val u = l.copy(hangingIndent = (l.hangingIndent + 4f).coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
+                editValue = layer.hangingIndent,
+                editRange = 0f..160f,
+                editTitle = "Hanging Indent (pt)",
+                onValueEdit = { v ->
+                    onUpdateText(false) { l ->
+                        val u = l.copy(hangingIndent = v.coerceIn(0f, 160f))
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                },
                 modifier = Modifier.weight(1f)
             )
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .background(if (layer.textWrapOptIn) Color(0xFF1D2A3D) else Color(0xFF191919))
-                    .border(1.dp, if (layer.textWrapOptIn) LumaColors.AccentBlue else Color(0xFF3A3A3A))
-                    .clickable { onUpdateText(true) { it.copy(textWrapOptIn = !it.textWrapOptIn) } }
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Text Wrap", color = Color(0xFFD6DAE2), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                Text(if (layer.textWrapOptIn) "ON" else "OFF", color = if (layer.textWrapOptIn) LumaColors.AccentBlue else Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
+            PhotoshopMetricField(
+                icon = LumaLabIcons.ParaIndentLeft,
+                contentDesc = "Wrap Margin",
+                valueText = "${layer.textWrapMargin.roundToInt()} pt",
+                onDecrement = { onUpdateText(false) { it.copy(textWrapMargin = (it.textWrapMargin - 2f).coerceIn(0f, 120f)) } },
+                onIncrement = { onUpdateText(false) { it.copy(textWrapMargin = (it.textWrapMargin + 2f).coerceIn(0f, 120f)) } },
+                editValue = layer.textWrapMargin,
+                editRange = 0f..120f,
+                editTitle = "Text Wrap Margin (pt)",
+                onValueEdit = { v ->
+                    onUpdateText(false) { it.copy(textWrapMargin = v.coerceIn(0f, 120f)) }
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .background(if (layer.textWrapOptIn) Color(0xFF1D2A3D) else Color(0xFF191919))
+                .border(1.dp, if (layer.textWrapOptIn) LumaColors.AccentBlue else Color(0xFF3A3A3A))
+                .clickable { onUpdateText(false) { it.copy(textWrapOptIn = !it.textWrapOptIn) } }
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("Text Wrap", color = Color(0xFFD6DAE2), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text(if (layer.textWrapOptIn) "ON" else "OFF", color = if (layer.textWrapOptIn) LumaColors.AccentBlue else Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
 
         // Magazine Drop Cap Controls
         PixelLabToggleRow("Magazine Drop Cap", layer.dropCapEnabled) { en ->
-            onUpdateText(true) { it.copy(dropCapEnabled = en) }
+            onUpdateText(false) { l ->
+                val u = l.copy(dropCapEnabled = en)
+                u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+            }
         }
         if (layer.dropCapEnabled) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -4485,16 +4799,16 @@ private fun ParagraphSpacingControls(
                     icon = LumaLabIcons.CharSizeTT,
                     contentDesc = "Drop Lines",
                     valueText = "${layer.dropCapLines} Lines",
-                    onDecrement = { onUpdateText(true) { it.copy(dropCapLines = (it.dropCapLines - 1).coerceIn(2, 6)) } },
-                    onIncrement = { onUpdateText(true) { it.copy(dropCapLines = (it.dropCapLines + 1).coerceIn(2, 6)) } },
+                    onDecrement = { onUpdateText(false) { it.copy(dropCapLines = (it.dropCapLines - 1).coerceIn(2, 6)) } },
+                    onIncrement = { onUpdateText(false) { it.copy(dropCapLines = (it.dropCapLines + 1).coerceIn(2, 6)) } },
                     modifier = Modifier.weight(1f)
                 )
                 PhotoshopMetricField(
                     icon = LumaLabIcons.CharTrackingVA,
                     contentDesc = "Drop Chars",
                     valueText = "${layer.dropCapChars} Ch",
-                    onDecrement = { onUpdateText(true) { it.copy(dropCapChars = (it.dropCapChars - 1).coerceIn(1, 3)) } },
-                    onIncrement = { onUpdateText(true) { it.copy(dropCapChars = (it.dropCapChars + 1).coerceIn(1, 3)) } },
+                    onDecrement = { onUpdateText(false) { it.copy(dropCapChars = (it.dropCapChars - 1).coerceIn(1, 3)) } },
+                    onIncrement = { onUpdateText(false) { it.copy(dropCapChars = (it.dropCapChars + 1).coerceIn(1, 3)) } },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -4502,8 +4816,8 @@ private fun ParagraphSpacingControls(
                 icon = LumaLabIcons.ParaIndentLeft,
                 contentDesc = "Drop Cap Gap",
                 valueText = "Gap: ${layer.dropCapGap.roundToInt()} pt",
-                onDecrement = { onUpdateText(true) { it.copy(dropCapGap = (it.dropCapGap - 2f).coerceIn(0f, 48f)) } },
-                onIncrement = { onUpdateText(true) { it.copy(dropCapGap = (it.dropCapGap + 2f).coerceIn(0f, 48f)) } },
+                onDecrement = { onUpdateText(false) { it.copy(dropCapGap = (it.dropCapGap - 2f).coerceIn(0f, 48f)) } },
+                onIncrement = { onUpdateText(false) { it.copy(dropCapGap = (it.dropCapGap + 2f).coerceIn(0f, 48f)) } },
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -6160,7 +6474,9 @@ private fun DockToneCurveCard(
                                         removed = true
                                     } else {
                                         val nx = if (dragIdx == 0) 0f else if (dragIdx == curList.lastIndex) 1f else {
-                                            (ch.position.x / w).coerceIn(curList[dragIdx - 1].x + 0.03f, curList[dragIdx + 1].x - 0.03f)
+                                            val loX = (curList[dragIdx - 1].x + 0.03f).coerceIn(0f, 1f)
+                                            val hiX = (curList[dragIdx + 1].x - 0.03f).coerceIn(loX, 1f)
+                                            (ch.position.x / w).coerceIn(loX, hiX)
                                         }
                                         val ny = (1f - ch.position.y / h).coerceIn(0f, 1f)
                                         val next = curList.toMutableList()

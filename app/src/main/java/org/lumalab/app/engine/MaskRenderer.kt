@@ -879,7 +879,7 @@ object MaskRenderer {
             }
             LrMaskType.LUMINANCE_RANGE -> {
                 val lo = (mask.lumMin.coerceIn(0f, 100f) / 100f) * 255f
-                val hi = (mask.lumMax.coerceIn(mask.lumMin + 1f, 100f) / 100f) * 255f
+                val hi = (mask.lumMax.coerceIn(minOf(mask.lumMin + 1f, 100f), 100f) / 100f) * 255f
                 val ramp = (mask.feather.coerceIn(0.05f, 0.6f) * 80f).coerceAtLeast(8f)
                 for (i in 0 until count) {
                     val p = pixels[i]
@@ -900,7 +900,7 @@ object MaskRenderer {
                     OpenCvEraseEngine.runOfflineAiAutoSegmentation(bitmap, 35f)
                 }.also { subjectAlphaCache.put(key, it) }
                 val near = (mask.depthNear / 100f).coerceIn(0f, 1f)
-                val far = (mask.depthFar / 100f).coerceIn(near + 0.02f, 1f)
+                val far = (mask.depthFar / 100f).coerceIn(minOf(near + 0.02f, 1f), 1f)
                 val ramp = 0.14f
                 for (i in 0 until count) {
                     val yNorm = (i / w).toFloat() / h

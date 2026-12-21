@@ -68,6 +68,17 @@ data class FileErrorReport(
 )
 
 @Immutable
+data class LiveTransformPreview(
+    val layerId: String,
+    val x: Float,
+    val y: Float,
+    val scaleX: Float,
+    val scaleY: Float,
+    val rotation: Float,
+    val pendingTextFontSize: Float? = null
+)
+
+@Immutable
 data class LumaUiState(
     val activeTab: BottomTab = BottomTab.TEXT,
     val activeTool: ToolKey = ToolKey.NONE,
@@ -196,8 +207,51 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     )
     val project: StateFlow<ProjectState> = _project.asStateFlow()
 
-    private val _ui = MutableStateFlow(LumaUiState())
+    private val _ui = MutableStateFlow(LumaUiState(savedProjects = MyProjectsRepository.projectsFlow.value))
     val ui: StateFlow<LumaUiState> = _ui.asStateFlow()
+
+    private val _liveTransform = MutableStateFlow<LiveTransformPreview?>(null)
+    val liveTransform: StateFlow<LiveTransformPreview?> = _liveTransform.asStateFlow()
+
+    fun updateLiveTransform(
+        layerId: String,
+        x: Float,
+        y: Float,
+        scaleX: Float,
+        scaleY: Float,
+        rotation: Float,
+        pendingTextFontSize: Float? = null
+    ) {
+        _liveTransform.value = LiveTransformPreview(
+            layerId = layerId,
+            x = x,
+            y = y,
+            scaleX = scaleX.coerceAtLeast(0.02f),
+            scaleY = scaleY.coerceAtLeast(0.02f),
+            rotation = rotation,
+            pendingTextFontSize = pendingTextFontSize
+        )
+    }
+
+    fun commitLiveTransform() {
+        val lt = _liveTransform.value ?: return
+        val target = _project.value.layers.firstOrNull { it.id == lt.layerId }
+        if (target != null && !target.isLocked) {
+            beginGestureBatch()
+            if (lt.pendingTextFontSize != null && target is TextLayer) {
+                val ratio = if (target.fontSize > 1f) lt.pendingTextFontSize / target.fontSize else 1f
+                commitTextCornerResize(lt.x, lt.y, ratio)
+            } else {
+                updateSelectedLayerTransform(lt.x, lt.y, lt.scaleX, lt.scaleY, lt.rotation, recordHistory = false)
+            }
+            endGestureBatch()
+        }
+        _liveTransform.value = null
+    }
+
+    fun clearLiveTransform() {
+        _liveTransform.value = null
+    }
 
     private val pageUndoStacks = HashMap<String, ArrayDeque<ProjectState>>()
     private val pageRedoStacks = HashMap<String, ArrayDeque<ProjectState>>()
@@ -220,6 +274,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private var hasUserEditedSession: Boolean = false
 
     init {
+        viewModelScope.launch {
+            MyProjectsRepository.projectsFlow.collect { cached ->
+                if (cached.isNotEmpty() || _ui.value.savedProjects.isEmpty()) {
+                    _ui.update { it.copy(savedProjects = cached) }
+                }
+            }
+        }
         refreshLibraries()
         preloadBundledAssets()
         checkForRecoverableAutosave()
@@ -341,8 +402,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     val hasAccess = PixelLabStorage.hasAllFilesAccess(ctx)
                     // 1. Instant warm-cache hydration (< 30ms) so My Projects & My Fonts never show empty
+                    val repoLive = MyProjectsRepository.projectsFlow.value
                     val cachedPresets = if (_ui.value.savedProjects.isEmpty()) {
-                        runCatching { MyProjectsRepository.loadCachedPresetsIndex(ctx) }.getOrDefault(emptyList())
+                        repoLive.ifEmpty { runCatching { MyProjectsRepository.loadCachedPresetsIndex(ctx) }.getOrDefault(emptyList()) }
                     } else emptyList()
                     val cachedFonts = if (_ui.value.userCustomFonts.isEmpty()) {
                         runCatching { FontManager.loadCachedCustomFontsIndex(ctx) }.getOrDefault(emptyList())
@@ -355,11 +417,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             userCustomFonts = if (cachedFonts.isNotEmpty()) cachedFonts else it.userCustomFonts,
                             recentFontKeys = recents,
                             hasAllFilesAccessForFonts = hasAccess,
-                            isScanningProjects = true
+                            isScanningProjects = it.savedProjects.isEmpty() && cachedPresets.isEmpty()
                         )
                     }
 
-                    // 2. Live preset scan (updates My Projects immediately when done)
+                    // 2. Incremental live preset scan (updates My Projects without clearing existing items)
                     val presets = runCatching { MyProjectsRepository.scanAllPresets(ctx) }.getOrElse { _ui.value.savedProjects }
                     lastProjectsScanCompletedMs = System.currentTimeMillis()
                     _ui.update {
@@ -526,6 +588,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         activeMaskStrokePath = null
         val snap = gestureSnapshot ?: return
         gestureSnapshot = null
+        if (toolSnapshot != null && _ui.value.activeTool != ToolKey.NONE) {
+            return
+        }
         if (snap != _project.value) pushHistory(snap)
     }
 
@@ -538,6 +603,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun undo() {
+        _liveTransform.value = null
         val uStack = curUndoStack()
         val rStack = curRedoStack()
         if (uStack.isEmpty()) return
@@ -548,6 +614,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun redo() {
+        _liveTransform.value = null
         val uStack = curUndoStack()
         val rStack = curRedoStack()
         if (rStack.isEmpty()) return
@@ -618,6 +685,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyToolDrawer() {
+        if (_liveTransform.value != null) {
+            commitLiveTransform()
+        }
         val snap = toolSnapshot
         toolSnapshot = null
         vectorizePreviewJob?.cancel()
@@ -628,6 +698,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelToolDrawer() {
+        _liveTransform.value = null
         val snap = toolSnapshot
         toolSnapshot = null
         vectorizePreviewJob?.cancel()
@@ -1166,6 +1237,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectLayer(layerId: String?) {
+        _liveTransform.value = null
         _project.update { state ->
             if (state.selectedLayerId == layerId) return@update state
             state.copy(selectedLayerId = layerId)
@@ -3053,13 +3125,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             else -> return
         }
         val effH = if (sel is TextLayer) maxOf(sel.height, CanvasRenderer.measureTextLayerHeight(sel)) else sel.height
-        val (path, bmp) = if (activeMaskStrokePath == null) {
+        val existingMaskPath = activeMaskStrokePath
+        val (path, bmp) = if (existingMaskPath == null) {
             val freshName = "rmask_${sel.id}_${java.util.UUID.randomUUID().toString().take(8)}.png"
             MaskRenderer.cloneOrCreateMaskBitmap(
                 ctx, curMask.maskPath, freshName, sel.width, effH, android.graphics.Color.WHITE
             ).also { activeMaskStrokePath = it.first }
         } else {
-            val fileName = activeMaskStrokePath!!.substringAfterLast('/')
+            val fileName = existingMaskPath.substringAfterLast('/')
             MaskRenderer.getOrCreateMaskBitmap(
                 ctx, fileName, sel.width, effH, android.graphics.Color.WHITE
             )
@@ -3172,13 +3245,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             else -> return
         }
         val effH = if (sel is TextLayer) maxOf(sel.height, CanvasRenderer.measureTextLayerHeight(sel)) else sel.height
-        val (path, bmp) = if (activeMaskStrokePath == null) {
+        val existingMaskPath = activeMaskStrokePath
+        val (path, bmp) = if (existingMaskPath == null) {
             val freshName = "lfilter_${sel.id}_${java.util.UUID.randomUUID().toString().take(8)}.png"
             MaskRenderer.cloneOrCreateMaskBitmap(
                 ctx, cur.brushMaskPath, freshName, sel.width, effH, android.graphics.Color.TRANSPARENT
             ).also { activeMaskStrokePath = it.first }
         } else {
-            val fileName = activeMaskStrokePath!!.substringAfterLast('/')
+            val fileName = existingMaskPath.substringAfterLast('/')
             MaskRenderer.getOrCreateMaskBitmap(
                 ctx, fileName, sel.width, effH, android.graphics.Color.TRANSPARENT
             )
@@ -3230,13 +3304,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         val st = _project.value
         val fx = st.globalEffects
-        val (path, bmp) = if (activeMaskStrokePath == null) {
+        val existingMaskPath = activeMaskStrokePath
+        val (path, bmp) = if (existingMaskPath == null) {
             val freshName = "gfilter_${st.projectId}_${java.util.UUID.randomUUID().toString().take(8)}.png"
             MaskRenderer.cloneOrCreateMaskBitmap(
                 ctx, fx.filterBrushMaskPath, freshName, st.canvasWidth.toFloat(), st.canvasHeight.toFloat(), android.graphics.Color.TRANSPARENT
             ).also { activeMaskStrokePath = it.first }
         } else {
-            val fileName = activeMaskStrokePath!!.substringAfterLast('/')
+            val fileName = existingMaskPath.substringAfterLast('/')
             MaskRenderer.getOrCreateMaskBitmap(
                 ctx, fileName, st.canvasWidth.toFloat(), st.canvasHeight.toFloat(), android.graphics.Color.TRANSPARENT
             )
@@ -3532,7 +3607,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         else layer.height
     }
 
-    fun alignSelectedRelative(horizontalFraction: Float?, verticalFraction: Float?, alignToMode: Int = 0) {
+    fun alignSelectedRelative(horizontalFraction: Float?, verticalFraction: Float?, alignToMode: Int = 0, recordHistory: Boolean = true) {
         val cw = _project.value.canvasWidth.toFloat()
         val ch = _project.value.canvasHeight.toFloat()
         val layer = _project.value.selectedLayer ?: return
@@ -3580,24 +3655,41 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             }
             desiredCenterY - selOffY
         }
-        updateSelectedLayerTransform(x = targetX, y = targetY, recordHistory = true)
+        updateSelectedLayerTransform(x = targetX, y = targetY, recordHistory = recordHistory)
     }
 
     /**
      * mode: 0=Distribute H Centers, 1=Distribute V Centers, 2=Distribute H Lefts, 3=Distribute H Rights,
      *       4=Distribute V Tops, 5=Distribute V Bottoms, 6=Distribute H Spacing, 7=Distribute V Spacing
-     * alignToMode: 0=Canvas, 1=Selection
+     * alignToMode: 0=Canvas, 1=Selection, 2=Key Object
      * spacingGapPx: optional exact numeric spacing gap in document pixels for modes 6 & 7
      */
-    fun distributeLayers(mode: Int, alignToMode: Int = 0, spacingGapPx: Float? = null) {
+    fun distributeLayers(mode: Int, alignToMode: Int = 0, spacingGapPx: Float? = null, recordHistory: Boolean = true) {
         val proj = _project.value
         val targets = proj.layers.filter { it.isVisible && !it.isLocked && it !is GroupLayer }
-        if (targets.size < 2) return
+        if (alignToMode != 0 && targets.size < 3) {
+            showMessage("Select 3+ layers to distribute")
+            return
+        }
+        if (targets.isEmpty()) {
+            showMessage("Select 3+ layers to distribute")
+            return
+        }
+        if (targets.size == 1 && alignToMode == 0) {
+            val isHoriz = mode in listOf(0, 2, 3, 6)
+            alignSelectedRelative(
+                horizontalFraction = if (isHoriz) 0.5f else null,
+                verticalFraction = if (!isHoriz) 0.5f else null,
+                alignToMode = 0,
+                recordHistory = recordHistory
+            )
+            return
+        }
         val cw = proj.canvasWidth.toFloat()
         val ch = proj.canvasHeight.toFloat()
 
         val boundsMap = targets.associate { it.id to CanvasRenderer.computeWorldTightAabb(it) }
-        fun aabbOf(l: CanvasLayer) = boundsMap[l.id]!!
+        fun aabbOf(l: CanvasLayer) = boundsMap[l.id] ?: CanvasRenderer.computeWorldTightAabb(l)
         fun offX(l: CanvasLayer) = aabbOf(l).centerX() - l.x
         fun offY(l: CanvasLayer) = aabbOf(l).centerY() - l.y
 
@@ -3724,7 +3816,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        commitProjectChange { cur ->
+        commitProjectChange(recordHistory = recordHistory) { cur ->
             cur.copy(
                 layers = cur.layers.map { l ->
                     val u = updates[l.id] ?: return@map l
@@ -4182,7 +4274,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 if (editSrc != null) {
                     val gemCfg = if (config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank()) config
                     else AiStudioEngine.loadConfigForProvider(ctx, AiProvider.GEMINI)
-                    val editRes = AiStudioEngine.editImageWithGemini(gemCfg, editSrc, pendingEditInstruction!!)
+                    val editInst = pendingEditInstruction
+                    val editRes = if (editInst != null) AiStudioEngine.editImageWithGemini(gemCfg, editSrc, editInst) else Result.failure(IllegalStateException("Missing edit instruction"))
                     val editedBmp = editRes.getOrNull()
                     if (editedBmp != null) {
                         val savedEd = BitmapUtils.saveBitmapAsProjectAsset(ctx, editedBmp)
@@ -4208,7 +4301,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             appendAiChat(AiChatMessage(isUser = false, text = res.message, steps = listOf(AiChatStep(res.stepSummary, elapsed))))
             _ui.update { it.copy(aiBusy = false, aiStatusMessage = res.message) }
             if (needBgRemove) removeSelectedBgWithApi(config)
-            if (blurRadiusReq != null) blurSelectedImageForAi(blurRadiusReq!!)
+            blurRadiusReq?.let { blurSelectedImageForAi(it) }
         }
     }
 

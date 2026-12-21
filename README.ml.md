@@ -1,7 +1,7 @@
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/LumaLab-v1.0.1.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.1%20APK%20(128%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.2%20APK%20(128%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
@@ -9,8 +9,8 @@
 
 | ഫയൽ | വലിപ്പം | നേരിട്ട് ഡൗൺലോഡ് |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.1.apk`** (`arm64-v8a`) | 128 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/LumaLab-v1.0.1.apk) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/checksums.sha256) |
+| 📱 **`LumaLab-v1.0.2.apk`** (`arm64-v8a`) | 128 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/checksums.sha256) |
 | 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.1.zip) |
 | 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.1.tar.gz) |
 
@@ -51,7 +51,7 @@
 </div>
 
 > [!TIP]
-> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.1.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
+> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.2.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
 
 ---
 
@@ -141,12 +141,12 @@ flowchart TD
 ## ഇൻസ്റ്റാളേഷനും ഡൗൺലോഡും
 
 1. GitHub-ലെ [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗം തുറക്കുക.
-2. **`LumaLab-v1.0.1.apk`** ഡൗൺലോഡ് ചെയ്യുക (ഫയൽ കൃത്യത ഉറപ്പുവരുത്താൻ `checksums.sha256` കൂടി ഡൗൺലോഡ് ചെയ്യാവുന്നതാണ്).
+2. **`LumaLab-v1.0.2.apk`** ഡൗൺലോഡ് ചെയ്യുക (ഫയൽ കൃത്യത ഉറപ്പുവരുത്താൻ `checksums.sha256` കൂടി ഡൗൺലോഡ് ചെയ്യാവുന്നതാണ്).
 3. ചെക്ക്‌സം പരിശോധിക്കുക (ഓപ്ഷണൽ):
    ```bash
    sha256sum -c checksums.sha256
    ```
-4. നിങ്ങളുടെ ആൻഡ്രോയിഡ് (`arm64-v8a`) ഉപകരണത്തിൽ `LumaLab-v1.0.1.apk` ഇൻസ്റ്റാൾ ചെയ്യുക.
+4. നിങ്ങളുടെ ആൻഡ്രോയിഡ് (`arm64-v8a`) ഉപകരണത്തിൽ `LumaLab-v1.0.2.apk` ഇൻസ്റ്റാൾ ചെയ്യുക.
 5. *(ഓപ്ഷണൽ)* `LumaLab/` ഫോൾഡറിലുള്ള `.plp`, `.psd`, `.ai`, `.svg` പ്രോജക്റ്റുകളും കസ്റ്റം ഫോണ്ടുകളും ബ്രൗസ് ചെയ്യുന്നതിനായി ആപ്പിനുള്ളിൽ ആവശ്യപ്പെടുമ്പോൾ **All Files Access** അനുമതി നൽകുക.
 
 ---
@@ -160,7 +160,7 @@ flowchart TD
 | **ഓഫ്‌ലൈൻ OCR (`tessdata`)** | ഓഫ്‌ലൈൻ ടെക്സ്റ്റ് തിരിച്ചറിയലിനായുള്ള ട്രെയിൻഡ് ഭാഷാ ഡാറ്റ | ~11 MB |
 | **3D, സ്റ്റിക്കറുകൾ & പ്രോ ഓവർലേകൾ** | 2048px ഫ്രെയിമുകൾ, ഡിവൈഡറുകൾ, ഫ്ലെയറുകൾ, ഹാഫ്‌ടോണുകൾ, ലൈറ്റ് ലീക്കുകൾ, 3D മെറ്റീരിയലുകൾ, ടെക്സ്റ്റ് സ്റ്റൈലുകൾ, തമ്പ്‌നെയിലുകൾ | ~30 MB |
 | **സ്റ്റുഡിയോ ബാക്ക്ഗ്രൗണ്ടുകൾ & പ്രീസെറ്റുകൾ** | ലോസ്‌ലെസ് സ്റ്റുഡിയോ ബാക്ക്ഡ്രോപ്പുകളും സ്റ്റാർട്ടർ `.lb` ടെംപ്ലേറ്റുകളും | ~5 MB |
-| **ആകെ ഡീബഗ് APK / ഇൻസ്റ്റാൾ സൈസ്** | പാക്കേജ് ചെയ്ത `LumaLab-v1.0.1.apk` / ഉപകരണത്തിലെ ആകെ സ്ഥലം | **~128 MB APK / ~170 MB installed** |
+| **ആകെ ഡീബഗ് APK / ഇൻസ്റ്റാൾ സൈസ്** | പാക്കേജ് ചെയ്ത `LumaLab-v1.0.2.apk` / ഉപകരണത്തിലെ ആകെ സ്ഥലം | **~128 MB APK / ~170 MB installed** |
 
 ---
 

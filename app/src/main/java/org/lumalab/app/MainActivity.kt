@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
         extractPlpUri(intent)?.let { incomingPlpUriState.value = it }
     }
 
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.isCtrlPressed) {
             val vm = ViewModelProvider(this)[LumaViewModel::class.java]
@@ -146,6 +147,7 @@ fun LumaLabScreen(
 ) {
     val project by vm.project.collectAsState()
     val ui by vm.ui.collectAsState()
+    val liveTransform by vm.liveTransform.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -496,12 +498,13 @@ fun LumaLabScreen(
                         onUpdateTextBox = { w, fs -> vm.updateSelectedTextBox(w, fs, recordHistory = false) },
                         onCommitTextCornerResize = { x, y, ratio -> vm.commitTextCornerResize(x, y, ratio) },
                         onCommitDrawStroke = { vm.commitDrawStroke(it) },
+                        liveTransform = liveTransform,
                         modifier = Modifier.fillMaxSize()
                     )
 
                     // Multi-Page Indicator Chip (only visible when >1 page or rail opened, keeping workspace unobstructed)
                     val allPages by remember { derivedStateOf { project.resolvedPages() } }
-                    val curP = project.currentPageIndex.coerceIn(0, allPages.lastIndex)
+                    val curP = project.currentPageIndex.coerceIn(0, allPages.lastIndex.coerceAtLeast(0))
                     if (!ui.isFullscreenMode && (allPages.size > 1 || ui.isPageRailExpanded)) {
                         Row(
                             modifier = Modifier
@@ -686,12 +689,21 @@ fun LumaLabScreen(
                         onUpdateTransform = { x, y, sx, sy, rot, rec ->
                             vm.updateSelectedLayerTransform(x, y, sx, sy, rot, rec)
                         },
+                        liveTransform = liveTransform,
+                        onUpdateLiveTransform = { id, x, y, sx, sy, rot, fs ->
+                            vm.updateLiveTransform(id, x, y, sx, sy, rot, fs)
+                        },
+                        onCommitLiveTransform = { vm.commitLiveTransform() },
                         onDuplicateSelected = { project.selectedLayerId?.let { vm.duplicateLayer(it) } },
                         onDeleteSelected = { project.selectedLayerId?.let { vm.deleteLayer(it) } },
                         onToFrontSelected = { project.selectedLayerId?.let { vm.bringToFront(it) } },
                         onToBackSelected = { project.selectedLayerId?.let { vm.sendToBack(it) } },
-                        onAlignRelative = { h, v, alignTo -> vm.alignSelectedRelative(h, v, alignTo) },
-                        onDistributeLayers = { mode, alignTo, gap -> vm.distributeLayers(mode, alignTo, gap) },
+                        onAlignRelative = { h, v, alignTo ->
+                            vm.alignSelectedRelative(h, v, alignTo, recordHistory = (ui.activeTool == ToolKey.NONE))
+                        },
+                        onDistributeLayers = { mode, alignTo, gap ->
+                            vm.distributeLayers(mode, alignTo, gap, recordHistory = (ui.activeTool == ToolKey.NONE))
+                        },
                         onImportImage = {
                             replaceLayerId = null
                             galleryLayerPicker.launch("image/*")

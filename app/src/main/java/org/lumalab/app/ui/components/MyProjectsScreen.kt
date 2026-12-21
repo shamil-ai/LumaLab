@@ -225,6 +225,11 @@ fun MyProjectsScreen(
     val listState = rememberLazyListState()
     val flingBehavior = rememberSmoothDampedFlingBehavior()
 
+    val firstVisibleIdx by remember { derivedStateOf { listState.firstVisibleItemIndex } }
+    LaunchedEffect(displayed, firstVisibleIdx) {
+        MyProjectsRepository.prewarmVisibleWindow(context, displayed, firstVisibleIdx)
+    }
+
     LumaFullScreenScaffoldOverlay(
         onBack = {
             if (isMultiSelectMode) {
@@ -948,7 +953,7 @@ private fun ProjectListRow(
     val cachedThumb = remember(thumbKey) { MyProjectsRepository.getCachedThumbnailSync(meta) }
     val thumbBmp by produceState<Bitmap?>(initialValue = cachedThumb, key1 = thumbKey) {
         if (value == null) {
-            value = MyProjectsRepository.loadThumbnail(context, meta)
+            value = MyProjectsRepository.loadThumbnail(context, meta, highPriority = true)
         }
     }
     val thumbImgBmp = remember(thumbBmp) { thumbBmp?.takeIf { !it.isRecycled }?.asImageBitmap() }

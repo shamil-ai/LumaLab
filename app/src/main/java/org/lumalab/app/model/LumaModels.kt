@@ -21,7 +21,11 @@ enum class TextVerticalAlign {
 }
 
 enum class KerningMode {
-    METRICS, OPTICAL
+    METRICS, OPTICAL, NONE
+}
+
+enum class TextDirectionMode(val label: String) {
+    AUTO("Auto"), LTR("LTR"), RTL("RTL")
 }
 
 enum class TextAntiAliasMode {
@@ -1008,10 +1012,12 @@ data class TextLayer(
     val gradient: GradientConfig? = null,
     val isBold: Boolean = true,
     val isItalic: Boolean = false,
+    val fontWeight: Int = 400,
     val isUnderline: Boolean = false,
     val isStrikethrough: Boolean = false,
     val alignment: TextAlignMode = TextAlignMode.CENTER,
     val verticalAlignment: TextVerticalAlign = TextVerticalAlign.MIDDLE,
+    val textDirection: TextDirectionMode = TextDirectionMode.AUTO,
     val isVerticalText: Boolean = false,
     val kerningMode: KerningMode = KerningMode.METRICS,
     val kerningValue: Float = 0f,
@@ -1051,6 +1057,7 @@ data class TextLayer(
     val dropCapColor: Int? = null,
     val dropCapFontKey: String? = null,
     val textWrapOptIn: Boolean = true,
+    val textWrapMargin: Float = 0f,
     val innerShadow: ShadowConfig = ShadowConfig(),
     val curveAngle: Float = 0f,
     val paddingH: Float = 12f,

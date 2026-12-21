@@ -822,13 +822,121 @@ object FontManager {
         loaded
     }
 
+    private val fontDisplayNameCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun resolveFontDisplayName(fontKey: String): String {
+        if (fontKey.isBlank()) return "Default"
+        fontDisplayNameCache[fontKey]?.let { return it }
+        val resolved = when {
+            fontKey.startsWith("system:") -> {
+                builtInFonts.firstOrNull { it.key == fontKey }?.displayName
+                    ?: fontKey.removePrefix("system:")
+            }
+            fontKey.startsWith("file:") -> {
+                val path = fontKey.removePrefix("file:")
+                val f = java.io.File(path)
+                val ttfName = if (f.exists() && f.isFile) readTtfDisplayName(f) else null
+                ttfName?.takeIf { it.isNotBlank() }
+                    ?: path.substringAfterLast('/').substringBeforeLast('.').ifBlank { fontKey }
+            }
+            fontKey.startsWith(ASSET_FONT_PREFIX) -> {
+                val rel = fontKey.removePrefix(ASSET_FONT_PREFIX)
+                rel.substringAfterLast('/').substringBeforeLast('.').ifBlank { fontKey }
+            }
+            else -> fontKey.substringAfter(':').substringAfterLast('/').substringBeforeLast('.').ifBlank { fontKey }
+        }
+        fontDisplayNameCache[fontKey] = resolved
+        return resolved
+    }
+
+    private fun readTtfDisplayName(file: java.io.File): String? = runCatching {
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val fileLen = raf.length()
+            if (fileLen < 12L) return@use null
+            raf.skipBytes(4)
+            val numTables = raf.readUnsignedShort().coerceAtMost(64)
+            raf.skipBytes(6)
+            var nameOffset = -1L
+            val tagBytes = ByteArray(4)
+            for (i in 0 until numTables) {
+                if (raf.filePointer + 16L > fileLen) break
+                raf.readFully(tagBytes)
+                val tag = String(tagBytes, java.nio.charset.StandardCharsets.US_ASCII)
+                raf.skipBytes(4)
+                val offset = raf.readInt().toLong() and 0xFFFFFFFFL
+                raf.skipBytes(4)
+                if (tag == "name") {
+                    nameOffset = offset
+                    break
+                }
+            }
+            if (nameOffset < 0L || nameOffset + 6L > fileLen) return@use null
+            raf.seek(nameOffset)
+            raf.readUnsignedShort()
+            val count = raf.readUnsignedShort().coerceAtMost(256)
+            val stringStorageOff = raf.readUnsignedShort().toLong()
+            var fullName: String? = null
+            var family: String? = null
+            var subfamily: String? = null
+            for (i in 0 until count) {
+                if (raf.filePointer + 12L > fileLen) break
+                val platformId = raf.readUnsignedShort()
+                raf.readUnsignedShort()
+                val langId = raf.readUnsignedShort()
+                val nameId = raf.readUnsignedShort()
+                val strLen = raf.readUnsignedShort()
+                val strOff = raf.readUnsignedShort().toLong()
+                val nextRec = raf.filePointer
+                if ((nameId == 4 || nameId == 1 || nameId == 2) && strLen in 1..256) {
+                    val strPos = nameOffset + stringStorageOff + strOff
+                    if (strPos >= 0L && strPos + strLen <= fileLen) {
+                        raf.seek(strPos)
+                        val buf = ByteArray(strLen)
+                        raf.readFully(buf)
+                        val cs = if (platformId == 3 || platformId == 0) {
+                            java.nio.charset.StandardCharsets.UTF_16BE
+                        } else {
+                            java.nio.charset.StandardCharsets.ISO_8859_1
+                        }
+                        val s = String(buf, cs).replace("\u0000", "").trim()
+                        if (s.isNotBlank()) {
+                            val isWinEn = (platformId == 3 && langId == 0x0409)
+                            when (nameId) {
+                                4 -> if (fullName == null || isWinEn) fullName = s
+                                1 -> if (family == null || isWinEn) family = s
+                                2 -> if (subfamily == null || isWinEn) subfamily = s
+                            }
+                        }
+                    }
+                    raf.seek(nextRec)
+                }
+            }
+            fullName ?: when {
+                family != null && subfamily != null &&
+                    !subfamily.equals("Regular", ignoreCase = true) &&
+                    !family.contains(subfamily, ignoreCase = true) -> "$family $subfamily"
+                else -> family
+            }
+        }
+    }.getOrNull()
+
     fun getCachedBaseTypefaceOrNull(fontKey: String): Typeface? = typefaceLru.get(fontKey)
 
-    fun resolveTypeface(fontKey: String, isBold: Boolean, isItalic: Boolean): Typeface {
+    fun resolveTypeface(
+        fontKey: String,
+        isBold: Boolean,
+        isItalic: Boolean,
+        fontWeight: Int = if (isBold) 700 else 400
+    ): Typeface {
         val base = resolveBaseTypeface(fontKey)
+        val effWeight = if (fontWeight != 400) fontWeight.coerceIn(100, 900) else if (isBold) 700 else 400
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P && effWeight != 400 && effWeight != 700) {
+            return Typeface.create(base, effWeight, isItalic)
+        }
+        val boldEffective = isBold || effWeight >= 600
         val style = when {
-            isBold && isItalic -> Typeface.BOLD_ITALIC
-            isBold -> Typeface.BOLD
+            boldEffective && isItalic -> Typeface.BOLD_ITALIC
+            boldEffective -> Typeface.BOLD
             isItalic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }

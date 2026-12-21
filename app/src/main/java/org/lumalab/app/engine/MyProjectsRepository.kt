@@ -3,17 +3,31 @@ package org.lumalab.app.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import com.caverock.androidsvg.SVG
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.lumalab.app.model.ProjectSource
 import org.lumalab.app.model.ProjectState
 import org.lumalab.app.model.SavedProjectMeta
+import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
+import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -24,8 +38,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
+import kotlin.math.roundToInt
 
 /**
  * Clean, preset-first repository for My Projects.
@@ -44,7 +61,13 @@ object MyProjectsRepository {
     const val PRESET_DESIGN_PREFIX = "design:"
     private const val PROJECTS_CACHE_FILE = "my_projects_index_v9.tsv"
     private const val PROJECTS_CACHE_HEADER = "LUMALAB_PROJECTS_V1"
-    private const val THUMB_CACHE_DIR = "project_thumbs"
+    private const val THUMB_CACHE_DIR = "project_thumbs_v3"
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _projectsFlow = MutableStateFlow<List<SavedProjectMeta>>(emptyList())
+    val projectsFlow: StateFlow<List<SavedProjectMeta>> = _projectsFlow.asStateFlow()
+    private val prewarmStarted = AtomicBoolean(false)
+    private val activeVisibleLoads = AtomicInteger(0)
 
     private val thumbLru by lazy {
         object : LruCache<String, Bitmap>(BitmapUtils.projectThumbCacheSizeKb) {
@@ -102,6 +125,55 @@ object MyProjectsRepository {
     fun getCachedThumbnailSync(meta: SavedProjectMeta): Bitmap? {
         val cacheKey = thumbCacheKey(meta)
         return thumbLru.get(cacheKey)?.takeIf { !it.isRecycled }
+    }
+
+    fun prewarmAsync(context: Context) {
+        if (!prewarmStarted.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        repoScope.launch {
+            delay(220)
+            val cached = runCatching { loadCachedPresetsIndex(appCtx) }.getOrDefault(emptyList())
+            if (cached.isNotEmpty() && _projectsFlow.value.isEmpty()) {
+                _projectsFlow.value = cached
+            }
+            if (cached.isNotEmpty()) {
+                prewarmThumbnails(appCtx, cached.take(25))
+            }
+            val live = runCatching { scanAllPresets(appCtx) }.getOrNull()
+            if (!live.isNullOrEmpty()) {
+                prewarmThumbnails(appCtx, live.take(25))
+            }
+        }
+    }
+
+    fun prewarmVisibleWindow(context: Context, items: List<SavedProjectMeta>, firstVisibleIndex: Int) {
+        if (items.isEmpty()) return
+        val appCtx = context.applicationContext
+        val start = firstVisibleIndex.coerceAtLeast(0)
+        val end = (start + 22).coerceAtMost(items.size)
+        if (start >= end) return
+        val slice = items.subList(start, end).toList()
+        repoScope.launch {
+            prewarmThumbnails(appCtx, slice)
+        }
+    }
+
+    private suspend fun prewarmThumbnails(context: Context, items: List<SavedProjectMeta>) {
+        for (meta in items) {
+            coroutineContext.ensureActive()
+            while (activeVisibleLoads.get() > 0) {
+                delay(25)
+            }
+            if (getCachedThumbnailSync(meta) != null) continue
+            runCatching { loadThumbnail(context, meta, highPriority = false) }
+        }
+    }
+
+    private fun invalidateThumbForPath(path: String) {
+        val prefix = "$path@"
+        val keys = thumbLru.snapshot().keys.filter { it.startsWith(prefix) }
+        keys.forEach { thumbLru.remove(it) }
+        missingThumbKeys.removeIf { it.startsWith(prefix) }
     }
 
     private fun decodeThumbFast(path: String, maxDim: Int = 220): Bitmap? {
@@ -461,81 +533,326 @@ object MyProjectsRepository {
 
         out.sortByDescending { it.updatedAtMs }
         saveCachedPresetsIndex(context, out)
+        val prev = _projectsFlow.value
+        val changed = prev.size != out.size || prev.indices.any { i ->
+            prev[i].path != out[i].path ||
+                prev[i].updatedAtMs != out[i].updatedAtMs ||
+                prev[i].thumbPath != out[i].thumbPath
+        }
+        if (changed || prev.isEmpty()) {
+            _projectsFlow.value = out
+        }
         out
     }
 
-    suspend fun loadThumbnail(context: Context, meta: SavedProjectMeta): Bitmap? = withContext(thumbDecodeDispatcher) {
+    suspend fun loadThumbnail(
+        context: Context,
+        meta: SavedProjectMeta,
+        highPriority: Boolean = true
+    ): Bitmap? = withContext(thumbDecodeDispatcher) {
         coroutineContext.ensureActive()
         val cacheKey = thumbCacheKey(meta)
         thumbLru.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
         if (missingThumbKeys.contains(cacheKey)) return@withContext null
 
-        val thumbDir = projectThumbDir(context)
-        val diskHash = thumbDiskHash(meta.path, meta.updatedAtMs)
-        val cachedDiskFile = File(thumbDir, "$diskHash.thumb")
-        val missingMarkerFile = File(thumbDir, "$diskHash.none")
+        if (highPriority) activeVisibleLoads.incrementAndGet()
+        try {
+            val thumbDir = projectThumbDir(context)
+            val diskHash = thumbDiskHash(meta.path, meta.updatedAtMs)
+            val cachedDiskFile = File(thumbDir, "$diskHash.thumb")
+            val missingMarkerFile = File(thumbDir, "$diskHash.none")
 
-        if (missingMarkerFile.exists()) {
-            missingThumbKeys.add(cacheKey)
-            return@withContext null
-        }
-
-        if (cachedDiskFile.exists() && cachedDiskFile.length() > 0L) {
-            coroutineContext.ensureActive()
-            val fastBmp = decodeThumbFast(cachedDiskFile.absolutePath, 200)
-            if (fastBmp != null && !fastBmp.isRecycled) {
-                thumbLru.put(cacheKey, fastBmp)
-                return@withContext fastBmp
-            }
-        }
-
-        coroutineContext.ensureActive()
-        val decoded = runCatching {
-            val directPath = meta.thumbPath?.takeIf { File(it).exists() }
-            if (directPath != null) {
-                decodeThumbFast(directPath, 200)?.also { bmp ->
-                    saveThumbToDiskCache(cachedDiskFile, bmp)
-                }
-            } else if (meta.fileName.startsWith(PRESET_PLP_PREFIX)) {
-                val plpFile = File(meta.fileName.removePrefix(PRESET_PLP_PREFIX))
-                extractThumbFromPlp(plpFile, cachedDiskFile, missingMarkerFile)?.let { extracted ->
-                    decodeThumbFast(extracted.absolutePath, 200)
-                }
-            } else {
-                null
-            }
-        }.getOrNull()
-
-        if (decoded != null && !decoded.isRecycled) {
-            thumbLru.put(cacheKey, decoded)
-            return@withContext decoded
-        }
-
-        if (meta.fileName.startsWith(PRESET_LUMALAB_PREFIX)) {
-            coroutineContext.ensureActive()
-            val state = loadPreset(context, meta.fileName) ?: run {
+            if (missingMarkerFile.exists()) {
                 missingThumbKeys.add(cacheKey)
                 return@withContext null
             }
+
+            if (cachedDiskFile.exists() && cachedDiskFile.length() > 0L) {
+                coroutineContext.ensureActive()
+                val fastBmp = decodeThumbFast(cachedDiskFile.absolutePath, 192)
+                if (fastBmp != null && !fastBmp.isRecycled) {
+                    thumbLru.put(cacheKey, fastBmp)
+                    return@withContext fastBmp
+                }
+            }
+
             coroutineContext.ensureActive()
-            val rendered = runCatching { CanvasRenderer.renderProjectThumbnail(state, 180) }.getOrNull()
-            if (rendered != null && !rendered.isRecycled) {
-                saveThumbToDiskCache(cachedDiskFile, rendered)
-                thumbLru.put(cacheKey, rendered)
-                return@withContext rendered
+            val directPath = meta.thumbPath?.takeIf { File(it).exists() }
+            if (directPath != null) {
+                val bmp = runCatching { decodeThumbFast(directPath, 192) }.getOrNull()
+                if (bmp != null && !bmp.isRecycled) {
+                    saveThumbToDiskCache(cachedDiskFile, bmp)
+                    thumbLru.put(cacheKey, bmp)
+                    return@withContext bmp
+                }
+            }
+
+            if (meta.fileName.startsWith(PRESET_PLP_PREFIX)) {
+                val plpFile = File(meta.fileName.removePrefix(PRESET_PLP_PREFIX))
+                val extracted = extractThumbFromPlp(plpFile, cachedDiskFile, missingMarkerFile)
+                val bmp = extracted?.let { decodeThumbFast(it.absolutePath, 192) }
+                if (bmp != null && !bmp.isRecycled) {
+                    thumbLru.put(cacheKey, bmp)
+                    return@withContext bmp
+                }
+                // Fallback if .plp lacks embedded thumb
+                val state = loadPreset(context, meta.fileName)
+                if (state != null) {
+                    val rendered = runCatching { CanvasRenderer.renderProjectThumbnail(state, 192) }.getOrNull()
+                    if (rendered != null && !rendered.isRecycled) {
+                        saveThumbToDiskCache(cachedDiskFile, rendered)
+                        thumbLru.put(cacheKey, rendered)
+                        return@withContext rendered
+                    }
+                }
+            }
+
+            if (meta.fileName.startsWith(PRESET_LUMALAB_PREFIX) || meta.fileName.startsWith(PRESET_DIR_PREFIX)) {
+                coroutineContext.ensureActive()
+                val rawPath = meta.sourcePath ?: meta.path
+                val sidecarThumb = File(rawPath).let { f ->
+                    if (f.isFile) File(f.parentFile, "${f.nameWithoutExtension}.thumb.png").takeIf { it.exists() && it.length() > 0L }
+                    else null
+                }
+                if (sidecarThumb != null) {
+                    val sidecarBmp = decodeThumbFast(sidecarThumb.absolutePath, 192)
+                    if (sidecarBmp != null && !sidecarBmp.isRecycled) {
+                        saveThumbToDiskCache(cachedDiskFile, sidecarBmp)
+                        thumbLru.put(cacheKey, sidecarBmp)
+                        return@withContext sidecarBmp
+                    }
+                }
+                val state = loadPreset(context, meta.fileName)
+                if (state != null) {
+                    coroutineContext.ensureActive()
+                    val rendered = runCatching { CanvasRenderer.renderProjectThumbnail(state, 192) }.getOrNull()
+                    if (rendered != null && !rendered.isRecycled) {
+                        saveThumbToDiskCache(cachedDiskFile, rendered)
+                        thumbLru.put(cacheKey, rendered)
+                        return@withContext rendered
+                    }
+                }
+            }
+
+            if (meta.fileName.startsWith(PRESET_DESIGN_PREFIX)) {
+                val designFile = File(meta.fileName.removePrefix(PRESET_DESIGN_PREFIX))
+                if (designFile.exists() && designFile.isFile) {
+                    val low = designFile.name.lowercase()
+                    val generated: Bitmap? = when {
+                        low.endsWith(".psd") || low.endsWith(".psb") -> {
+                            extractPsdEmbeddedThumb(designFile, 192) ?: run {
+                                val st = loadPreset(context, meta.fileName)
+                                if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 192) }.getOrNull() else null
+                            }
+                        }
+                        low.endsWith(".ai") -> {
+                            renderPdfThumb(designFile, 192) ?: run {
+                                val st = loadPreset(context, meta.fileName)
+                                if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 192) }.getOrNull() else null
+                            }
+                        }
+                        low.endsWith(".eps") -> {
+                            val st = loadPreset(context, meta.fileName)
+                            if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 192) }.getOrNull() else null
+                        }
+                        low.endsWith(".svg") -> {
+                            renderSvgThumb(designFile, 192) ?: run {
+                                val st = loadPreset(context, meta.fileName)
+                                if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 192) }.getOrNull() else null
+                            }
+                        }
+                        else -> null
+                    }
+                    if (generated != null && !generated.isRecycled) {
+                        saveThumbToDiskCache(cachedDiskFile, generated)
+                        thumbLru.put(cacheKey, generated)
+                        return@withContext generated
+                    }
+                }
+            }
+
+            missingThumbKeys.add(cacheKey)
+            runCatching { missingMarkerFile.createNewFile() }
+            null
+        } finally {
+            if (highPriority) activeVisibleLoads.decrementAndGet()
+        }
+    }
+
+    private fun extractPsdEmbeddedThumb(psdFile: File, maxDim: Int = 192): Bitmap? {
+        return runCatching {
+            DataInputStream(BufferedInputStream(FileInputStream(psdFile), 16384)).use { dis ->
+                val sig = ByteArray(4)
+                dis.readFully(sig)
+                if (sig[0] != '8'.code.toByte() || sig[1] != 'B'.code.toByte() ||
+                    sig[2] != 'P'.code.toByte() || sig[3] != 'S'.code.toByte()
+                ) return@runCatching null
+
+                val version = dis.readUnsignedShort()
+                if (version != 1 && version != 2) return@runCatching null
+                skipExact(dis, 20) // 6 reserved + 2 channels + 4 H + 4 W + 2 depth + 2 colorMode
+
+                val colorModeLen = dis.readInt().toLong() and 0xFFFFFFFFL
+                if (colorModeLen > 0L) skipExact(dis, colorModeLen)
+
+                val resLen = dis.readInt().toLong() and 0xFFFFFFFFL
+                if (resLen <= 12L || resLen > 32L * 1024L * 1024L) return@runCatching null
+
+                var remaining = resLen
+                val blockSig = ByteArray(4)
+                while (remaining >= 12L) {
+                    dis.readFully(blockSig)
+                    remaining -= 4L
+                    if (blockSig[0] != '8'.code.toByte() || blockSig[1] != 'B'.code.toByte() ||
+                        blockSig[2] != 'I'.code.toByte() || blockSig[3] != 'M'.code.toByte()
+                    ) break
+
+                    val resId = dis.readUnsignedShort()
+                    remaining -= 2L
+
+                    val nameLen = dis.readUnsignedByte()
+                    remaining -= 1L
+                    val nameTotalPad = if (((1 + nameLen) and 1) == 1) nameLen + 1 else nameLen
+                    if (nameTotalPad > 0) {
+                        skipExact(dis, nameTotalPad.toLong())
+                        remaining -= nameTotalPad.toLong()
+                    }
+                    if (remaining < 4L) break
+
+                    val dataSize = dis.readInt().toLong() and 0xFFFFFFFFL
+                    remaining -= 4L
+                    val paddedSize = if ((dataSize and 1L) == 1L) dataSize + 1L else dataSize
+                    if (dataSize < 0L || paddedSize > remaining) break
+
+                    if ((resId == 1036 || resId == 1033) && dataSize > 28L && dataSize <= 8L * 1024L * 1024L) {
+                        val format = dis.readInt()
+                        val width = dis.readInt()
+                        val height = dis.readInt()
+                        skipExact(dis, 16L) // widthBytes(4) + totalSize(4) + compressedSize(4) + bpp(2) + planes(2)
+                        val payloadLen = (dataSize - 28L).toInt()
+                        val payload = ByteArray(payloadLen)
+                        dis.readFully(payload)
+                        val decoded = if (format == 1) {
+                            val opts = BitmapFactory.Options().apply {
+                                inPreferredConfig = Bitmap.Config.RGB_565
+                                if (maxOf(width, height) > maxDim * 2) {
+                                    inSampleSize = (maxOf(width, height) / maxDim).coerceAtLeast(1)
+                                }
+                            }
+                            BitmapFactory.decodeByteArray(payload, 0, payload.size, opts)
+                        } else if (format == 0 && width in 1..1024 && height in 1..1024 && payloadLen >= width * height * 3) {
+                            val pixels = IntArray(width * height)
+                            val isBgr = (resId == 1033)
+                            var p = 0
+                            for (i in pixels.indices) {
+                                val c0 = payload[p++].toInt() and 0xFF
+                                val c1 = payload[p++].toInt() and 0xFF
+                                val c2 = payload[p++].toInt() and 0xFF
+                                val r = if (isBgr) c2 else c0
+                                val g = c1
+                                val b = if (isBgr) c0 else c2
+                                pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                            }
+                            Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+                        } else null
+                        if (decoded != null && !decoded.isRecycled) return@runCatching decoded
+                        if (paddedSize > dataSize) skipExact(dis, 1L)
+                        remaining -= paddedSize
+                    } else {
+                        skipExact(dis, paddedSize)
+                        remaining -= paddedSize
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun skipExact(dis: DataInputStream, count: Long) {
+        var left = count
+        while (left > 0L) {
+            val skipped = dis.skip(left)
+            if (skipped <= 0L) {
+                if (dis.read() == -1) break
+                left -= 1L
+            } else {
+                left -= skipped
             }
         }
+    }
 
-        missingThumbKeys.add(cacheKey)
-        null
+    private fun renderPdfThumb(file: File, sizePx: Int = 192): Bitmap? {
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        var page: PdfRenderer.Page? = null
+        return try {
+            pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+            if (renderer.pageCount <= 0) return null
+            page = renderer.openPage(0)
+            val pw = page.width.coerceAtLeast(1)
+            val ph = page.height.coerceAtLeast(1)
+            val scale = minOf(sizePx.toFloat() / pw, sizePx.toFloat() / ph)
+            val tw = (pw * scale).roundToInt().coerceIn(32, sizePx)
+            val th = (ph * scale).roundToInt().coerceIn(32, sizePx)
+            val bmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { page?.close() }
+            runCatching { renderer?.close() }
+            runCatching { pfd?.close() }
+        }
+    }
+
+    private fun renderSvgThumb(file: File, sizePx: Int = 192): Bitmap? {
+        return runCatching {
+            val svg = FileInputStream(file).use { SVG.getFromInputStream(it) } ?: return@runCatching null
+            val vb = svg.documentViewBox
+            val natW = (if (vb != null && vb.width() > 0f) vb.width() else svg.documentWidth).takeIf { it > 0f } ?: 256f
+            val natH = (if (vb != null && vb.height() > 0f) vb.height() else svg.documentHeight).takeIf { it > 0f } ?: 256f
+            if (vb == null || vb.width() <= 0f || vb.height() <= 0f) {
+                svg.setDocumentViewBox(0f, 0f, natW, natH)
+            }
+            svg.documentWidth = natW
+            svg.documentHeight = natH
+            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.drawColor(Color.rgb(241, 245, 249))
+            val pad = sizePx * 0.08f
+            val avail = sizePx - pad * 2f
+            val s = minOf(avail / natW, avail / natH)
+            val dw = natW * s
+            val dh = natH * s
+            c.save()
+            c.translate((sizePx - dw) / 2f, (sizePx - dh) / 2f)
+            c.scale(s, s)
+            svg.renderToCanvas(c)
+            c.restore()
+            bmp
+        }.getOrNull()
     }
 
     private fun saveThumbToDiskCache(targetFile: File, bmp: Bitmap) {
         if (bmp.isRecycled || targetFile.exists() && targetFile.length() > 0L) return
         runCatching {
+            val toSave = if (bmp.hasAlpha()) {
+                val flat = Bitmap.createBitmap(bmp.width.coerceAtLeast(1), bmp.height.coerceAtLeast(1), Bitmap.Config.RGB_565)
+                val c = Canvas(flat)
+                c.drawColor(Color.rgb(30, 41, 59))
+                c.drawBitmap(bmp, 0f, 0f, null)
+                flat
+            } else bmp
             val tmp = File(targetFile.parentFile, "${targetFile.name}.tmp")
-            FileOutputStream(tmp).use { out ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            try {
+                FileOutputStream(tmp).use { out ->
+                    toSave.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                }
+            } finally {
+                if (toSave !== bmp && !toSave.isRecycled) toSave.recycle()
             }
             if (!tmp.renameTo(targetFile)) {
                 tmp.copyTo(targetFile, overwrite = true)
@@ -693,7 +1010,7 @@ object MyProjectsRepository {
 
         val presetDir = File(PixelLabStorage.LUMALAB_PRESETS_DIR, safeFolder).apply { mkdirs() }
         saveStateIntoPresetDir(namedState, presetDir)
-        thumbLru.evictAll()
+        invalidateThumbForPath(presetDir.absolutePath)
         parsedPresetCache.evictAll()
         "$PRESET_DIR_PREFIX${presetDir.absolutePath}"
     }
@@ -705,8 +1022,8 @@ object MyProjectsRepository {
                 if (!PixelLabStorage.isInsidePixelLab(dir)) {
                     dir.mkdirs()
                     saveStateIntoPresetDir(state, dir)
-                    thumbLru.evictAll()
-        parsedPresetCache.evictAll()
+                    invalidateThumbForPath(dir.absolutePath)
+                    parsedPresetCache.evictAll()
                     return@withContext sourceKey
                 }
             }
@@ -751,7 +1068,8 @@ object MyProjectsRepository {
                         extFile.writeText(j.toString(2))
                     }
                 }
-                thumbLru.evictAll()
+                invalidateThumbForPath(oldDir.absolutePath)
+                invalidateThumbForPath(newDir.absolutePath)
         parsedPresetCache.evictAll()
                 "$PRESET_DIR_PREFIX${newDir.absolutePath}"
             }
@@ -764,7 +1082,8 @@ object MyProjectsRepository {
                 }
                 val newFile = File(plpFile.parentFile ?: PixelLabStorage.LUMALAB_PRESETS_DIR, "$safeFolder.plp")
                 if (newFile.exists() || !plpFile.renameTo(newFile)) return@withContext null
-                thumbLru.evictAll()
+                invalidateThumbForPath(plpFile.absolutePath)
+                invalidateThumbForPath(newFile.absolutePath)
         parsedPresetCache.evictAll()
                 "$PRESET_PLP_PREFIX${newFile.absolutePath}"
             }
@@ -778,7 +1097,7 @@ object MyProjectsRepository {
                 val dir = File(fileKey.removePrefix(PRESET_DIR_PREFIX))
                 if (PixelLabStorage.isInsidePixelLab(dir)) return@withContext false
                 val ok = dir.exists() && dir.deleteRecursively()
-                if (ok) thumbLru.evictAll()
+                if (ok) invalidateThumbForPath(dir.absolutePath)
         parsedPresetCache.evictAll()
                 ok
             }
@@ -786,14 +1105,14 @@ object MyProjectsRepository {
                 val f = File(fileKey.removePrefix(PRESET_PLP_PREFIX))
                 if (PixelLabStorage.isInsidePixelLab(f)) return@withContext false
                 val ok = f.exists() && f.delete()
-                if (ok) thumbLru.evictAll()
+                if (ok) invalidateThumbForPath(f.absolutePath)
         parsedPresetCache.evictAll()
                 ok
             }
             fileKey.startsWith(PRESET_LUMALAB_PREFIX) -> {
                 val f = File(fileKey.removePrefix(PRESET_LUMALAB_PREFIX))
                 val ok = f.exists() && f.delete()
-                if (ok) thumbLru.evictAll()
+                if (ok) invalidateThumbForPath(f.absolutePath)
         parsedPresetCache.evictAll()
                 ok
             }

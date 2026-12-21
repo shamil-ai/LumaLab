@@ -27,6 +27,7 @@ class LumaLabApplication : Application() {
             Log.e(TAG, "Failed to initialize OpenCV locally", t)
             false
         }
+        runCatching { org.lumalab.app.engine.MyProjectsRepository.prewarmAsync(this) }
     }
 
     override fun onTrimMemory(level: Int) {

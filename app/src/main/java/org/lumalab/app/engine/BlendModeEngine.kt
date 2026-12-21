@@ -53,6 +53,13 @@ object BlendModeEngine {
     fun requiresPixelBuffer(mode: LayerBlendMode): Boolean =
         mode != LayerBlendMode.NORMAL && toNativeBlendMode(mode) == null
 
+    private class PixelScratch {
+        var dstPixels = IntArray(0)
+        var srcPixels = IntArray(0)
+    }
+
+    private val threadPixelScratch = ThreadLocal<PixelScratch>()
+
     /**
      * Composites [srcBmp] onto [dstBmp] in-place using authentic Photoshop [mode] math.
      * Both bitmaps must have the same dimensions and ARGB_8888 config.
@@ -63,8 +70,13 @@ object BlendModeEngine {
         if (w <= 0 || h <= 0) return
 
         val count = w * h
-        val dstPixels = IntArray(count)
-        val srcPixels = IntArray(count)
+        val scratch = threadPixelScratch.get() ?: PixelScratch().also { threadPixelScratch.set(it) }
+        if (scratch.dstPixels.size < count) {
+            scratch.dstPixels = IntArray(count)
+            scratch.srcPixels = IntArray(count)
+        }
+        val dstPixels = scratch.dstPixels
+        val srcPixels = scratch.srcPixels
         dstBmp.getPixels(dstPixels, 0, w, 0, 0, w, h)
         srcBmp.getPixels(srcPixels, 0, w, 0, 0, w, h)
 
@@ -174,11 +186,11 @@ object BlendModeEngine {
         LayerBlendMode.NORMAL -> s
         LayerBlendMode.DARKEN -> min(b, s)
         LayerBlendMode.MULTIPLY -> b * s
-        LayerBlendMode.COLOR_BURN -> if (s <= 0.0001f) 0f else (1f - min(1f, (1f - b) / s))
+        LayerBlendMode.COLOR_BURN -> if (b >= 0.9999f) 1f else if (s <= 0.0001f) 0f else (1f - min(1f, (1f - b) / s))
         LayerBlendMode.LINEAR_BURN -> max(0f, b + s - 1f)
         LayerBlendMode.LIGHTEN -> max(b, s)
         LayerBlendMode.SCREEN -> 1f - (1f - b) * (1f - s)
-        LayerBlendMode.COLOR_DODGE -> if (s >= 0.9999f) 1f else min(1f, b / (1f - s))
+        LayerBlendMode.COLOR_DODGE -> if (b <= 0.0001f) 0f else if (s >= 0.9999f) 1f else min(1f, b / (1f - s))
         LayerBlendMode.LINEAR_DODGE -> min(1f, b + s)
         LayerBlendMode.OVERLAY -> if (b < 0.5f) 2f * b * s else 1f - 2f * (1f - b) * (1f - s)
         LayerBlendMode.SOFT_LIGHT -> {

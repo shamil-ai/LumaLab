@@ -838,13 +838,13 @@ fun GradientColorDialog(
     onDismiss: () -> Unit,
     onConfirm: (GradientConfig) -> Unit
 ) {
-    var gradType by remember { mutableStateOf(initialGradient.type) }
-    var startX by remember { mutableFloatStateOf(initialGradient.startX ?: 0.08f) }
-    var startY by remember { mutableFloatStateOf(initialGradient.startY ?: 0.5f) }
-    var endX by remember { mutableFloatStateOf(initialGradient.endX ?: 0.92f) }
-    var endY by remember { mutableFloatStateOf(initialGradient.endY ?: 0.5f) }
+    var gradType by remember(initialGradient) { mutableStateOf(initialGradient.type) }
+    var startX by remember(initialGradient) { mutableFloatStateOf(initialGradient.startX ?: 0.08f) }
+    var startY by remember(initialGradient) { mutableFloatStateOf(initialGradient.startY ?: 0.5f) }
+    var endX by remember(initialGradient) { mutableFloatStateOf(initialGradient.endX ?: 0.92f) }
+    var endY by remember(initialGradient) { mutableFloatStateOf(initialGradient.endY ?: 0.5f) }
 
-    var stops by remember { mutableStateOf(initialGradient.resolvedStops()) }
+    var stops by remember(initialGradient) { mutableStateOf(initialGradient.resolvedStops()) }
     var activeStopIdx by remember { mutableIntStateOf(0) }
     var showStopColorPicker by remember { mutableStateOf(false) }
 

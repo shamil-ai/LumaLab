@@ -145,6 +145,9 @@ object CanvasRenderer {
         val belowLayers = state.layers.subList(0, activeIdx)
         val aboveLayers = state.layers.subList(activeIdx + 1, state.layers.size)
 
+        val prevLayers = activeProjectLayers.get()
+        activeProjectLayers.set(state.layers)
+        try {
         val belowBmp = BitmapUtils.safeCreateBitmap(cw, ch)
         val belowState = state.copy(layers = belowLayers)
         val belowCanvas = Canvas(belowBmp)
@@ -210,10 +213,10 @@ object CanvasRenderer {
         } else {
             activeLayer.withTransform(x = 0f, y = 0f, rotation = 0f)
         }
-        drawLayer(activeCanvas, renderTarget, maxDim, synchronous = false)
+        drawLayer(activeCanvas, renderTarget, maxDim, synchronous = true)
 
         val needLiveCompositeBuffers = glassCfg != null || isCustomPixelBlend
-        val liveMax = if (glassCfg != null) 220 else 360
+        val liveMax = if (glassCfg != null) 220 else 640
         val liveScale = (liveMax.toFloat() / maxOf(totalW, totalH).coerceAtLeast(1f)).coerceAtMost(1f)
         val liveW = (totalW * liveScale).roundToInt().coerceIn(24, liveMax)
         val liveH = (totalH * liveScale).roundToInt().coerceIn(24, liveMax)
@@ -243,6 +246,9 @@ object CanvasRenderer {
             liveOutSmall = liveOutSmall,
             belowShader = shader
         )
+        } finally {
+            activeProjectLayers.set(prevLayers)
+        }
     }
 
     fun renderWithDragCache(
@@ -266,6 +272,11 @@ object CanvasRenderer {
             flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
         }
 
+        val needNativeBlendIso = !cache.isGlassLiquid &&
+            cache.activeBlendMode != LayerBlendMode.NORMAL &&
+            !BlendModeEngine.requiresPixelBuffer(cache.activeBlendMode)
+        val isoSc = if (needNativeBlendIso) canvas.saveLayer(0f, 0f, w, h, null) else sc
+
         // Tier 1: Below background + layers
         if (!cache.belowBitmap.isRecycled) {
             canvas.drawBitmap(cache.belowBitmap, null, dst, blitPaint)
@@ -273,8 +284,10 @@ object CanvasRenderer {
 
         // Tier 2: Matrix-transformed active layer (ALWAYS filtered/processed; Glass & custom blends sample live backdrop!)
         if (!cache.activeBitmap.isRecycled) {
-            val relSX = liveScaleX / cache.baseScaleX
-            val relSY = liveScaleY / cache.baseScaleY
+            val safeBaseSX = if (!cache.baseScaleX.isFinite() || abs(cache.baseScaleX) < 0.001f) 1f else cache.baseScaleX
+            val safeBaseSY = if (!cache.baseScaleY.isFinite() || abs(cache.baseScaleY) < 0.001f) 1f else cache.baseScaleY
+            val relSX = (if (liveScaleX.isFinite()) liveScaleX else safeBaseSX) / safeBaseSX
+            val relSY = (if (liveScaleY.isFinite()) liveScaleY else safeBaseSY) / safeBaseSY
             val liveBgSmall = cache.liveBackdropSmall
             val liveShSmall = cache.liveShapeSmall
             val liveOutSmall = cache.liveOutSmall
@@ -376,8 +389,15 @@ object CanvasRenderer {
             }
         }
 
+        if (needNativeBlendIso) {
+            canvas.restoreToCount(isoSc)
+        }
+
         // Tier 3: Above layers
         if (!cache.aboveBitmap.isRecycled) {
+            dst.set(0f, 0f, w, h)
+            blitPaint.reset()
+            blitPaint.flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
             canvas.drawBitmap(cache.aboveBitmap, null, dst, blitPaint)
         }
         canvas.restoreToCount(sc)
@@ -389,24 +409,38 @@ object CanvasRenderer {
         cache: ThreeTierDragCache,
         liveLayer: CanvasLayer
     ) {
-        val w = state.canvasWidth.toFloat()
-        val h = state.canvasHeight.toFloat()
-        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
-        val sc = canvas.save()
-        canvas.clipRect(0f, 0f, w, h)
-        val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
-        val blitPaint = scratch.paint.apply {
-            reset()
-            flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+        val prevLayers = activeProjectLayers.get()
+        activeProjectLayers.set(state.layers)
+        try {
+            val w = state.canvasWidth.toFloat()
+            val h = state.canvasHeight.toFloat()
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+            val sc = canvas.save()
+            canvas.clipRect(0f, 0f, w, h)
+            val dst = scratch.rectF2.apply { set(0f, 0f, w, h) }
+            val blitPaint = scratch.paint3.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+            }
+            val needIso = liveLayer.blendMode != LayerBlendMode.NORMAL && !BlendModeEngine.requiresPixelBuffer(liveLayer.blendMode)
+            val isoSc = if (needIso) canvas.saveLayer(0f, 0f, w, h, null) else sc
+            if (!cache.belowBitmap.isRecycled) {
+                canvas.drawBitmap(cache.belowBitmap, null, dst, blitPaint)
+            }
+            drawLayerWithBlend(canvas, liveLayer, w, h, 1080, synchronous = true)
+            if (needIso) {
+                canvas.restoreToCount(isoSc)
+            }
+            if (!cache.aboveBitmap.isRecycled) {
+                dst.set(0f, 0f, w, h)
+                blitPaint.reset()
+                blitPaint.flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+                canvas.drawBitmap(cache.aboveBitmap, null, dst, blitPaint)
+            }
+            canvas.restoreToCount(sc)
+        } finally {
+            activeProjectLayers.set(prevLayers)
         }
-        if (!cache.belowBitmap.isRecycled) {
-            canvas.drawBitmap(cache.belowBitmap, null, dst, blitPaint)
-        }
-        drawLayerWithBlend(canvas, liveLayer, w, h, 1080, synchronous = false)
-        if (!cache.aboveBitmap.isRecycled) {
-            canvas.drawBitmap(cache.aboveBitmap, null, dst, blitPaint)
-        }
-        canvas.restoreToCount(sc)
     }
 
     private val noiseBitmap: Bitmap by lazy {
@@ -1150,9 +1184,39 @@ object CanvasRenderer {
         return bmp
     }
 
-    fun renderProjectThumbnail(state: ProjectState, sizePx: Int = 144): Bitmap {
+    fun drawThumbCheckerboard(canvas: Canvas, width: Int, height: Int, cellPx: Int = 12) {
+        val lightPaint = Paint().apply { color = Color.rgb(241, 245, 249) }
+        val darkPaint = Paint().apply { color = Color.rgb(203, 213, 225) }
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), lightPaint)
+        var row = 0
+        var y = 0
+        while (y < height) {
+            var col = row and 1
+            var x = 0
+            while (x < width) {
+                if ((col and 1) == 1) {
+                    canvas.drawRect(
+                        x.toFloat(),
+                        y.toFloat(),
+                        (x + cellPx).coerceAtMost(width).toFloat(),
+                        (y + cellPx).coerceAtMost(height).toFloat(),
+                        darkPaint
+                    )
+                }
+                x += cellPx
+                col++
+            }
+            y += cellPx
+            row++
+        }
+    }
+
+    fun renderProjectThumbnail(state: ProjectState, sizePx: Int = 192): Bitmap {
         val bmp = BitmapUtils.safeCreateBitmap(sizePx, sizePx)
         val c = Canvas(bmp)
+        if (state.background is CanvasBackground.Transparent) {
+            drawThumbCheckerboard(c, sizePx, sizePx, (sizePx / 12).coerceIn(8, 20))
+        }
         val cw = state.canvasWidth.toFloat().coerceAtLeast(1f)
         val ch = state.canvasHeight.toFloat().coerceAtLeast(1f)
         val scale = maxOf(sizePx / cw, sizePx / ch)
@@ -1190,10 +1254,12 @@ object CanvasRenderer {
             maxY = maxOf(maxY, layer.y + rotH)
         }
 
-        minX = minX.coerceIn(0f, canvasWidth.toFloat())
-        minY = minY.coerceIn(0f, canvasHeight.toFloat())
-        maxX = maxX.coerceIn(minX + 16f, canvasWidth.toFloat())
-        maxY = maxY.coerceIn(minY + 16f, canvasHeight.toFloat())
+        val cwMax = canvasWidth.toFloat().coerceAtLeast(16f)
+        val chMax = canvasHeight.toFloat().coerceAtLeast(16f)
+        minX = minX.coerceIn(0f, (cwMax - 16f).coerceAtLeast(0f))
+        minY = minY.coerceIn(0f, (chMax - 16f).coerceAtLeast(0f))
+        maxX = maxX.coerceIn(minX + 16f, cwMax)
+        maxY = maxY.coerceIn(minY + 16f, chMax)
 
         val outW = (maxX - minX).roundToInt().coerceIn(32, BitmapUtils.MAX_PREVIEW_DIM)
         val outH = (maxY - minY).roundToInt().coerceIn(32, BitmapUtils.MAX_PREVIEW_DIM)
@@ -1234,18 +1300,18 @@ object CanvasRenderer {
                 var u1 = 1f
                 var v1 = 1f
                 if (rawAlpha != null) {
-                    val cw = crop.right - crop.left
-                    val ch = crop.bottom - crop.top
+                    val cw = (crop.right - crop.left).coerceAtLeast(0.001f)
+                    val ch = (crop.bottom - crop.top).coerceAtLeast(0.001f)
                     u0 = ((rawAlpha.left - crop.left) / cw).coerceIn(0f, 0.99f)
                     v0 = ((rawAlpha.top - crop.top) / ch).coerceIn(0f, 0.99f)
-                    u1 = ((rawAlpha.right - crop.left) / cw).coerceIn(u0 + 0.01f, 1f)
-                    v1 = ((rawAlpha.bottom - crop.top) / ch).coerceIn(v0 + 0.01f, 1f)
+                    u1 = ((rawAlpha.right - crop.left) / cw).coerceIn(minOf(u0 + 0.01f, 1f), 1f)
+                    v1 = ((rawAlpha.bottom - crop.top) / ch).coerceIn(minOf(v0 + 0.01f, 1f), 1f)
                 }
                 if (layer.shapeMask.type != ShapeMaskType.NONE && !layer.shapeMask.invert) {
                     val ml = (layer.shapeMask.centerX - layer.shapeMask.width / 2f).coerceIn(0f, 0.99f)
                     val mt = (layer.shapeMask.centerY - layer.shapeMask.height / 2f).coerceIn(0f, 0.99f)
-                    val mr = (layer.shapeMask.centerX + layer.shapeMask.width / 2f).coerceIn(ml + 0.01f, 1f)
-                    val mb = (layer.shapeMask.centerY + layer.shapeMask.height / 2f).coerceIn(mt + 0.01f, 1f)
+                    val mr = (layer.shapeMask.centerX + layer.shapeMask.width / 2f).coerceIn(minOf(ml + 0.01f, 1f), 1f)
+                    val mb = (layer.shapeMask.centerY + layer.shapeMask.height / 2f).coerceIn(minOf(mt + 0.01f, 1f), 1f)
                     val iu0 = maxOf(u0, ml)
                     val iv0 = maxOf(v0, mt)
                     val iu1 = minOf(u1, mr)
@@ -1324,8 +1390,8 @@ object CanvasRenderer {
                 }
             }
             is ArrowLayer -> {
-                val headHalfH = (layer.headSize.coerceIn(16f, (hw * 2f) * 0.9f) * 0.72f).coerceAtMost(hh)
-                val shaftHalf = (layer.shaftThickness / 2f).coerceIn(2f, hh * 0.7f)
+                val headHalfH = (layer.headSize.coerceIn(16f, maxOf(16f, (hw * 2f) * 0.9f)) * 0.72f).coerceAtMost(hh)
+                val shaftHalf = (layer.shaftThickness / 2f).coerceIn(2f, maxOf(2f, hh * 0.7f))
                 val pad = if (layer.stroke.enabled) layer.stroke.width * 0.5f else 0f
                 val maxY = maxOf(headHalfH, shaftHalf) + pad
                 RectF(-hw - pad, -maxY, hw + pad, maxY)
@@ -1381,23 +1447,27 @@ object CanvasRenderer {
 
     private fun textMeasureCacheKey(layer: TextLayer, includeBoxAlign: Boolean): String {
         syncFontRevisionCaches()
-        val tfHash = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic).hashCode()
-        return buildString(96) {
+        val tfHash = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight).hashCode()
+        return buildString(112) {
             append(layer.text.hashCode()).append('|').append(layer.text.length).append('|')
-            append(tfHash).append('|').append(layer.fontSize).append('|').append(layer.width).append('|')
+            append(tfHash).append('|').append(layer.fontWeight).append('|').append(layer.fontSize).append('|').append(layer.width).append('|')
             append(layer.lineSpacing).append('|').append(layer.letterSpacing).append('|')
+            append(layer.kerningMode.ordinal).append('|').append(layer.kerningValue).append('|')
             append(layer.autoLeading).append('|').append(layer.alignment.ordinal).append('|')
+            append(layer.textDirection.ordinal).append('|')
             append(layer.isVerticalText).append('|').append(layer.verticalScale).append('|')
             append(layer.horizontalScale).append('|').append(layer.allCaps).append('|').append(layer.smallCaps).append('|')
+            append(layer.isSuperscript).append('|').append(layer.isSubscript).append('|')
+            append(layer.ordinalsEnabled).append('|').append(layer.fractionsEnabled).append('|')
             append(layer.paddingH).append('|').append(layer.paddingV).append('|')
-            append(layer.indentLeft).append('|').append(layer.indentRight).append('|')
+            append(layer.indentLeft).append('|').append(layer.indentRight).append('|').append(layer.indentFirstLine).append('|')
             append(layer.spaceBefore).append('|').append(layer.spaceAfter).append('|')
-            append(layer.curveAngle).append('|').append(layer.listStyle.ordinal).append('|')
-            append(layer.dropCapEnabled).append('|').append(layer.dropCapLines).append('|')
+            append(layer.curveAngle).append('|').append(layer.listStyle.ordinal).append('|').append(layer.hangingIndent).append('|')
+            append(layer.dropCapEnabled).append('|').append(layer.dropCapLines).append('|').append(layer.dropCapChars).append('|').append(layer.dropCapGap).append('|')
             append(layer.fauxBold).append('|').append(layer.fauxItalic).append('|').append(layer.hyphenate)
             if (includeBoxAlign) {
                 append('|').append(layer.height).append('|').append(layer.verticalAlignment.ordinal).append('|')
-                append(layer.baselineShift).append('|').append(layer.indentFirstLine).append('|')
+                append(layer.baselineShift).append('|').append(layer.antiAliasMode.ordinal).append('|')
                 append(layer.stroke.enabled).append('|').append(layer.stroke.width).append('|')
                 append(layer.textBgColor != null || layer.textBgGradient != null).append('|')
                 append(layer.paddingLeft).append('|').append(layer.paddingRight).append('|')
@@ -1420,7 +1490,7 @@ object CanvasRenderer {
             return computeCurvedTextBounds(layer)
         }
         return try {
-            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic)
+            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
             val formatted = buildFormattedText(layer)
             val rawText = formatted.toString()
             val fillPaint = AndroidTextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -1429,9 +1499,12 @@ object CanvasRenderer {
             val vScale = layer.verticalScale.coerceIn(0.25f, 3f)
             val effLeading = if (layer.autoLeading) 1.15f else layer.lineSpacing
             val lineHeight = (fm.descent - fm.ascent) * effLeading
-            val availW = (layer.width - layer.paddingH * 2f - layer.indentLeft - layer.indentRight).roundToInt().coerceAtLeast(32)
-            val boxLeft = (-layer.width / 2f + layer.paddingH + layer.indentLeft)
-                .coerceIn(-layer.width / 2f, layer.width / 2f - availW)
+            val safeLayerW = if (layer.width.isFinite()) layer.width.coerceAtLeast(32f) else 320f
+            val availW = (safeLayerW - layer.paddingH * 2f - layer.indentLeft - layer.indentRight).roundToInt().coerceAtLeast(32)
+            val minBoxL = -safeLayerW / 2f
+            val maxBoxL = maxOf(minBoxL, safeLayerW / 2f - availW)
+            val boxLeft = (-safeLayerW / 2f + layer.paddingH + layer.indentLeft)
+                .coerceIn(minBoxL, maxBoxL)
             val strokePad = if (layer.stroke.enabled && layer.stroke.width > 0f) layer.stroke.width else 0f
             val italicOverhang = if (layer.isItalic || layer.fauxItalic) layer.fontSize * 0.14f else 0f
 
@@ -1940,7 +2013,8 @@ object CanvasRenderer {
                     perspective = layer.perspective,
                     paint = drawPaint
                 )
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                android.util.Log.w("CanvasRenderer", "drawLayer(perspective) failed for ${layer::class.simpleName}", t)
             } finally {
                 if (!offBmp.isRecycled) offBmp.recycle()
             }
@@ -2021,8 +2095,9 @@ object CanvasRenderer {
                 }
                 is GroupLayer -> { /* Folder container; children render in layer order */ }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
             // Prevent malformed parameters or recycled bitmaps from crashing live preview/export
+            android.util.Log.w("CanvasRenderer", "drawLayer failed for ${layer::class.simpleName}", t)
         }
 
         canvas.restoreToCount(saveCount)
@@ -2087,8 +2162,21 @@ object CanvasRenderer {
         return false
     }
 
-    /** True if the paragraph's first strong directional character is RTL (Arabic, Urdu, Hebrew, etc.). */
-    fun isParagraphRtl(text: CharSequence, start: Int = 0, end: Int = text.length): Boolean {
+    private fun resolveTextDirectionHeuristic(direction: TextDirectionMode): android.text.TextDirectionHeuristic = when (direction) {
+        TextDirectionMode.LTR -> TextDirectionHeuristics.LTR
+        TextDirectionMode.RTL -> TextDirectionHeuristics.RTL
+        TextDirectionMode.AUTO -> TextDirectionHeuristics.FIRSTSTRONG_LTR
+    }
+
+    /** True if the paragraph's direction is RTL (explicit RTL override or first strong directional RTL char). */
+    fun isParagraphRtl(
+        text: CharSequence,
+        start: Int = 0,
+        end: Int = text.length,
+        direction: TextDirectionMode = TextDirectionMode.AUTO
+    ): Boolean {
+        if (direction == TextDirectionMode.LTR) return false
+        if (direction == TextDirectionMode.RTL) return true
         val s = start.coerceIn(0, text.length)
         val e = end.coerceIn(s, text.length)
         if (s >= e) return false
@@ -2096,8 +2184,12 @@ object CanvasRenderer {
     }
 
     /** Maps physical Left/Center/Right/Justify to StaticLayout Alignment accounting for RTL paragraphs. */
-    fun resolveStaticLayoutAlignment(text: CharSequence, alignment: TextAlignMode): Layout.Alignment {
-        val rtl = isParagraphRtl(text)
+    fun resolveStaticLayoutAlignment(
+        text: CharSequence,
+        alignment: TextAlignMode,
+        direction: TextDirectionMode = TextDirectionMode.AUTO
+    ): Layout.Alignment {
+        val rtl = isParagraphRtl(text, direction = direction)
         return when (alignment) {
             TextAlignMode.LEFT, TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL ->
                 if (rtl) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL
@@ -2109,7 +2201,11 @@ object CanvasRenderer {
     }
 
     /** Applies per-paragraph physical AlignmentSpan so even mixed English + Arabic + Malayalam lines align identically. */
-    fun applyPhysicalParagraphAlignSpans(spannable: SpannableString, alignment: TextAlignMode) {
+    fun applyPhysicalParagraphAlignSpans(
+        spannable: SpannableString,
+        alignment: TextAlignMode,
+        direction: TextDirectionMode = TextDirectionMode.AUTO
+    ) {
         val len = spannable.length
         if (len == 0) return
         val str = spannable.toString()
@@ -2118,7 +2214,7 @@ object CanvasRenderer {
             val nl = str.indexOf('\n', pStart)
             val pEnd = if (nl == -1) len else nl + 1
             if (pEnd > pStart) {
-                val rtl = isParagraphRtl(str, pStart, if (nl == -1) len else nl)
+                val rtl = isParagraphRtl(str, pStart, if (nl == -1) len else nl, direction)
                 val align = when (alignment) {
                     TextAlignMode.LEFT, TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL ->
                         if (rtl) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL
@@ -2188,20 +2284,23 @@ object CanvasRenderer {
 
     private fun configureTextPaintForLayer(paint: TextPaint, layer: TextLayer, typeface: Typeface) {
         paint.typeface = typeface
-        paint.isFakeBoldText = layer.fauxBold || (layer.isBold && !typeface.isBold)
-        paint.textSkewX = if (layer.fauxItalic || (layer.isItalic && !typeface.isItalic)) -0.22f else 0f
+        val needsWeightFakeBold = layer.fontWeight >= 600 &&
+            !typeface.isBold &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || typeface.weight < 550)
+        paint.isFakeBoldText = layer.fauxBold || (layer.isBold && !typeface.isBold) || needsWeightFakeBold
+        paint.textSkewX = if (layer.fauxItalic || (layer.isItalic && !typeface.isItalic)) -0.25f else 0f
         val scriptScale = if (layer.isSuperscript || layer.isSubscript) 0.62f else 1f
         paint.textSize = (layer.fontSize * scriptScale).coerceAtLeast(4f)
         paint.textScaleX = layer.horizontalScale.coerceIn(0.25f, 3f)
         paint.isUnderlineText = layer.isUnderline
         paint.isStrikeThruText = layer.isStrikethrough
         val isComplexScript = isComplexUnicodeScript(layer.text)
-        val isCursiveRtl = isCursiveRtlScript(layer.text)
         val opticalAdj = if (layer.kerningMode == KerningMode.OPTICAL) -0.015f else 0f
-        paint.letterSpacing = if (isCursiveRtl) 0f else (layer.letterSpacing + opticalAdj + (layer.kerningValue / 1000f))
+        // Keep letterSpacing = 0 on Arabic/Malayalam/Indic so conjuncts, viramas, and cursive ligatures never break.
+        paint.letterSpacing = if (isComplexScript) 0f else (layer.letterSpacing + opticalAdj + (layer.kerningValue / 1000f))
         paint.fontFeatureSettings = if (isComplexScript) null else buildString {
             append(if (layer.ligaturesEnabled) "'liga' 1, 'clig' 1" else "'liga' 0, 'clig' 0")
-            append(if (layer.kerningMode == KerningMode.OPTICAL) ", 'kern' 0" else ", 'kern' 1")
+            append(if (layer.kerningMode == KerningMode.METRICS) ", 'kern' 1" else ", 'kern' 0")
             append(if (layer.contextualAlternates || layer.stylisticAlternates) ", 'calt' 1" else ", 'calt' 0")
             if (layer.discretionaryLigatures) append(", 'dlig' 1")
             if (layer.swashEnabled) append(", 'swsh' 1, 'cswh' 1")
@@ -2213,16 +2312,16 @@ object CanvasRenderer {
         paint.isAntiAlias = true
         when (layer.antiAliasMode) {
             TextAntiAliasMode.CRISP -> {
+                paint.isSubpixelText = true
+                paint.isLinearText = false
+                paint.isFilterBitmap = false
+                paint.hinting = Paint.HINTING_ON
+            }
+            TextAntiAliasMode.SHARP -> {
                 paint.isSubpixelText = false
                 paint.isLinearText = false
                 paint.isFilterBitmap = false
-                paint.hinting = Paint.HINTING_OFF
-            }
-            TextAntiAliasMode.SHARP -> {
-                paint.isSubpixelText = true
-                paint.isLinearText = true
-                paint.isFilterBitmap = false
-                paint.hinting = Paint.HINTING_OFF
+                paint.hinting = Paint.HINTING_ON
             }
             TextAntiAliasMode.SMOOTH -> {
                 paint.isSubpixelText = true
@@ -2241,17 +2340,12 @@ object CanvasRenderer {
 
     private fun extractLeadingGraphemes(text: String, count: Int): Pair<String, String> {
         if (text.isEmpty() || count <= 0) return "" to text
-        val bi = java.text.BreakIterator.getCharacterInstance()
-        bi.setText(text)
-        var end = bi.first()
-        var taken = 0
-        while (taken < count) {
-            val nxt = bi.next()
-            if (nxt == java.text.BreakIterator.DONE) break
-            end = nxt
-            taken++
-        }
-        return text.substring(0, end) to text.substring(end)
+        val clusters = splitVisualClusters(text)
+        if (clusters.isEmpty()) return "" to text
+        val take = count.coerceAtMost(clusters.size)
+        val head = clusters.subList(0, take).joinToString("")
+        val tail = if (take < clusters.size) clusters.subList(take, clusters.size).joinToString("") else ""
+        return head to tail
     }
 
     private fun applyListStylePrefix(raw: String, style: TextListStyle): String {
@@ -2271,27 +2365,65 @@ object CanvasRenderer {
         }
     }
 
+    private val commonUnicodeFractions = mapOf(
+        "1/2" to "½", "1/4" to "¼", "3/4" to "¾",
+        "1/3" to "⅓", "2/3" to "⅔",
+        "1/5" to "⅕", "2/5" to "⅖", "3/5" to "⅗", "4/5" to "⅘",
+        "1/6" to "⅙", "5/6" to "⅚",
+        "1/8" to "⅛", "3/8" to "⅜", "5/8" to "⅝", "7/8" to "⅞"
+    )
+
     private fun buildFormattedText(layer: TextLayer): SpannableString {
-        val raw = applyListStylePrefix(layer.text.ifEmpty { " " }, layer.listStyle)
+        var raw = applyListStylePrefix(layer.text.ifEmpty { " " }, layer.listStyle)
         val loc = java.util.Locale.getDefault()
-        if (layer.allCaps) {
-            return SpannableString(raw.uppercase(loc))
+        if (layer.fractionsEnabled) {
+            raw = Regex("(?<!\\d)(\\d+/\\d+)(?!\\d)").replace(raw) { m ->
+                commonUnicodeFractions[m.value] ?: m.value.replace('/', '⁄')
+            }
         }
-        if (layer.smallCaps) {
-            val sb = android.text.SpannableStringBuilder()
-            raw.forEachIndexed { idx, ch ->
-                if (ch.isLowerCase()) {
-                    val up = ch.uppercaseChar()
+
+        val sb = android.text.SpannableStringBuilder()
+        if (layer.allCaps) {
+            sb.append(raw.uppercase(loc))
+        } else if (layer.smallCaps) {
+            raw.forEach { ch ->
+                if (ch.isLowerCase() && ch.code < 0x0590) {
                     val start = sb.length
-                    sb.append(up)
-                    sb.setSpan(android.text.style.RelativeSizeSpan(0.76f), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.append(ch.uppercaseChar())
+                    sb.setSpan(android.text.style.RelativeSizeSpan(0.75f), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 } else {
                     sb.append(ch)
                 }
             }
-            return SpannableString.valueOf(sb)
+        } else {
+            sb.append(raw)
         }
-        return SpannableString(raw)
+
+        val strNow = sb.toString()
+        if (layer.ordinalsEnabled) {
+            val ordRegex = Regex("\\b(\\d+)(st|nd|rd|th)\\b", RegexOption.IGNORE_CASE)
+            ordRegex.findAll(strNow).forEach { m ->
+                val sufRange = m.groups[2]?.range ?: return@forEach
+                sb.setSpan(android.text.style.SuperscriptSpan(), sufRange.first, sufRange.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.setSpan(android.text.style.RelativeSizeSpan(0.65f), sufRange.first, sufRange.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        if (layer.fractionsEnabled) {
+            val fracRegex = Regex("(?<!\\d)(\\d+)⁄(\\d+)(?!\\d)")
+            fracRegex.findAll(strNow).forEach { m ->
+                val numRange = m.groups[1]?.range
+                val denRange = m.groups[2]?.range
+                if (numRange != null) {
+                    sb.setSpan(android.text.style.SuperscriptSpan(), numRange.first, numRange.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(android.text.style.RelativeSizeSpan(0.65f), numRange.first, numRange.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                if (denRange != null) {
+                    sb.setSpan(android.text.style.SubscriptSpan(), denRange.first, denRange.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(android.text.style.RelativeSizeSpan(0.65f), denRange.first, denRange.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
+        }
+        return SpannableString.valueOf(sb)
     }
 
     fun measureTextLayerHeight(layer: TextLayer): Float {
@@ -2307,7 +2439,7 @@ object CanvasRenderer {
             val b = computeCurvedTextBounds(layer)
             return b.height().coerceAtLeast(layer.fontSize * 1.25f)
         }
-        val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic)
+        val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
         val formatted = buildFormattedText(layer)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         configureTextPaintForLayer(paint, layer, typeface)
@@ -2315,27 +2447,35 @@ object CanvasRenderer {
         val effLeading = if (layer.autoLeading) 1.15f else layer.lineSpacing
         if (layer.isVerticalText) {
             val cols = formatted.toString().split('\n')
-            val maxChars = (cols.maxOfOrNull { it.length } ?: 1).coerceAtLeast(1)
+            val maxChars = (cols.maxOfOrNull { splitVisualClusters(it).size } ?: 1).coerceAtLeast(1)
             val charStep = paint.textSize * effLeading
             val contentH = maxChars * charStep * vScale
             return (contentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
                 .coerceAtLeast(layer.fontSize * 1.25f)
         }
         val availW = (layer.width - layer.paddingH * 2f - layer.indentLeft - layer.indentRight).roundToInt().coerceAtLeast(32)
-        applyPhysicalParagraphAlignSpans(formatted, layer.alignment)
-        val layoutAlign = resolveStaticLayoutAlignment(formatted, layer.alignment)
+        applyPhysicalParagraphAlignSpans(formatted, layer.alignment, layer.textDirection)
+        applyParagraphIndentSpans(formatted, layer, paint)
+        val layoutAlign = resolveStaticLayoutAlignment(formatted, layer.alignment, layer.textDirection)
+        val dirHeuristic = resolveTextDirectionHeuristic(layer.textDirection)
+        val hyphFreq = if (layer.hyphenate && !isComplexUnicodeScript(formatted)) Layout.HYPHENATION_FREQUENCY_FULL else Layout.HYPHENATION_FREQUENCY_NONE
         val builder = StaticLayout.Builder.obtain(formatted, 0, formatted.length, paint, availW)
             .setAlignment(layoutAlign)
             .setLineSpacing(0f, effLeading)
-            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setTextDirection(dirHeuristic)
             .setIncludePad(true)
-            .setHyphenationFrequency(if (layer.hyphenate) Layout.HYPHENATION_FREQUENCY_NORMAL else Layout.HYPHENATION_FREQUENCY_NONE)
+            .setHyphenationFrequency(hyphFreq)
         if (layer.alignment == TextAlignMode.JUSTIFY ||
             layer.alignment == TextAlignMode.JUSTIFY_CENTER ||
             layer.alignment == TextAlignMode.JUSTIFY_RIGHT ||
             layer.alignment == TextAlignMode.JUSTIFY_ALL
         ) {
-            builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+            } else {
+                @Suppress("WrongConstant")
+                builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+            }
         }
         val layout = builder.build()
         return (layout.height * vScale + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
@@ -2349,18 +2489,18 @@ object CanvasRenderer {
             return b.width().coerceAtLeast(48f) to b.height().coerceAtLeast(layer.fontSize * 1.25f)
         }
         return try {
-            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic)
+            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
             val formatted = buildFormattedText(layer)
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
             configureTextPaintForLayer(paint, layer, typeface)
             val availW = (layer.width - layer.paddingH * 2f - layer.indentLeft - layer.indentRight).roundToInt().coerceAtLeast(32)
-            applyPhysicalParagraphAlignSpans(formatted, layer.alignment)
-            val layoutAlign = resolveStaticLayoutAlignment(formatted, layer.alignment)
+            applyPhysicalParagraphAlignSpans(formatted, layer.alignment, layer.textDirection)
+            val layoutAlign = resolveStaticLayoutAlignment(formatted, layer.alignment, layer.textDirection)
             val effLeading = if (layer.autoLeading) 1.15f else layer.lineSpacing
             val layout = StaticLayout.Builder.obtain(formatted, 0, formatted.length, paint, availW)
                 .setAlignment(layoutAlign)
                 .setLineSpacing(0f, effLeading)
-                .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                .setTextDirection(resolveTextDirectionHeuristic(layer.textDirection))
             .setIncludePad(true)
                 .build()
             val maxLineW = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: layer.fontSize
@@ -2376,7 +2516,7 @@ object CanvasRenderer {
     /** Minimum box width needed so explicit lines never auto-wrap when text size grows. */
     fun measureMinUnwrappedTextWidth(layer: TextLayer): Float {
         return try {
-            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic)
+            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
             configureTextPaintForLayer(paint, layer, typeface)
             val lines = buildFormattedText(layer).toString().split('\n')
@@ -2390,7 +2530,7 @@ object CanvasRenderer {
     /** Minimum box width based on widest single word so wrapping never breaks mid-word into single-letter columns. */
     fun measureMinWordWidth(layer: TextLayer): Float {
         return try {
-            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic)
+            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
             configureTextPaintForLayer(paint, layer, typeface)
             val words = buildFormattedText(layer).toString().split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -2448,15 +2588,45 @@ object CanvasRenderer {
         )
     }
 
+    private fun applyParagraphIndentSpans(spannable: SpannableString, layer: TextLayer, paint: TextPaint) {
+        val len = spannable.length
+        if (len == 0) return
+        val firstPx = layer.indentFirstLine.roundToInt().coerceAtLeast(0)
+        val listAutoHang = when (layer.listStyle) {
+            TextListStyle.BULLET -> paint.measureText("• ").roundToInt().coerceAtLeast(16)
+            TextListStyle.NUMBERED -> paint.measureText("1. ").roundToInt().coerceAtLeast(20)
+            TextListStyle.NONE -> 0
+        }
+        val restPx = maxOf(layer.hangingIndent.roundToInt().coerceAtLeast(0), listAutoHang)
+        if (firstPx == 0 && restPx == 0) return
+        val str = spannable.toString()
+        var pStart = 0
+        while (pStart <= len) {
+            val nl = str.indexOf('\n', pStart)
+            val pEnd = if (nl == -1) len else nl + 1
+            if (pEnd > pStart) {
+                spannable.setSpan(
+                    android.text.style.LeadingMarginSpan.Standard(firstPx, restPx),
+                    pStart,
+                    pEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            if (nl == -1) break
+            pStart = nl + 1
+        }
+    }
+
     private fun textVisualKey(layer: TextLayer, maxDim: Int): String {
-        return "txt_base|${layer.id}|$maxDim|${layer.text.hashCode()}|${layer.fontKey}|${layer.fontSize}|${layer.width}|${layer.height}|" +
-            "${layer.color}|${layer.gradient?.hashCode()}|${layer.alignment}|${layer.verticalAlignment}|${layer.isVerticalText}|" +
+        return "txt_base|${layer.id}|$maxDim|${layer.text.hashCode()}|${layer.fontKey}|${layer.fontWeight}|${layer.fontSize}|${layer.width}|${layer.height}|" +
+            "${layer.color}|${layer.gradient?.hashCode()}|${layer.alignment}|${layer.verticalAlignment}|${layer.textDirection}|${layer.isVerticalText}|" +
             "${layer.kerningMode}|${layer.kerningValue}|${layer.autoLeading}|${layer.horizontalScale}|${layer.verticalScale}|${layer.baselineShift}|" +
             "${layer.allCaps}|${layer.smallCaps}|${layer.isSuperscript}|${layer.isSubscript}|${layer.ligaturesEnabled}|" +
             "${layer.contextualAlternates}|${layer.discretionaryLigatures}|${layer.swashEnabled}|${layer.titlingAlternates}|" +
             "${layer.fauxBold}|${layer.fauxItalic}|${layer.stylisticAlternates}|${layer.ordinalsEnabled}|${layer.fractionsEnabled}|${layer.antiAliasMode}|" +
             "${layer.isBold}|${layer.isItalic}|${layer.isUnderline}|${layer.isStrikethrough}|${layer.letterSpacing}|${layer.lineSpacing}|" +
-            "${layer.indentLeft}|${layer.indentRight}|${layer.indentFirstLine}|${layer.spaceBefore}|${layer.spaceAfter}|${layer.hyphenate}|${layer.curveAngle}|" +
+            "${layer.indentLeft}|${layer.indentRight}|${layer.indentFirstLine}|${layer.spaceBefore}|${layer.spaceAfter}|${layer.hyphenate}|${layer.hangingIndent}|${layer.listStyle}|" +
+            "${layer.dropCapEnabled}|${layer.dropCapLines}|${layer.dropCapChars}|${layer.dropCapGap}|${layer.textWrapOptIn}|${layer.textWrapMargin}|${layer.curveAngle}|" +
             "${layer.paddingH}|${layer.paddingV}|${layer.paddingLeft}|${layer.paddingRight}|${layer.paddingTop}|${layer.paddingBottom}|" +
             "${layer.textBgColor}|${layer.textBgGradient?.hashCode()}|${layer.textBgRadius}|${layer.texturePath}|${layer.textureScale}|" +
             "${layer.textureMaintainRatio}|${layer.stroke.hashCode()}|${layer.shadow.hashCode()}|${layer.innerShadow.hashCode()}|" +
@@ -2572,14 +2742,17 @@ object CanvasRenderer {
         paint: AndroidTextPaint,
         availW: Float,
         alignment: TextAlignMode,
-        extraRtlWordSpacing: Float = 0f
+        extraComplexWordSpacing: Float = 0f,
+        direction: TextDirectionMode = TextDirectionMode.AUTO,
+        firstLineIndent: Float = 0f,
+        hangingIndent: Float = 0f
     ) {
         val isAnyJustify = alignment == TextAlignMode.JUSTIFY ||
             alignment == TextAlignMode.JUSTIFY_CENTER ||
             alignment == TextAlignMode.JUSTIFY_RIGHT ||
             alignment == TextAlignMode.JUSTIFY_ALL
-        val hasRtlWordSpacing = abs(extraRtlWordSpacing) > 0.5f && isCursiveRtlScript(sourceText)
-        if (!isAnyJustify && !hasRtlWordSpacing) {
+        val hasComplexWordSpacing = abs(extraComplexWordSpacing) > 0.5f && isComplexUnicodeScript(sourceText)
+        if (!isAnyJustify && !hasComplexWordSpacing) {
             layout.draw(canvas)
             return
         }
@@ -2587,30 +2760,37 @@ object CanvasRenderer {
         val lineCount = layout.lineCount
         val baseSpaceW = paint.measureText(" ").coerceAtLeast(paint.textSize * 0.22f)
 
-        fun physicalAlignedX(lineW: Float): Float = when (alignment) {
+        fun physicalAlignedX(lineW: Float, indent: Float): Float = when (alignment) {
             TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> ((availW - lineW) / 2f).coerceIn(0f, availW)
-            TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> (availW - lineW).coerceIn(0f, availW)
-            else -> 0f
+            TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> (availW - lineW - indent).coerceIn(0f, availW)
+            else -> indent.coerceIn(0f, (availW - lineW).coerceAtLeast(0f))
         }
 
         for (i in 0 until lineCount) {
             val start = layout.getLineStart(i)
             val end = layout.getLineEnd(i)
             if (start >= end || start < 0 || end > plainStr.length) continue
+            val isFirstParaLine = (i == 0) || (start > 0 && plainStr[start - 1] == '\n')
             val isLastParaLine = (i == lineCount - 1) || (end > start && plainStr[end - 1] == '\n')
+            val lineIndent = if (isFirstParaLine) firstLineIndent.coerceAtLeast(0f) else hangingIndent.coerceAtLeast(0f)
             val trimmed = plainStr.substring(start, end).trimEnd('\n', '\r', ' ')
             if (trimmed.isEmpty()) continue
             val baseline = layout.getLineBaseline(i).toFloat()
-            val lineRtl = layout.getParagraphDirection(i) == Layout.DIR_RIGHT_TO_LEFT || isParagraphRtl(trimmed)
+            val lineRtl = when (direction) {
+                TextDirectionMode.LTR -> false
+                TextDirectionMode.RTL -> true
+                TextDirectionMode.AUTO -> layout.getParagraphDirection(i) == Layout.DIR_RIGHT_TO_LEFT || isParagraphRtl(trimmed)
+            }
             val shouldStretch = isAnyJustify && ((alignment == TextAlignMode.JUSTIFY_ALL) || !isLastParaLine)
+            val effAvailW = (availW - lineIndent).coerceAtLeast(16f)
 
             if (!shouldStretch) {
                 val words = trimmed.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-                if (hasRtlWordSpacing && words.size > 1) {
+                if (hasComplexWordSpacing && words.size > 1) {
                     val wordWidths = words.map { paint.measureText(it) }
-                    val gap = (baseSpaceW + extraRtlWordSpacing).coerceAtLeast(baseSpaceW * 0.35f)
+                    val gap = (baseSpaceW + extraComplexWordSpacing).coerceAtLeast(baseSpaceW * 0.35f)
                     val totalW = wordWidths.sum() + gap * (words.size - 1)
-                    val startX = physicalAlignedX(totalW)
+                    val startX = physicalAlignedX(totalW, lineIndent)
                     if (lineRtl) {
                         var cx = startX + totalW
                         words.forEachIndexed { wIdx, w ->
@@ -2627,69 +2807,78 @@ object CanvasRenderer {
                     }
                 } else {
                     val lineW = paint.measureText(trimmed)
-                    canvas.drawText(trimmed, physicalAlignedX(lineW), baseline, paint)
+                    canvas.drawText(trimmed, physicalAlignedX(lineW, lineIndent), baseline, paint)
                 }
             } else {
                 val words = trimmed.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
                 if (words.size > 1) {
                     val wordWidths = words.map { paint.measureText(it) }
                     val sumWords = wordWidths.sum()
-                    val gap = ((availW - sumWords) / (words.size - 1)).coerceAtLeast(baseSpaceW * 0.55f)
+                    val gap = ((effAvailW - sumWords) / (words.size - 1)).coerceAtLeast(baseSpaceW * 0.55f)
                     if (lineRtl) {
-                        var cursorX = availW
+                        var cursorX = availW - lineIndent
                         words.forEachIndexed { wIdx, w ->
                             cursorX -= wordWidths[wIdx]
                             canvas.drawText(w, cursorX, baseline, paint)
                             cursorX -= gap
                         }
                     } else {
-                        var cursorX = 0f
+                        var cursorX = lineIndent
                         words.forEachIndexed { wIdx, w ->
                             canvas.drawText(w, cursorX, baseline, paint)
                             cursorX += wordWidths[wIdx] + gap
                         }
                     }
-                } else if (alignment == TextAlignMode.JUSTIFY_ALL && !isCursiveRtlScript(trimmed)) {
+                } else if (alignment == TextAlignMode.JUSTIFY_ALL && !isComplexUnicodeScript(trimmed)) {
                     val clusters = splitVisualClusters(trimmed)
                     if (clusters.size > 1) {
                         val cWidths = FloatArray(clusters.size) { idx -> paint.measureText(clusters[idx]) }
                         val sumC = cWidths.sum()
-                        val gap = ((availW - sumC) / (clusters.size - 1)).coerceAtLeast(0f)
-                        var cursorX = 0f
+                        val gap = ((effAvailW - sumC) / (clusters.size - 1)).coerceAtLeast(0f)
+                        var cursorX = lineIndent
                         for (idx in clusters.indices) {
                             canvas.drawText(clusters[idx], cursorX, baseline, paint)
                             cursorX += cWidths[idx] + gap
                         }
                     } else {
                         val lineW = paint.measureText(trimmed)
-                        canvas.drawText(trimmed, physicalAlignedX(lineW), baseline, paint)
+                        canvas.drawText(trimmed, physicalAlignedX(lineW, lineIndent), baseline, paint)
                     }
                 } else {
                     val lineW = paint.measureText(trimmed)
-                    canvas.drawText(trimmed, physicalAlignedX(lineW), baseline, paint)
+                    canvas.drawText(trimmed, physicalAlignedX(lineW, lineIndent), baseline, paint)
                 }
             }
         }
     }
 
     private fun drawTextLayerDirect(canvas: Canvas, layer: TextLayer) {
-        val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic)
+        val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
         val formatted = buildFormattedText(layer)
         val rawText = formatted.toString()
 
         val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         configureTextPaintForLayer(fillPaint, layer, typeface)
         fillPaint.color = layer.color
+        if (layer.antiAliasMode == TextAntiAliasMode.STRONG) {
+            fillPaint.style = Paint.Style.FILL_AND_STROKE
+            fillPaint.strokeWidth = (fillPaint.textSize * 0.015f).coerceIn(0.3f, 1.4f)
+            fillPaint.strokeJoin = Paint.Join.ROUND
+            fillPaint.strokeCap = Paint.Cap.ROUND
+        }
 
         val fm = fillPaint.fontMetrics
         val vScale = layer.verticalScale.coerceIn(0.25f, 3f)
         val effLeading = if (layer.autoLeading) 1.15f else layer.lineSpacing
         val lineHeight = (fm.descent - fm.ascent) * effLeading
-        val availW = (layer.width - layer.paddingH * 2f - layer.indentLeft - layer.indentRight).roundToInt().coerceAtLeast(32)
-        val boxLeft = (-layer.width / 2f + layer.paddingH + layer.indentLeft)
-            .coerceIn(-layer.width / 2f, layer.width / 2f - availW)
-        applyPhysicalParagraphAlignSpans(formatted, layer.alignment)
-        val layoutAlign = resolveStaticLayoutAlignment(formatted, layer.alignment)
+        val safeLayerW = if (layer.width.isFinite()) layer.width.coerceAtLeast(32f) else 320f
+        val availW = (safeLayerW - layer.paddingH * 2f - layer.indentLeft - layer.indentRight).roundToInt().coerceAtLeast(32)
+        val minBoxL = -safeLayerW / 2f
+        val maxBoxL = maxOf(minBoxL, safeLayerW / 2f - availW)
+        val boxLeft = (-safeLayerW / 2f + layer.paddingH + layer.indentLeft)
+            .coerceIn(minBoxL, maxBoxL)
+        applyPhysicalParagraphAlignSpans(formatted, layer.alignment, layer.textDirection)
+        val layoutAlign = resolveStaticLayoutAlignment(formatted, layer.alignment, layer.textDirection)
 
         if (abs(layer.curveAngle) > 0.5f) {
             val lines = rawText.split('\n')
@@ -2784,22 +2973,21 @@ object CanvasRenderer {
 
         val spannable = SpannableString(formatted)
         val len = spannable.length
-        applyPhysicalParagraphAlignSpans(spannable, layer.alignment)
-        if (layer.indentFirstLine != 0f && len > 0) {
-            spannable.setSpan(
-                android.text.style.LeadingMarginSpan.Standard(layer.indentFirstLine.roundToInt().coerceAtLeast(0), 0),
-                0,
-                len,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-            )
+        applyPhysicalParagraphAlignSpans(spannable, layer.alignment, layer.textDirection)
+        applyParagraphIndentSpans(spannable, layer, fillPaint)
+        val dirHeuristic = resolveTextDirectionHeuristic(layer.textDirection)
+        val hyphFreq = if (layer.hyphenate && !isComplexUnicodeScript(rawText)) {
+            Layout.HYPHENATION_FREQUENCY_FULL
+        } else {
+            Layout.HYPHENATION_FREQUENCY_NONE
         }
         val hw = layer.width / 2f
         val tempLayout = StaticLayout.Builder.obtain(spannable, 0, len, AndroidTextPaint(fillPaint), availW)
             .setAlignment(layoutAlign)
             .setLineSpacing(0f, effLeading)
-            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .setTextDirection(dirHeuristic)
             .setIncludePad(true)
-            .setHyphenationFrequency(if (layer.hyphenate) Layout.HYPHENATION_FREQUENCY_NORMAL else Layout.HYPHENATION_FREQUENCY_NONE)
+            .setHyphenationFrequency(hyphFreq)
             .build()
         val unscaledHeight = tempLayout.height.toFloat().coerceAtLeast(lineHeight)
         val scaledContentH = unscaledHeight * vScale
@@ -2913,15 +3101,20 @@ object CanvasRenderer {
             val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, availW)
                 .setAlignment(layoutAlign)
                 .setLineSpacing(0f, effLeading)
-                .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
-            .setIncludePad(true)
-                .setHyphenationFrequency(if (layer.hyphenate) Layout.HYPHENATION_FREQUENCY_NORMAL else Layout.HYPHENATION_FREQUENCY_NONE)
+                .setTextDirection(dirHeuristic)
+                .setIncludePad(true)
+                .setHyphenationFrequency(hyphFreq)
             if (layer.alignment == TextAlignMode.JUSTIFY ||
                 layer.alignment == TextAlignMode.JUSTIFY_CENTER ||
                 layer.alignment == TextAlignMode.JUSTIFY_RIGHT ||
                 layer.alignment == TextAlignMode.JUSTIFY_ALL
             ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                builder.setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+            } else {
+                @Suppress("WrongConstant")
                 builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+            }
             }
             return builder.build()
         }
@@ -2962,9 +3155,9 @@ object CanvasRenderer {
                     color = computeLayer3DColor(cfg3d, autoColor)
                 }
             }
-            val extSpan = SpannableString(rawText).also { applyPhysicalParagraphAlignSpans(it, layer.alignment) }
+            val extSpan = SpannableString(rawText).also { applyPhysicalParagraphAlignSpans(it, layer.alignment, layer.textDirection) }
             val extLayout = buildStatic(extPaint, extSpan)
-            val extRtlWs = if (isCursiveRtlScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
+            val extComplexWs = if (isComplexUnicodeScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
             val obRad = Math.toRadians(cfg3d.obliqueAngle.toDouble())
             val obDx = cos(obRad).toFloat()
             val obDy = sin(obRad).toFloat()
@@ -2981,7 +3174,10 @@ object CanvasRenderer {
                     canvas.translate(boxLeft, contentTopY + d * 0.32f)
                 }
                 canvas.scale(1f, vScale)
-                drawStaticLayoutWithJustify(canvas, extLayout, extSpan, extPaint, availW.toFloat(), layer.alignment, extRtlWs)
+                drawStaticLayoutWithJustify(
+                    canvas, extLayout, extSpan, extPaint, availW.toFloat(), layer.alignment,
+                    extComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
+                )
                 canvas.restore()
             }
         }
@@ -3003,12 +3199,18 @@ object CanvasRenderer {
                 obstacles = wrapObstacles
             )
         } else {
-            val extraRtlWs = if (isCursiveRtlScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
+            val extraComplexWs = if (isComplexUnicodeScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
             if (strokePaint != null) {
                 val strokeLayout = buildStatic(strokePaint, spannable)
-                drawStaticLayoutWithJustify(canvas, strokeLayout, spannable, strokePaint, availW.toFloat(), layer.alignment, extraRtlWs)
+                drawStaticLayoutWithJustify(
+                    canvas, strokeLayout, spannable, strokePaint, availW.toFloat(), layer.alignment,
+                    extraComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
+                )
             }
-            drawStaticLayoutWithJustify(canvas, fillLayout, spannable, AndroidTextPaint(fillPaint), availW.toFloat(), layer.alignment, extraRtlWs)
+            drawStaticLayoutWithJustify(
+                canvas, fillLayout, spannable, AndroidTextPaint(fillPaint), availW.toFloat(), layer.alignment,
+                extraComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
+            )
         }
         canvas.restore()
         canvas.restore()
@@ -3086,17 +3288,25 @@ object CanvasRenderer {
         val invSx = 1f / (textLayer.scaleX.takeIf { abs(it) > 0.01f } ?: 1f)
         val invSy = 1f / (textLayer.scaleY.takeIf { abs(it) > 0.01f } ?: 1f)
 
-        for (other in all) {
+        val textIdx = all.indexOfFirst { it.id == textLayer.id }
+        for ((otherIdx, other) in all.withIndex()) {
             if (other.id == textLayer.id || !other.isVisible) continue
             val (wMode, wMargin, imgPath, shpType) = when (other) {
                 is ImageLayer -> listOf(other.textWrapMode, other.textWrapMargin, other.imagePath, null)
                 is ShapeLayer -> listOf(other.textWrapMode, other.textWrapMargin, null, other.shapeType)
                 is VectorLayer -> listOf(other.textWrapMode, other.textWrapMargin, null, null)
+                is BezierLayer -> listOf(TextWrapMode.NONE, 0f, null, null)
                 else -> continue
             }
-            val mode = wMode as TextWrapMode
-            if (mode == TextWrapMode.NONE) continue
-            val margin = (wMargin as Float).coerceIn(0f, 160f)
+            val rawMode = wMode as TextWrapMode
+            val mode = if (rawMode != TextWrapMode.NONE) {
+                rawMode
+            } else if (textLayer.textWrapMargin > 0.5f && textIdx >= 0 && otherIdx > textIdx) {
+                TextWrapMode.BOUNDING_BOX
+            } else {
+                continue
+            }
+            val margin = ((wMargin as Float) + textLayer.textWrapMargin).coerceIn(0f, 200f)
             val worldCorners = computeWorldTightCorners(other)
             var minX = Float.POSITIVE_INFINITY
             var minY = Float.POSITIVE_INFINITY
@@ -3822,8 +4032,10 @@ object CanvasRenderer {
                         RectF(crop.left, crop.top, crop.right, crop.bottom)
                     }
                     if (visNorm.width() > 0.005f && visNorm.height() > 0.005f) {
-                        val targetTileW = (lw * vpZoom * (visNorm.width() / cropW)).roundToInt()
-                        val targetTileH = (lh * vpZoom * (visNorm.height() / cropH)).roundToInt()
+                        val rawTileW = lw * vpZoom * (visNorm.width() / cropW)
+                        val rawTileH = lh * vpZoom * (visNorm.height() / cropH)
+                        val targetTileW = if (rawTileW.isFinite()) rawTileW.roundToInt().coerceIn(64, 4096) else 512
+                        val targetTileH = if (rawTileH.isFinite()) rawTileH.roundToInt().coerceIn(64, 4096) else 512
                         val tileHit = BitmapUtils.getOrRequestZoomRegionTile(layer.imagePath, visNorm, targetTileW, targetTileH)
                         if (tileHit != null) {
                             val (tileBmp, tileNorm) = tileHit
@@ -4756,8 +4968,8 @@ object CanvasRenderer {
         val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hw = layer.width / 2f
         val hh = layer.height / 2f
-        val shaftHalf = (layer.shaftThickness / 2f).coerceIn(2f, hh * 0.7f)
-        val headSize = layer.headSize.coerceIn(16f, hw * 0.9f)
+        val shaftHalf = (layer.shaftThickness / 2f).coerceIn(2f, maxOf(2f, hh * 0.7f))
+        val headSize = layer.headSize.coerceIn(16f, maxOf(16f, hw * 0.9f))
         val headHalfH = (headSize * 0.72f).coerceAtMost(hh)
 
         val leftX = -hw

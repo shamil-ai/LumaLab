@@ -1506,10 +1506,9 @@ private fun FullCanvasToneCurveOverlay(
                                         removedDuringDrag = true
                                     } else {
                                         val nx = if (idx == 0) 0f else if (idx == latestList.lastIndex) 1f else {
-                                            (ch.position.x / w).coerceIn(
-                                                latestList[idx - 1].x + 0.03f,
-                                                latestList[idx + 1].x - 0.03f
-                                            )
+                                            val loX = (latestList[idx - 1].x + 0.03f).coerceIn(0f, 1f)
+                                            val hiX = (latestList[idx + 1].x - 0.03f).coerceIn(loX, 1f)
+                                            (ch.position.x / w).coerceIn(loX, hiX)
                                         }
                                         val ny = (1f - ch.position.y / h).coerceIn(0f, 1f)
                                         val next = latestList.toMutableList()

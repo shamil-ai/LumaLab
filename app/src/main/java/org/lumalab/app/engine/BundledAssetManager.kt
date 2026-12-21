@@ -1639,10 +1639,11 @@ object BundledAssetManager {
         val len = hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
         val ux = dx / len; val uy = dy / len; val nx = -uy; val ny = ux
         val thickPct = (cw.optDouble("W1Ma0Tw", 50.0).toFloat() / 100f).coerceIn(0.08f, 1.5f)
-        val shaftHalf = (minOf(pw, ph) * 0.08f * thickPct).coerceIn(2f, len * 0.25f)
+        val shaftHalf = (minOf(pw, ph) * 0.08f * thickPct).coerceIn(2f, maxOf(2f, len * 0.25f))
         val headScale = (cw.optDouble("hXt84b", 100.0).toFloat() / 100f).coerceIn(0.2f, 2f)
-        val headLen = (shaftHalf * 3.4f * headScale).coerceIn(10f, len * 0.55f)
-        val headHalf = (shaftHalf * 2.2f * headScale).coerceIn(shaftHalf * 1.2f, minOf(pw, ph) * 0.48f)
+        val headLen = (shaftHalf * 3.4f * headScale).coerceIn(10f, maxOf(10f, len * 0.55f))
+        val headHalfMin = shaftHalf * 1.2f
+        val headHalf = (shaftHalf * 2.2f * headScale).coerceIn(headHalfMin, maxOf(headHalfMin, minOf(pw, ph) * 0.48f))
         val bx = ex - ux * headLen; val by = ey - uy * headLen
         fun fmt(v: Float) = String.format(java.util.Locale.US, "%.2f", v)
         val d = "M${fmt(sx + nx * shaftHalf)} ${fmt(sy + ny * shaftHalf)} L${fmt(bx + nx * shaftHalf)} ${fmt(by + ny * shaftHalf)} " +

@@ -1561,10 +1561,21 @@ object CanonicalFileEngine {
                         val cy2 = pts[5] + (2f / 3f) * (pts[3] - pts[5])
                         sb.append("${fmt(cx1)} ${fmt(cy1)} ${fmt(cx2)} ${fmt(cy2)} ${fmt(pts[4])} ${fmt(pts[5])} $cu\n")
                     }
+                    PathIterator.VERB_CONIC -> {
+                        val w = if (pts[6].isFinite() && pts[6] >= 0f) pts[6] else 0.70710678f
+                        val a = (4f * w) / (3f * (1f + w))
+                        val cx1 = pts[0] + a * (pts[2] - pts[0])
+                        val cy1 = pts[1] + a * (pts[3] - pts[1])
+                        val cx2 = pts[4] + a * (pts[2] - pts[4])
+                        val cy2 = pts[5] + a * (pts[3] - pts[5])
+                        sb.append("${fmt(cx1)} ${fmt(cy1)} ${fmt(cx2)} ${fmt(cy2)} ${fmt(pts[4])} ${fmt(pts[5])} $cu\n")
+                    }
                     PathIterator.VERB_CUBIC -> {
                         sb.append("${fmt(pts[2])} ${fmt(pts[3])} ${fmt(pts[4])} ${fmt(pts[5])} ${fmt(pts[6])} ${fmt(pts[7])} $cu\n")
                     }
                     PathIterator.VERB_CLOSE -> sb.append("$cl\n")
+                    PathIterator.VERB_DONE -> Unit
+                    else -> Unit
                 }
             }
         } else {
