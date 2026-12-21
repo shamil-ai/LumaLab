@@ -16,10 +16,12 @@
 
 
 <p align="center">
-  <b>Language / ഭാഷ / اللغة:</b>
+  <b>Language / ഭാഷ / भाषा / اللغة / زبان:</b>
   <a href="./README.md"><b>🇬🇧 English</b></a> •
   <a href="./README.ml.md"><b>🇮🇳 മലയാളം</b></a> •
-  <a href="./README.ar.md"><b>🇸🇦 العربية</b></a>
+  <a href="./README.hi.md"><b>🇮🇳 हिन्दी</b></a> •
+  <a href="./README.ar.md"><b>🇸🇦 العربية</b></a> •
+  <a href="./README.ur.md"><b>🌐 اردو</b></a>
 </p>
 
 <div align="center">
