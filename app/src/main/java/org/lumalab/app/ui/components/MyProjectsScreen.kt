@@ -1,16 +1,12 @@
 package org.lumalab.app.ui.components
 import android.graphics.Bitmap
-import androidx.compose.animation.core.AnimationState
-import androidx.compose.animation.core.animateDecay
-import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.FlingBehavior
-import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,8 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -54,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.lumalab.app.engine.MyProjectsRepository
 import org.lumalab.app.engine.PixelLabStorage
 import org.lumalab.app.model.ExportFormat
@@ -98,31 +95,6 @@ private fun sourceBadgeFg(source: ProjectSource): Color = when (source) {
     ProjectSource.PHOTOSHOP -> Color(0xFF31A8FF)
     ProjectSource.ILLUSTRATOR -> Color(0xFFFF9A00)
     ProjectSource.VECTOR -> Color(0xFF34D399)
-}
-
-@Composable
-private fun rememberSmoothDampedFlingBehavior(): FlingBehavior {
-    val decaySpec = remember { exponentialDecay<Float>(frictionMultiplier = 1.65f) }
-    return remember(decaySpec) {
-        object : FlingBehavior {
-            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
-                if (abs(initialVelocity) <= 1f) return initialVelocity
-                var velocityLeft = initialVelocity
-                var lastValue = 0f
-                val anim = AnimationState(initialValue = 0f, initialVelocity = initialVelocity * 0.88f)
-                anim.animateDecay(decaySpec) {
-                    val delta = value - lastValue
-                    val consumed = scrollBy(delta)
-                    lastValue = value
-                    velocityLeft = this.velocity
-                    if (abs(delta - consumed) > 0.5f) {
-                        cancelAnimation()
-                    }
-                }
-                return velocityLeft
-            }
-        }
-    }
 }
 
 private enum class MyProjectsSort(val label: String) {
@@ -194,6 +166,7 @@ fun MyProjectsScreen(
     var pendingRename by remember { mutableStateOf<SavedProjectMeta?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var renameError by remember { mutableStateOf<String?>(null) }
+    var showBackConfirm by remember { mutableStateOf(false) }
 
     val lumaCount = remember(projects) { projects.count { it.source == ProjectSource.LUMALAB } }
     val pixelCount = remember(projects) { projects.count { it.source == ProjectSource.PIXELLAB } }
@@ -219,15 +192,29 @@ fun MyProjectsScreen(
             MyProjectsSort.NAME_DESC -> byQuery.sortedByDescending { it.projectName.lowercase() }
             MyProjectsSort.NAME_ASC -> byQuery.sortedBy { it.projectName.lowercase() }
         }
-        sorted.distinctBy { it.path }
+        sorted.distinctBy { it.fileName }
     }
 
     val listState = rememberLazyListState()
-    val flingBehavior = rememberSmoothDampedFlingBehavior()
+    val flingBehavior = ScrollableDefaults.flingBehavior()
+    val isScrollInProgress by remember { derivedStateOf { listState.isScrollInProgress } }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                MyProjectsRepository.isScrollInProgress = scrolling
+            }
+    }
+    DisposableEffect(Unit) {
+        onDispose { MyProjectsRepository.isScrollInProgress = false }
+    }
 
     val firstVisibleIdx by remember { derivedStateOf { listState.firstVisibleItemIndex } }
-    LaunchedEffect(displayed, firstVisibleIdx) {
-        MyProjectsRepository.prewarmVisibleWindow(context, displayed, firstVisibleIdx)
+    LaunchedEffect(displayed, firstVisibleIdx, isScrollInProgress) {
+        if (!isScrollInProgress) {
+            MyProjectsRepository.prewarmVisibleWindow(context, displayed, firstVisibleIdx)
+        }
     }
 
     LumaFullScreenScaffoldOverlay(
@@ -236,7 +223,7 @@ fun MyProjectsScreen(
                 isMultiSelectMode = false
                 selectedKeys.clear()
             } else {
-                onDismiss()
+                showBackConfirm = true
             }
         },
         containerColor = Color(0xFF0A0A0A),
@@ -498,8 +485,10 @@ fun MyProjectsScreen(
             }
         }
     ) {
-        val granted = PixelLabStorage.hasAllFilesAccess(context)
-        val diagLine = remember(projects.size, granted) { MyProjectsRepository.buildScanDiagnostic(context) }
+        val granted = hasStorageAccess
+        val diagLine = remember(projects.size, granted) {
+            if (granted) "Storage ready • Tap Refresh (↻) to rescan" else "Grant All Files Access to load projects"
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             if (!granted) {
                 Row(
@@ -585,7 +574,7 @@ fun MyProjectsScreen(
                 ) {
                     items(
                         items = displayed,
-                        key = { it.path },
+                        key = { it.fileName },
                         contentType = { "project_row" }
                     ) { meta ->
                         val isChecked = selectedKeys[meta.fileName] == true
@@ -593,6 +582,7 @@ fun MyProjectsScreen(
                             meta = meta,
                             isMultiSelectMode = isMultiSelectMode,
                             isChecked = isChecked,
+                            isScrollSettled = !isScrollInProgress,
                             onRowClick = {
                                 if (isOpeningProject) return@ProjectListRow
                                 if (isMultiSelectMode) {
@@ -867,7 +857,7 @@ fun MyProjectsScreen(
     }
 
     pendingRename?.let { meta ->
-        RootFullScreenOverlay(onBack = { pendingRename = null }) {
+        RootFullScreenOverlay(onBack = { pendingRename = null }, confirmOnBack = true) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -934,6 +924,16 @@ fun MyProjectsScreen(
             }
         }
     }
+
+    if (showBackConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showBackConfirm = false },
+            onConfirmBack = {
+                showBackConfirm = false
+                onDismiss()
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -942,6 +942,7 @@ private fun ProjectListRow(
     meta: SavedProjectMeta,
     isMultiSelectMode: Boolean,
     isChecked: Boolean,
+    isScrollSettled: Boolean,
     onRowClick: () -> Unit,
     onRowLongClick: () -> Unit,
     onRequestRename: () -> Unit,
@@ -950,17 +951,26 @@ private fun ProjectListRow(
 ) {
     val context = LocalContext.current
     val thumbKey = remember(meta.path, meta.updatedAtMs) { "${meta.path}@${meta.updatedAtMs}" }
-    val cachedThumb = remember(thumbKey) { MyProjectsRepository.getCachedThumbnailSync(meta) }
-    val thumbBmp by produceState<Bitmap?>(initialValue = cachedThumb, key1 = thumbKey) {
+    val cachedImgThumb = remember(thumbKey) { MyProjectsRepository.getCachedImageBitmapSync(meta) }
+    val thumbImgBmp by produceState<ImageBitmap?>(
+        initialValue = cachedImgThumb,
+        key1 = thumbKey,
+        key2 = isScrollSettled
+    ) {
         if (value == null) {
-            value = MyProjectsRepository.loadThumbnail(context, meta, highPriority = true)
+            value = MyProjectsRepository.loadImageBitmapThumbnail(
+                context = context,
+                meta = meta,
+                highPriority = true,
+                allowFallbackRender = isScrollSettled
+            )
         }
     }
-    val thumbImgBmp = remember(thumbBmp) { thumbBmp?.takeIf { !it.isRecycled }?.asImageBitmap() }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(78.dp)
             .clip(RowCardShape)
             .background(if (isChecked) RowCardSelectedBg else RowCardBg)
             .border(
@@ -972,7 +982,7 @@ private fun ProjectListRow(
                 onClick = onRowClick,
                 onLongClick = onRowLongClick
             )
-            .padding(8.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -999,9 +1009,10 @@ private fun ProjectListRow(
                 .border(1.dp, ThumbBoxBorder, ThumbBoxShape),
             contentAlignment = Alignment.Center
         ) {
-            if (thumbImgBmp != null) {
+            val readyImgBmp = thumbImgBmp
+            if (readyImgBmp != null) {
                 Image(
-                    bitmap = thumbImgBmp,
+                    bitmap = readyImgBmp,
                     contentDescription = meta.projectName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

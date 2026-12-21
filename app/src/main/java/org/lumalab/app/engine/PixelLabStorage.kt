@@ -100,7 +100,7 @@ object PixelLabStorage {
         ExportFormat.PSB -> LUMALAB_PSB_DIR
         ExportFormat.AI -> LUMALAB_AI_DIR
         ExportFormat.SVG -> LUMALAB_SVG_DIR
-        ExportFormat.PDF -> LUMALAB_PDF_DIR
+        ExportFormat.PDF, ExportFormat.CMYK_PDF -> LUMALAB_PDF_DIR
         ExportFormat.EPS -> LUMALAB_EPS_DIR
         ExportFormat.ZIP -> LUMALAB_ZIP_DIR
         else -> File(LUMALAB_EXPORTS_DIR, format.extension.uppercase())

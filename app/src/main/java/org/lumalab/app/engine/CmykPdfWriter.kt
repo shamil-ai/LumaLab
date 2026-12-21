@@ -12,18 +12,19 @@ import kotlin.math.max
 object CmykPdfWriter {
 
     fun encodeCmykPdf(pages: List<Bitmap>, dpi: Int = 300): ByteArray {
+        if (pages.isEmpty()) return ByteArray(0)
         val safeDpi = dpi.coerceIn(72, 1200).toFloat()
         val out = ByteArrayOutputStream()
         val offsets = ArrayList<Int>()
 
-        fun writeAscii(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
+        fun writeLatin1(s: String) = out.write(s.toByteArray(Charsets.ISO_8859_1))
         fun beginObj(id: Int) {
             offsets.add(out.size())
-            writeAscii("$id 0 obj\n")
+            writeLatin1("$id 0 obj\n")
         }
-        fun endObj() = writeAscii("\nendobj\n")
+        fun endObj() = writeLatin1("\nendobj\n")
 
-        writeAscii("%PDF-1.4\n%\u00E2\u00E3\u00CF\u00D3\n")
+        writeLatin1("%PDF-1.4\n%\u00E2\u00E3\u00CF\u00D3\n")
 
         val pageCount = pages.size.coerceAtLeast(1)
         // Object layout: 1=Catalog, 2=Pages, then per page: (pageObj, contentObj, imgObj)
@@ -32,13 +33,13 @@ object CmykPdfWriter {
 
         // 1: Catalog
         beginObj(1)
-        writeAscii("<< /Type /Catalog /Pages 2 0 R >>")
+        writeLatin1("<< /Type /Catalog /Pages 2 0 R >>")
         endObj()
 
         // 2: Pages
         beginObj(2)
         val kids = pageIds.joinToString(" ") { "$it 0 R" }
-        writeAscii("<< /Type /Pages /Kids [ $kids ] /Count $pageCount >>")
+        writeLatin1("<< /Type /Pages /Kids [ $kids ] /Count $pageCount >>")
         endObj()
 
         pages.forEachIndexed { idx, bmp ->
@@ -78,7 +79,7 @@ object CmykPdfWriter {
 
             // Page object
             beginObj(pageId)
-            writeAscii(
+            writeLatin1(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $wPt $hPt] " +
                 "/Resources << /XObject << /Im0 $imgId 0 R >> >> " +
                 "/Contents $contentId 0 R >>"
@@ -86,33 +87,33 @@ object CmykPdfWriter {
             endObj()
 
             // Content stream
-            val contentStream = "q $wPt 0 0 $hPt 0 0 cm /Im0 Do Q\n".toByteArray(Charsets.US_ASCII)
+            val contentStream = "q $wPt 0 0 $hPt 0 0 cm /Im0 Do Q\n".toByteArray(Charsets.ISO_8859_1)
             beginObj(contentId)
-            writeAscii("<< /Length ${contentStream.size} >>\nstream\n")
+            writeLatin1("<< /Length ${contentStream.size} >>\nstream\n")
             out.write(contentStream)
-            writeAscii("endstream")
+            writeLatin1("endstream")
             endObj()
 
             // CMYK Image XObject
             beginObj(imgId)
-            writeAscii(
+            writeLatin1(
                 "<< /Type /XObject /Subtype /Image /Width $w /Height $h " +
                 "/ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /FlateDecode " +
                 "/Length ${compressed.size} >>\nstream\n"
             )
             out.write(compressed)
-            writeAscii("\nendstream")
+            writeLatin1("\nendstream")
             endObj()
         }
 
         val xrefPos = out.size()
         val totalObjs = offsets.size + 1
-        writeAscii("xref\n0 $totalObjs\n")
-        writeAscii("0000000000 65535 f \n")
+        writeLatin1("xref\n0 $totalObjs\n")
+        writeLatin1("0000000000 65535 f \n")
         for (off in offsets) {
-            writeAscii(String.format(java.util.Locale.US, "%010d 00000 n \n", off))
+            writeLatin1(String.format(java.util.Locale.US, "%010d 00000 n \n", off))
         }
-        writeAscii("trailer\n<< /Size $totalObjs /Root 1 0 R >>\nstartxref\n$xrefPos\n%%EOF\n")
+        writeLatin1("trailer\n<< /Size $totalObjs /Root 1 0 R >>\nstartxref\n$xrefPos\n%%EOF\n")
         return out.toByteArray()
     }
 }

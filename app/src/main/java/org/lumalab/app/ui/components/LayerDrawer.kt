@@ -1,9 +1,12 @@
 package org.lumalab.app.ui.components
 
-import android.graphics.Bitmap
-import androidx.annotation.DrawableRes
+import androidx.activity.compose.BackHandler
 import android.util.LruCache
+import android.widget.Toast
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
@@ -13,18 +16,25 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,33 +45,42 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import org.lumalab.app.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.coroutineContext
+import org.lumalab.app.R
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.CanvasRenderer
 import org.lumalab.app.model.*
+import org.lumalab.app.state.BatchToolMode
 import org.lumalab.app.ui.icons.LumaLabIcons
 import org.lumalab.app.ui.icons.PixelLabIcon
 import org.lumalab.app.ui.theme.FlatHDivider
 import org.lumalab.app.ui.theme.FlatVDivider
 import org.lumalab.app.ui.theme.LumaColors
 import org.lumalab.app.ui.theme.PixelLabDialogBox
+import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private object LayerThumbCache {
@@ -75,21 +94,23 @@ private object LayerThumbCache {
     }
 }
 
-private enum class BatchActionPanel { NONE, ROTATE, REL_SIZE, REL_POS, POSITION }
-
 /**
- * Adobe Photoshop-inspired slide-out Layers Panel:
- * - Compact Header: Blend Mode dropdown + Opacity slider + Lock toggle for active layer/group
- * - Clean Rows: Eye visibility toggle, compact drag-reorder grip, progressive right indentation
- *   (unlimited group nesting), expand/collapse chevron for groups, thumbnail/folder icon, title,
- *   and minimal lock indicator (only when locked).
- * - Compact Footer: New Group, Multi-Select, Clipping Mask, More (Rename/Move/Duplicate), Delete.
+ * PixelLab-faithful compact slide-out Layer Drawer (~47% screen width so canvas stays clearly visible):
+ * - Slim Header: Blend Mode + Opacity slider & clickable numeric pill
+ * - Exact PixelLab Layer Rows: 8-dot drag handle (::::), bordered preview card (Text snippet or
+ *   checkerboard + thumbnail), right-side Lock (red when locked) + Eye + Edit Pencil, OR smooth
+ *   22.dp white-outlined checkbox with red checkmark (#EF4444) in Multi-Select Mode.
+ * - Clean Bottom Bar: Multi-Select toggle (☑) in Normal Mode; Exit Multi-Select, Merge [⇄] with
+ *   confirmation dialog, and Batch Edit toolbar toggle (opening non-blocking full-canvas dock controls).
  */
 @Composable
 fun SlideOutLayerDrawer(
     visible: Boolean,
     layers: List<CanvasLayer>,
     selectedLayerId: String?,
+    multiSelectedIds: Set<String> = emptySet(),
+    onUpdateMultiSelectedIds: (Set<String>) -> Unit = {},
+    onOpenBatchTool: (BatchToolMode) -> Unit = {},
     onSelectLayer: (String) -> Unit,
     onToggleVisibility: (String) -> Unit,
     onToggleLock: (String) -> Unit,
@@ -104,12 +125,16 @@ fun SlideOutLayerDrawer(
     onReorderLayerWithParent: (layerId: String, targetActualIndex: Int, newParentGroupId: String?) -> Unit = { _, _, _ -> },
     onMergeLayers: (Set<String>) -> Unit,
     onBatchDelete: (Set<String>) -> Unit,
-    onBatchMove: (Set<String>, Float, Float) -> Unit,
-    onBatchScale: (Set<String>, Float) -> Unit,
-    onBatchRotate: (Set<String>, Float) -> Unit,
+    onBatchMove: (Set<String>, Float, Float, Boolean) -> Unit,
+    onBatchScale: (Set<String>, Float, Boolean) -> Unit,
+    onBatchRotate: (Set<String>, Float, Boolean) -> Unit,
     onBatchAlignRelative: (Set<String>, Float?, Float?) -> Unit,
     onBatchToggleVisibility: (Set<String>) -> Unit,
     onBatchToggleLock: (Set<String>) -> Unit,
+    onBatchDuplicate: (Set<String>) -> Unit = {},
+    onBatchOpacity: (Set<String>, Float, Boolean) -> Unit = { _, _, _ -> },
+    onBeginGesture: () -> Unit = {},
+    onEndGesture: () -> Unit = {},
     onCreateGroup: (Set<String>) -> Unit = {},
     onToggleGroupExpanded: (String) -> Unit = {},
     onUngroupLayer: (String) -> Unit = {},
@@ -119,14 +144,25 @@ fun SlideOutLayerDrawer(
     onUpdateLayerOpacity: (String, Float, Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var multiSelectMode by remember { mutableStateOf(false) }
-    var multiSelectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showBatchActionsPopup by remember { mutableStateOf(false) }
-    var activeBatchPanel by remember { mutableStateOf(BatchActionPanel.NONE) }
+    var showBatchStrip by remember { mutableStateOf(false) }
+    var showMergeConfirm by remember { mutableStateOf(false) }
+    var showMultiBackConfirm by remember { mutableStateOf(false) }
     var renameTargetLayer by remember { mutableStateOf<CanvasLayer?>(null) }
     var renameLayerText by remember { mutableStateOf("") }
+    var showRenameBackConfirm by remember { mutableStateOf(false) }
     var showBlendMenu by remember { mutableStateOf(false) }
-    var showFooterMoreMenu by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = visible && (multiSelectMode || showBatchStrip)) {
+        showMultiBackConfirm = true
+    }
+
+    LaunchedEffect(multiSelectedIds.size) {
+        if (multiSelectedIds.isNotEmpty() && !multiSelectMode) {
+            multiSelectMode = true
+        }
+    }
 
     val layerMap = remember(layers) { layers.associateBy { it.id } }
     val layerIndexMap = remember(layers) {
@@ -142,7 +178,6 @@ fun SlideOutLayerDrawer(
         layers.firstOrNull { it.id == selectedLayerId }
     }
 
-    // Build Photoshop-style hierarchical top-to-bottom list with unlimited nesting depth
     val displayRows = remember(layers, layerMap) {
         val out = ArrayList<Pair<CanvasLayer, Int>>(layers.size)
         val visited = HashSet<String>(layers.size)
@@ -165,116 +200,106 @@ fun SlideOutLayerDrawer(
         out
     }
 
+    fun guardSelection(block: (Set<String>) -> Unit) {
+        val valid = multiSelectedIds.filter { layerMap.containsKey(it) }.toSet()
+        if (valid.isEmpty()) {
+            Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
+        } else {
+            block(valid)
+        }
+    }
+
     AnimatedVisibility(
         visible = visible,
-        enter = slideInHorizontally(initialOffsetX = { -it }),
-        exit = slideOutHorizontally(targetOffsetX = { -it }),
+        enter = slideInHorizontally(initialOffsetX = { -it }, animationSpec = tween(190)),
+        exit = slideOutHorizontally(targetOffsetX = { -it }, animationSpec = tween(170)),
         modifier = modifier
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth(0.56f)
-                .widthIn(min = 235.dp, max = 300.dp)
+                .fillMaxWidth(0.47f)
+                .widthIn(min = 212.dp, max = 276.dp)
                 .fillMaxHeight()
-                .background(Color(0xF2141414))
-                .border(1.dp, Color(0xFF2B2B2B))
+                .background(Color(0xF5101012))
+                .border(1.dp, Color(0xFF242428))
         ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
             ) {
-                // === PHOTOSHOP HEADER BAR: Blend Mode + Opacity + Lock ===
+                // Slim Header: Layers + Active Blend/Opacity
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF1B1B1B))
+                        .background(Color(0xFF151518))
                         .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Layers", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        if (selectedLayer != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                // Blend Mode Dropdown
-                                Box {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(Color(0xFF262626))
-                                            .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
-                                            .clickable { showBlendMenu = true }
-                                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Text(
-                                            text = selectedLayer.blendMode.label,
-                                            color = Color(0xFFE2E8F0),
-                                            fontSize = 10.sp,
-                                            maxLines = 1
-                                        )
-                                        Icon(LumaLabIcons.ArrowDown, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(11.dp))
-                                    }
-                                    DropdownMenu(
-                                        expanded = showBlendMenu,
-                                        onDismissRequest = { showBlendMenu = false },
-                                        containerColor = Color(0xFF1A1A1A)
-                                    ) {
-                                        LayerBlendMode.entries.forEach { bm ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        bm.label,
-                                                        color = if (selectedLayer.blendMode == bm) LumaColors.AccentBlue else Color.White,
-                                                        fontSize = 12.sp
-                                                    )
-                                                },
-                                                onClick = {
-                                                    showBlendMenu = false
-                                                    onUpdateLayerBlendMode(selectedLayer.id, bm)
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Quick Lock Toggle
-                                Box(
+                        Text(
+                            text = if (multiSelectMode) "Select (${multiSelectedIds.size})" else "Layers (${layers.size})",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (selectedLayer != null && !multiSelectMode) {
+                            Box {
+                                Row(
                                     modifier = Modifier
-                                        .size(24.dp)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(if (selectedLayer.isLocked) Color(0xFF3B1818) else Color(0xFF262626))
-                                        .border(1.dp, if (selectedLayer.isLocked) Color(0xFFE53935) else Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
-                                        .clickable { onToggleLock(selectedLayer.id) },
-                                    contentAlignment = Alignment.Center
+                                        .background(Color(0xFF222227))
+                                        .border(1.dp, Color(0xFF33333B), RoundedCornerShape(4.dp))
+                                        .clickable { showBlendMenu = true }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    PixelLabIcon(
-                                        resId = R.drawable.pl_layers_lock,
-                                        contentDescription = "Lock",
-                                        tint = if (selectedLayer.isLocked) Color(0xFFEF4444) else Color(0xFFCBD5E1),
-                                        modifier = Modifier.size(13.dp)
+                                    Text(
+                                        text = selectedLayer.blendMode.label,
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 9.5.sp,
+                                        maxLines = 1
                                     )
+                                    Icon(LumaLabIcons.ArrowDown, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(10.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = showBlendMenu,
+                                    onDismissRequest = { showBlendMenu = false },
+                                    containerColor = Color(0xFF18181B)
+                                ) {
+                                    LayerBlendMode.entries.forEach { bm ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    bm.label,
+                                                    color = if (selectedLayer.blendMode == bm) LumaColors.AccentBlue else Color.White,
+                                                    fontSize = 12.sp
+                                                )
+                                            },
+                                            onClick = {
+                                                showBlendMenu = false
+                                                onUpdateLayerBlendMode(selectedLayer.id, bm)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    if (selectedLayer != null) {
+                    if (selectedLayer != null && !multiSelectMode) {
                         var showOpacityInput by remember { mutableStateOf(false) }
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(22.dp),
+                            modifier = Modifier.fillMaxWidth().height(20.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Text("Opacity", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                            Text("Opacity", color = Color(0xFF94A3B8), fontSize = 9.5.sp)
                             Slider(
                                 value = selectedLayer.opacity,
                                 onValueChange = { v -> onUpdateLayerOpacity(selectedLayer.id, v, false) },
@@ -285,21 +310,20 @@ fun SlideOutLayerDrawer(
                                 colors = SliderDefaults.colors(
                                     thumbColor = Color.White,
                                     activeTrackColor = Color(0xFF2680EB),
-                                    inactiveTrackColor = Color(0xFF3A3A3A)
+                                    inactiveTrackColor = Color(0xFF34343B)
                                 ),
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = "${(selectedLayer.opacity * 100f).roundToInt()}%",
                                 color = Color.White,
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF262626))
-                                    .pointerInput(selectedLayer.id, selectedLayer.opacity) {
-                                        detectTapGestures(onDoubleTap = { showOpacityInput = true })
-                                    }
+                                    .background(Color(0xFF222227))
+                                    .border(0.8.dp, Color(0xFF33333B), RoundedCornerShape(4.dp))
+                                    .clickable { showOpacityInput = true }
                                     .padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }
@@ -307,8 +331,8 @@ fun SlideOutLayerDrawer(
                             NumericValueInputDialog(
                                 title = "Layer Opacity (%)",
                                 initialValue = selectedLayer.opacity * 100f,
-                                minValue = 0f,
-                                maxValue = 100f,
+                                minValue = -1_000_000f,
+                                maxValue = 1_000_000f,
                                 onDismiss = { showOpacityInput = false },
                                 onConfirm = { pct ->
                                     showOpacityInput = false
@@ -320,7 +344,7 @@ fun SlideOutLayerDrawer(
                 }
                 FlatHDivider()
 
-                // === CLEAN LAYER LIST (Photoshop Hierarchy) ===
+                // Compact PixelLab Layer List
                 if (displayRows.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -350,7 +374,7 @@ fun SlideOutLayerDrawer(
                             val effVisible = LayerGroupUtils.isEffectivelyVisible(layer, layerMap)
                             val effLocked = LayerGroupUtils.isEffectivelyLocked(layer, layerMap)
 
-                            PhotoshopLayerRow(
+                            PixelLabLayerRow(
                                 layer = layer,
                                 depth = depth,
                                 availableGroups = allGroups,
@@ -362,7 +386,8 @@ fun SlideOutLayerDrawer(
                                 isChecked = isChecked,
                                 rowHeightPx = rowHeightPx,
                                 onToggleCheck = {
-                                    multiSelectedIds = if (isChecked) multiSelectedIds - layer.id else multiSelectedIds + layer.id
+                                    val next = if (isChecked) multiSelectedIds - layer.id else multiSelectedIds + layer.id
+                                    onUpdateMultiSelectedIds(next)
                                 },
                                 onSelect = { onSelectLayer(layer.id) },
                                 onToggleGroupExpanded = { onToggleGroupExpanded(layer.id) },
@@ -383,7 +408,7 @@ fun SlideOutLayerDrawer(
                                 onToBack = { onSendToBack(layer.id) },
                                 onDragStep = { deltaSteps ->
                                     val displayIdx = displayRows.indexOfFirst { it.first.id == layer.id }
-                                    if (displayIdx < 0) return@PhotoshopLayerRow
+                                    if (displayIdx < 0) return@PixelLabLayerRow
                                     val dir = if (deltaSteps > 0) 1 else -1
                                     val selfAndDescendants = if (layer is GroupLayer) {
                                         LayerGroupUtils.collectDescendantIds(layer.id, layers) + layer.id
@@ -398,8 +423,8 @@ fun SlideOutLayerDrawer(
                                         if (nextIdx !in displayRows.indices) break
                                         targetDisplayIdx = nextIdx
                                     }
-                                    val targetRow = displayRows.getOrNull(targetDisplayIdx)?.first ?: return@PhotoshopLayerRow
-                                    if (targetRow.id in selfAndDescendants) return@PhotoshopLayerRow
+                                    val targetRow = displayRows.getOrNull(targetDisplayIdx)?.first ?: return@PixelLabLayerRow
+                                    if (targetRow.id in selfAndDescendants) return@PixelLabLayerRow
                                     val targetActual = layers.indexOfFirst { it.id == targetRow.id }.coerceIn(0, layers.lastIndex)
                                     val newParent = when {
                                         targetRow is GroupLayer && layer !is GroupLayer -> {
@@ -420,29 +445,95 @@ fun SlideOutLayerDrawer(
 
                 FlatHDivider()
 
-                // === COMPACT PHOTOSHOP FOOTER BAR ===
+                // Upward 3x3 Batch Actions Grid in Multi-Select Mode (no horizontal scrolling)
+                AnimatedVisibility(visible = multiSelectMode && showBatchStrip) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF141418))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                BatchCompactChip(R.drawable.pl_controls_position, "Position", modifier = Modifier.weight(1f)) {
+                                    guardSelection { onOpenBatchTool(BatchToolMode.POSITION) }
+                                }
+                                BatchCompactChip(R.drawable.pl_controls_relative_position, "Rel Pos", modifier = Modifier.weight(1f)) {
+                                    guardSelection { onOpenBatchTool(BatchToolMode.REL_POS) }
+                                }
+                                BatchCompactChip(R.drawable.pl_controls_rotate, "Rotate", modifier = Modifier.weight(1f)) {
+                                    guardSelection { onOpenBatchTool(BatchToolMode.ROTATE) }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                BatchCompactChip(R.drawable.pl_controls_relative_size, "Rel Size", modifier = Modifier.weight(1f)) {
+                                    guardSelection { onOpenBatchTool(BatchToolMode.REL_SIZE) }
+                                }
+                                BatchCompactChip(R.drawable.pl_controls_opacity, "Opacity", modifier = Modifier.weight(1f)) {
+                                    guardSelection { onOpenBatchTool(BatchToolMode.OPACITY) }
+                                }
+                                BatchCompactChip(R.drawable.pl_controls_copy, "Copy", modifier = Modifier.weight(1f)) {
+                                    guardSelection { ids -> onBatchDuplicate(ids) }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                BatchCompactChip(R.drawable.pl_visible_24, "Hide/Show", modifier = Modifier.weight(1f)) {
+                                    guardSelection { ids -> onBatchToggleVisibility(ids) }
+                                }
+                                BatchCompactChip(R.drawable.pl_layers_lock, "Lock", modifier = Modifier.weight(1f)) {
+                                    guardSelection { ids -> onBatchToggleLock(ids) }
+                                }
+                                BatchCompactChip(R.drawable.pl_controls_delete, "Delete", tint = Color(0xFFEF4444), modifier = Modifier.weight(1f)) {
+                                    guardSelection { ids ->
+                                        onBatchDelete(ids)
+                                        onUpdateMultiSelectedIds(emptySet())
+                                        multiSelectMode = false
+                                        showBatchStrip = false
+                                    }
+                                }
+                            }
+                        }
+                        FlatHDivider()
+                    }
+                }
+
+                // Bottom Bar of Layer Drawer
                 if (!multiSelectMode) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(42.dp)
-                            .background(Color(0xFF1B1B1B))
-                            .padding(horizontal = 6.dp),
+                            .background(Color(0xFF151518))
+                            .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // 1. Multi-Select
+                        // PixelLab Multi-Select Toggle
                         DrawerBottomIconBtn(
                             resId = R.drawable.pl_layers_select_start,
                             desc = "Multi-Select",
                             tint = Color.White,
                             onClick = {
                                 multiSelectMode = true
-                                multiSelectedIds = emptySet()
+                                showBatchStrip = true
+                                onUpdateMultiSelectedIds(emptySet())
                             }
                         )
 
-                        // 2. New Group (📁+)
+                        // New Group
                         DrawerBottomVectorBtn(
                             icon = LumaLabIcons.FolderIcon,
                             desc = "New Group",
@@ -451,16 +542,16 @@ fun SlideOutLayerDrawer(
                             onCreateGroup(emptySet())
                         }
 
-                        // 3. Clipping Mask (↳)
+                        // Clipping Mask
                         val canClipSelected = selectedActualIndex > 0 && selectedLayer != null && selectedLayer !is GroupLayer
                         val isSelectedClipped = selectedLayer?.isClippedToBelow == true
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(30.dp)
                                 .alpha(if (canClipSelected) 1f else 0.35f)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(if (isSelectedClipped) Color(0xFF162238) else Color.Transparent)
-                                .border(1.dp, if (isSelectedClipped) LumaColors.AccentBlue else Color(0xFF333333), RoundedCornerShape(4.dp))
+                                .border(1.dp, if (isSelectedClipped) LumaColors.AccentBlue else Color(0xFF2D2D34), RoundedCornerShape(4.dp))
                                 .clickable(enabled = canClipSelected) {
                                     selectedLayer?.let { onToggleClippingMask(it.id) }
                                 },
@@ -470,167 +561,91 @@ fun SlideOutLayerDrawer(
                                 imageVector = LumaLabIcons.ClippingMask,
                                 contentDescription = "Clipping Mask",
                                 tint = if (isSelectedClipped) LumaColors.AccentBlue else Color.White,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
 
-                        // 4. More Options (Rename, Duplicate, Move to Group, Size, Rotate, Order)
-                        Box {
-                            DrawerBottomIconBtn(
-                                resId = R.drawable.pl_action_menu,
-                                desc = "Layer Options",
-                                tint = if (selectedLayer != null) Color.White else LumaColors.TextMuted,
-                                enabled = selectedLayer != null
-                            ) {
-                                showFooterMoreMenu = true
-                            }
-                            if (selectedLayer != null) {
-                                LayerContextMenu(
-                                    expanded = showFooterMoreMenu,
-                                    layer = selectedLayer,
-                                    availableGroups = allGroups.filter { it.id != selectedLayer.id },
-                                    canClipToBelow = selectedActualIndex > 0 && selectedLayer !is GroupLayer,
-                                    onDismiss = { showFooterMoreMenu = false },
-                                    onRequestRename = {
-                                        renameTargetLayer = selectedLayer
-                                        renameLayerText = selectedLayer.name
-                                    },
-                                    onUngroup = { onUngroupLayer(selectedLayer.id) },
-                                    onMoveToGroup = { gid -> onMoveLayerToGroup(selectedLayer.id, gid) },
-                                    onDuplicate = { onDuplicateLayer(selectedLayer.id) },
-                                    onOpenSize = { onOpenLayerSize(selectedLayer.id) },
-                                    onOpenRotate = { onOpenLayerRotate(selectedLayer.id) },
-                                    onToFront = { onBringToFront(selectedLayer.id) },
-                                    onToBack = { onSendToBack(selectedLayer.id) },
-                                    onToggleClippingMask = { onToggleClippingMask(selectedLayer.id) },
-                                    onDelete = { onDeleteLayer(selectedLayer.id) }
-                                )
-                            }
-                        }
-
-                        // 5. Delete Selected
+                        // Select All shortcut or Quick Delete
                         DrawerBottomIconBtn(
                             resId = R.drawable.pl_controls_delete,
-                            desc = "Delete Layer",
+                            desc = "Delete Selected",
                             tint = if (selectedLayer != null) Color(0xFFEF4444) else LumaColors.TextMuted,
                             enabled = selectedLayer != null,
                             onClick = { selectedLayer?.let { onDeleteLayer(it.id) } }
                         )
                     }
                 } else {
+                    // Exact PixelLab 3-Button Multi-Select Footer: Exit (☑) | Merge ([⇄]) | Batch Edit
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp)
-                            .background(Color(0xFF1B1B1B))
-                            .padding(horizontal = 4.dp),
+                            .background(Color(0xFF151518))
+                            .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val hasAny = multiSelectedIds.isNotEmpty()
-                        val canMerge = multiSelectedIds.size >= 2
-                        val allSelected = layers.isNotEmpty() && multiSelectedIds.size == layers.size
-
-                        DrawerBottomIconBtn(
-                            resId = R.drawable.pl_layers_select_delete,
-                            desc = "Delete Selected",
-                            tint = if (hasAny) Color(0xFFE53935) else LumaColors.TextMuted,
-                            enabled = hasAny
-                        ) {
-                            onBatchDelete(multiSelectedIds)
-                            multiSelectedIds = emptySet()
-                            multiSelectMode = false
-                        }
-
-                        DrawerBottomIconBtn(
-                            resId = R.drawable.pl_layers_select_merge,
-                            desc = "Merge Selected",
-                            tint = if (canMerge) Color.White else LumaColors.TextMuted,
-                            enabled = canMerge
-                        ) {
-                            onMergeLayers(multiSelectedIds)
-                            multiSelectedIds = emptySet()
-                            multiSelectMode = false
-                        }
-
-                        DrawerBottomVectorBtn(
-                            icon = LumaLabIcons.FolderIcon,
-                            desc = "Group Selected",
-                            tint = if (hasAny) Color(0xFFFBBF24) else LumaColors.TextMuted
-                        ) {
-                            if (hasAny) {
-                                onCreateGroup(multiSelectedIds)
-                                multiSelectedIds = emptySet()
-                                multiSelectMode = false
-                            }
-                        }
-
-                        DrawerBottomVectorBtn(
-                            icon = LumaLabIcons.SelectAll,
-                            desc = "Select All",
-                            tint = if (allSelected) LumaColors.AccentBlue else Color.White
-                        ) {
-                            multiSelectedIds = if (allSelected) emptySet() else layers.map { it.id }.toSet()
-                        }
-
+                        // 1. Exit Multi-Select
                         DrawerBottomVectorBtn(
                             icon = LumaLabIcons.Check,
                             desc = "Exit Multi-Select",
                             tint = LumaColors.AccentBlue
                         ) {
                             multiSelectMode = false
-                            multiSelectedIds = emptySet()
-                            showBatchActionsPopup = false
+                            showBatchStrip = false
+                            onUpdateMultiSelectedIds(emptySet())
                         }
 
-                        Box {
-                            DrawerBottomIconBtn(
-                                resId = R.drawable.pl_controls_position,
-                                desc = "Batch Actions",
-                                tint = if (hasAny) Color.White else LumaColors.TextMuted,
-                                enabled = hasAny
-                            ) {
-                                showBatchActionsPopup = true
+                        // 2. Merge Selected (with PixelLab confirmation dialog)
+                        val validCount = multiSelectedIds.count { layerMap.containsKey(it) }
+                        DrawerBottomIconBtn(
+                            resId = R.drawable.pl_layers_select_merge,
+                            desc = "Merge Selected",
+                            tint = if (validCount >= 2) Color.White else LumaColors.TextMuted
+                        ) {
+                            when {
+                                validCount == 0 -> Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
+                                validCount == 1 -> Toast.makeText(context, "Select at least 2 layers to merge!", Toast.LENGTH_SHORT).show()
+                                else -> showMergeConfirm = true
                             }
+                        }
 
-                            DropdownMenu(
-                                expanded = showBatchActionsPopup,
-                                onDismissRequest = { showBatchActionsPopup = false },
-                                containerColor = Color(0xFF1A1A1A)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        BatchGridPopupBtn(R.drawable.pl_controls_rotate, "Rotate") {
-                                            showBatchActionsPopup = false
-                                            activeBatchPanel = BatchActionPanel.ROTATE
-                                        }
-                                        BatchGridPopupBtn(R.drawable.pl_controls_relative_size, "Rel Size") {
-                                            showBatchActionsPopup = false
-                                            activeBatchPanel = BatchActionPanel.REL_SIZE
-                                        }
-                                        BatchGridPopupBtn(R.drawable.pl_controls_relative_position, "Rel Pos") {
-                                            showBatchActionsPopup = false
-                                            activeBatchPanel = BatchActionPanel.REL_POS
-                                        }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        BatchGridPopupBtn(R.drawable.pl_controls_position, "Position") {
-                                            showBatchActionsPopup = false
-                                            activeBatchPanel = BatchActionPanel.POSITION
-                                        }
-                                        BatchGridPopupBtn(R.drawable.pl_visible_24, "Hide/Show") {
-                                            showBatchActionsPopup = false
-                                            onBatchToggleVisibility(multiSelectedIds)
-                                        }
-                                        BatchGridPopupBtn(R.drawable.pl_layers_lock, "Lock/Unlock") {
-                                            showBatchActionsPopup = false
-                                            onBatchToggleLock(multiSelectedIds)
-                                        }
+                        // 3. Batch Edit Toolbar Toggle
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (showBatchStrip) Color(0xFF1D2A3D) else Color(0xFF222228))
+                                .border(
+                                    1.dp,
+                                    if (showBatchStrip) LumaColors.AccentBlue else Color(0xFF34343D),
+                                    RoundedCornerShape(5.dp)
+                                )
+                                .clickable {
+                                    if (validCount == 0) {
+                                        Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        showBatchStrip = !showBatchStrip
                                     }
                                 }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                PixelLabIcon(
+                                    resId = R.drawable.pl_controls_edit,
+                                    contentDescription = "Batch Edit",
+                                    tint = if (showBatchStrip) LumaColors.AccentBlue else Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Batch",
+                                    color = if (showBatchStrip) LumaColors.AccentBlue else Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
@@ -640,19 +655,45 @@ fun SlideOutLayerDrawer(
         }
     }
 
-    if (activeBatchPanel != BatchActionPanel.NONE && multiSelectedIds.isNotEmpty()) {
-        BatchTransformMiniDialog(
-            panel = activeBatchPanel,
-            onDismiss = { activeBatchPanel = BatchActionPanel.NONE },
-            onMove = { dx, dy -> onBatchMove(multiSelectedIds, dx, dy) },
-            onScale = { f -> onBatchScale(multiSelectedIds, f) },
-            onRotate = { deg -> onBatchRotate(multiSelectedIds, deg) },
-            onAlignRelative = { h, v -> onBatchAlignRelative(multiSelectedIds, h, v) }
+    if (showMergeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showMergeConfirm = false },
+            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
+            containerColor = Color(0xFF1A1A1E),
+            title = { Text("Merge Layers", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Are you sure you want to merge the selected objects?",
+                    color = Color(0xFFD6DAE2)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val toMerge = multiSelectedIds.filter { layerMap.containsKey(it) }.toSet()
+                    showMergeConfirm = false
+                    multiSelectMode = false
+                    showBatchStrip = false
+                    onUpdateMultiSelectedIds(emptySet())
+                    if (toMerge.size >= 2) {
+                        onMergeLayers(toMerge)
+                    }
+                }) {
+                    Text("Merge", color = LumaColors.AccentBlue, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMergeConfirm = false }) {
+                    Text("Cancel", color = Color(0xFF94A3B8))
+                }
+            }
         )
     }
 
     renameTargetLayer?.let { target ->
-        Dialog(onDismissRequest = { renameTargetLayer = null }) {
+        Dialog(
+            onDismissRequest = { showRenameBackConfirm = true },
+            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
+        ) {
             PixelLabDialogBox {
                 Text(
                     text = if (target is GroupLayer) "Rename Group" else "Rename Layer",
@@ -662,12 +703,12 @@ fun SlideOutLayerDrawer(
                     modifier = Modifier.padding(12.dp)
                 )
                 FlatHDivider()
-                androidx.compose.foundation.text.BasicTextField(
+                BasicTextField(
                     value = renameLayerText,
                     onValueChange = { renameLayerText = it },
                     singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 13.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(LumaColors.AccentBlue),
+                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                    cursorBrush = SolidColor(LumaColors.AccentBlue),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(12.dp)
@@ -702,11 +743,33 @@ fun SlideOutLayerDrawer(
             }
         }
     }
+
+    if (showMultiBackConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showMultiBackConfirm = false },
+            onConfirmBack = {
+                showMultiBackConfirm = false
+                multiSelectMode = false
+                showBatchStrip = false
+                onUpdateMultiSelectedIds(emptySet())
+            }
+        )
+    }
+
+    if (showRenameBackConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showRenameBackConfirm = false },
+            onConfirmBack = {
+                showRenameBackConfirm = false
+                renameTargetLayer = null
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhotoshopLayerRow(
+private fun PixelLabLayerRow(
     layer: CanvasLayer,
     depth: Int,
     availableGroups: List<GroupLayer>,
@@ -747,10 +810,10 @@ private fun PhotoshopLayerRow(
         }
     }
     val thumbBitmap by produceState<ImageBitmap?>(
-        initialValue = if (layer is GroupLayer) null else LayerThumbCache.get(thumbKey),
+        initialValue = if (layer is GroupLayer || layer is TextLayer) null else LayerThumbCache.get(thumbKey),
         key1 = thumbKey
     ) {
-        if (layer is GroupLayer) {
+        if (layer is GroupLayer || layer is TextLayer) {
             value = null
             return@produceState
         }
@@ -784,52 +847,33 @@ private fun PhotoshopLayerRow(
     var showContextMenu by remember { mutableStateOf(false) }
 
     val rowBg = when {
-        isDragging -> Color(0xFF2B2222)
-        isSelected -> Color(0xFF283548)
-        layer is GroupLayer -> Color(0xFF1F1F1F)
-        else -> Color(0xFF181818)
+        isDragging -> Color(0xFF282024)
+        isSelected -> Color(0xFF1D283A)
+        layer is GroupLayer -> Color(0xFF17171B)
+        else -> Color(0xFF121215)
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(50.dp)
                 .background(rowBg)
-                .border(
-                    width = if (isSelected) 1.dp else 0.5.dp,
-                    color = if (isSelected) LumaColors.AccentBlue else Color(0xFF252525)
-                )
+                .border(0.5.dp, Color(0xFF222228))
                 .combinedClickable(
                     onClick = {
                         if (multiSelectMode) onToggleCheck()
-                        else if (isSelected) onRequestRename()
                         else onSelect()
                     },
                     onLongClick = { showContextMenu = true }
                 )
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1. Left: Visibility Eye Toggle
+            // Left: 8-dot (2x4) PixelLab drag-to-reorder handle
             Box(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clickable(onClick = onToggleVisibility),
-                contentAlignment = Alignment.Center
-            ) {
-                PixelLabIcon(
-                    resId = if (layer.isVisible) R.drawable.pl_visible_24 else R.drawable.pl_layers_hide,
-                    contentDescription = "Visibility",
-                    tint = if (isEffectivelyVisible) Color.White else LumaColors.TextMuted,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-
-            // 2. Comfortable drag-to-reorder handle (⋮⋮)
-            Box(
-                modifier = Modifier
-                    .width(30.dp)
+                    .width(22.dp)
                     .fillMaxHeight()
                     .pointerInput(layer.id) {
                         detectVerticalDragGestures(
@@ -849,128 +893,221 @@ private fun PhotoshopLayerRow(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(modifier = Modifier.size(width = 8.dp, height = 20.dp)) {
-                    val r = 1.2.dp.toPx()
-                    val x1 = size.width * 0.28f
-                    val x2 = size.width * 0.72f
-                    val dotColor = if (isDragging) Color(0xFF38BDF8) else Color(0xFF6B7280)
-                    for (row in 0 until 3) {
-                        val cy = size.height * (0.2f + row * 0.3f)
+                Canvas(modifier = Modifier.size(width = 8.dp, height = 22.dp)) {
+                    val r = 1.15.dp.toPx()
+                    val x1 = size.width * 0.25f
+                    val x2 = size.width * 0.75f
+                    val dotColor = if (isDragging) Color(0xFF38BDF8) else Color(0xFF7A808D)
+                    for (row in 0 until 4) {
+                        val cy = size.height * (0.14f + row * 0.24f)
                         drawCircle(dotColor, r, Offset(x1, cy))
                         drawCircle(dotColor, r, Offset(x2, cy))
                     }
                 }
             }
 
-            // 3. Progressive Right Indentation for Unlimited Nested Groups
             if (depth > 0) {
                 Row(
                     modifier = Modifier.padding(end = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     repeat(depth) {
                         Box(
                             modifier = Modifier
                                 .width(1.5.dp)
-                                .height(34.dp)
+                                .height(32.dp)
                                 .background(Color(0xFF3A4454))
                         )
                     }
                 }
             }
 
-            if (layer.isClippedToBelow) {
-                Icon(
-                    imageVector = LumaLabIcons.ClippingMask,
-                    contentDescription = "Clipped",
-                    tint = LumaColors.AccentBlue,
-                    modifier = Modifier.padding(end = 3.dp).size(12.dp)
-                )
-            }
-
-            // 4. Expand/Collapse Chevron + Folder Icon (Group) OR Thumbnail (Layer)
-            if (layer is GroupLayer) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clickable { onToggleGroupExpanded() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (layer.isExpanded) "▼" else "▶",
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 10.sp
+            // Middle: Dark bordered preview card (Text snippet OR checkerboard + thumbnail)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFF1A1B1F))
+                    .border(
+                        width = if (isSelected) 1.2.dp else 1.dp,
+                        color = if (isSelected) LumaColors.AccentBlue else Color(0xFF30323A),
+                        shape = RoundedCornerShape(4.dp)
                     )
-                }
-                Icon(
-                    imageVector = LumaLabIcons.FolderIcon,
-                    contentDescription = "Group",
-                    tint = Color(0xFFFBBF24),
-                    modifier = Modifier.size(20.dp)
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clipToBounds()
-                        .border(1.dp, if (isSelected) LumaColors.AccentBlue else Color(0xFF3A3A3A))
-                        .alpha(if (isEffectivelyVisible) 1f else 0.35f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF24262B)))
-                    val tb = thumbBitmap
-                    if (tb != null) {
-                        Image(bitmap = tb, contentDescription = layer.name, modifier = Modifier.fillMaxSize())
+                    .clipToBounds()
+                    .alpha(if (isEffectivelyVisible) 1f else 0.38f)
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                when (layer) {
+                    is GroupLayer -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (layer.isExpanded) "▼" else "▶",
+                                color = Color(0xFFCBD5E1),
+                                fontSize = 9.5.sp,
+                                modifier = Modifier.clickable { onToggleGroupExpanded() }.padding(2.dp)
+                            )
+                            Icon(
+                                imageVector = LumaLabIcons.FolderIcon,
+                                contentDescription = "Group",
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = layer.name,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    is TextLayer -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            if (layer.isClippedToBelow) {
+                                Icon(
+                                    imageVector = LumaLabIcons.ClippingMask,
+                                    contentDescription = "Clipped",
+                                    tint = LumaColors.AccentBlue,
+                                    modifier = Modifier.padding(end = 3.dp).size(11.dp)
+                                )
+                            }
+                            Text(
+                                text = layer.text.replace('\n', ' ').trim().ifBlank { layer.name },
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = if (layer.isBold) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    else -> {
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val cell = 6.dp.toPx()
+                            val cols = ((size.width / cell).toInt() + 1).coerceAtLeast(1)
+                            val rows = ((size.height / cell).toInt() + 1).coerceAtLeast(1)
+                            for (r in 0 until rows) {
+                                for (c in 0 until cols) {
+                                    if ((r + c) and 1 == 0) {
+                                        drawRect(
+                                            color = Color(0xFF23252C),
+                                            topLeft = Offset(c * cell, r * cell),
+                                            size = Size(cell, cell)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        val tb = thumbBitmap
+                        if (tb != null) {
+                            Image(
+                                bitmap = tb,
+                                contentDescription = layer.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(2.dp)
+                            )
+                        } else {
+                            Text(
+                                text = layer.name,
+                                color = Color(0xFFD6DAE2),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(4.dp))
 
-            // 5. Layer / Group Title (tap when selected to rename)
-            val displayTitle = when (layer) {
-                is TextLayer -> layer.name.takeIf { it.isNotBlank() && !it.startsWith("Text ") }
-                    ?: layer.text.replace('\n', ' ').ifBlank { layer.name }
-                else -> layer.name
-            }
-            Text(
-                text = displayTitle,
-                color = if (isSelected) Color.White else if (isEffectivelyVisible) Color(0xFFD6D6D6) else LumaColors.TextMuted,
-                fontSize = 11.5.sp,
-                fontWeight = if (layer is GroupLayer || isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-
-            // 6. Right: Minimal Lock indicator (ONLY when locked) OR Multi-Select checkbox
+            // Right: Normal Mode -> Lock (Red if locked) + Eye + Pencil OR Multi-Select -> Checkbox (White outline, Red check)
             if (multiSelectMode) {
                 Box(
                     modifier = Modifier
-                        .padding(end = 4.dp)
-                        .size(26.dp)
-                        .background(if (isChecked) LumaColors.SliderBlue else Color(0xFF161616))
-                        .border(1.5.dp, if (isChecked) Color.White else Color(0xFF666666))
+                        .size(28.dp)
                         .clickable(onClick = onToggleCheck),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isChecked) {
-                        Icon(LumaLabIcons.Check, "Selected", tint = Color.White, modifier = Modifier.size(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFF141418))
+                            .border(1.5.dp, Color.White, RoundedCornerShape(3.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isChecked) {
+                            Icon(
+                                imageVector = LumaLabIcons.Check,
+                                contentDescription = "Selected",
+                                tint = Color(0xFFEF4444),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
-            } else if (isEffectivelyLocked) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clickable(onClick = onToggleLock),
-                    contentAlignment = Alignment.Center
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    PixelLabIcon(
-                        resId = R.drawable.pl_layers_lock,
-                        contentDescription = "Locked",
-                        tint = if (layer.isLocked) Color(0xFFEF4444) else Color(0xFF94A3B8),
-                        modifier = Modifier.size(13.dp)
-                    )
+                    // 1. Lock button (Bright Red #EF4444 when locked)
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clickable(onClick = onToggleLock),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PixelLabIcon(
+                            resId = R.drawable.pl_layers_lock,
+                            contentDescription = "Lock",
+                            tint = if (layer.isLocked || isEffectivelyLocked) Color(0xFFEF4444) else Color(0xFFCBD5E1),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    // 2. Visibility Eye
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clickable(onClick = onToggleVisibility),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PixelLabIcon(
+                            resId = if (layer.isVisible) R.drawable.pl_visible_24 else R.drawable.pl_layers_hide,
+                            contentDescription = "Visibility",
+                            tint = if (isEffectivelyVisible) Color.White else LumaColors.TextMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    // 3. Edit (Pencil) -> compact popover menu
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clickable { showContextMenu = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PixelLabIcon(
+                            resId = R.drawable.pl_controls_edit,
+                            contentDescription = "Edit Layer",
+                            tint = Color(0xFFE2E8F0),
+                            modifier = Modifier.size(13.5.dp)
+                        )
+                    }
                 }
             }
         }
@@ -992,6 +1129,271 @@ private fun PhotoshopLayerRow(
             onToggleClippingMask = onToggleClippingMask,
             onDelete = onDelete
         )
+    }
+}
+
+/**
+ * PixelLab-style non-blocking Live Batch Bottom Dock bar (height ~118-136.dp, #000000 background,
+ * right vertical divider + large white ✓ confirm button). Keeps 100% of the canvas bright & visible!
+ */
+@Composable
+fun PixelLabBatchBottomBar(
+    mode: BatchToolMode,
+    layers: List<CanvasLayer>,
+    selectedIds: Set<String>,
+    onSwitchMode: (BatchToolMode) -> Unit,
+    onMove: (dx: Float, dy: Float) -> Unit,
+    onScale: (scaleFactor: Float) -> Unit,
+    onRotate: (deltaDeg: Float) -> Unit,
+    onAlignRelative: (h: Float?, v: Float?) -> Unit,
+    onOpacity: (opacity: Float) -> Unit,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val avgOpacity = remember(layers, selectedIds) {
+        val sel = layers.filter { it.id in selectedIds && it !is GroupLayer }
+        if (sel.isEmpty()) 1f else sel.map { it.opacity }.average().toFloat()
+    }
+    var moveStep by remember { mutableFloatStateOf(10f) }
+    var rotateDeg by remember(mode) { mutableFloatStateOf(0f) }
+    var scalePct by remember(mode) { mutableFloatStateOf(100f) }
+    var opacityPct by remember(mode) { mutableFloatStateOf((avgOpacity * 100f).coerceIn(0f, 100f)) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color.Black)
+            .navigationBarsPadding()
+            .animateContentSize()
+    ) {
+        FlatHDivider()
+        // Slim batch tool switcher strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0C0C0E))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(
+                BatchToolMode.POSITION to "Position",
+                BatchToolMode.REL_POS to "Rel Pos",
+                BatchToolMode.ROTATE to "Rotate",
+                BatchToolMode.REL_SIZE to "Rel Size",
+                BatchToolMode.OPACITY to "Opacity"
+            ).forEach { (tab, lbl) ->
+                val active = mode == tab
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (active) LumaColors.AccentBlue else Color(0xFF1A1B20))
+                        .border(1.dp, if (active) LumaColors.AccentBlue else Color(0xFF2D2F38), RoundedCornerShape(5.dp))
+                        .clickable { onSwitchMode(tab) }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = lbl,
+                        color = Color.White,
+                        fontSize = 10.5.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+            Text(
+                text = "${selectedIds.size} selected",
+                color = Color(0xFF94A3B8),
+                fontSize = 10.sp,
+                modifier = Modifier.padding(start = 4.dp)
+            )
+        }
+        FlatHDivider()
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 96.dp, max = 148.dp)
+                .background(Color.Black),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                when (mode) {
+                    BatchToolMode.ROTATE -> {
+                        PixelLabSlider(
+                            label = "Angle",
+                            value = rotateDeg,
+                            valueRange = -180f..180f,
+                            displayValue = "${rotateDeg.roundToInt()}°",
+                            nudgeStep = 1f,
+                            resetValue = 0f,
+                            allowUnboundedInput = true
+                        ) { nextDeg ->
+                            val delta = nextDeg - rotateDeg
+                            rotateDeg = nextDeg
+                            if (abs(delta) > 0.001f) {
+                                onRotate(delta)
+                            }
+                        }
+                    }
+                    BatchToolMode.REL_SIZE -> {
+                        PixelLabSlider(
+                            label = "size",
+                            value = scalePct,
+                            valueRange = 10f..300f,
+                            displayValue = "${scalePct.roundToInt()}%",
+                            nudgeStep = 2f,
+                            resetValue = 100f,
+                            allowUnboundedInput = true
+                        ) { nextPct ->
+                            val safeNext = nextPct.coerceAtLeast(1f)
+                            val ratio = safeNext / scalePct.coerceAtLeast(1f)
+                            scalePct = safeNext
+                            if (abs(ratio - 1f) > 0.0005f) {
+                                onScale(ratio)
+                            }
+                        }
+                    }
+                    BatchToolMode.POSITION -> {
+                        PixelLabSlider(
+                            label = "move by",
+                            value = moveStep,
+                            valueRange = 1f..50f,
+                            displayValue = "${moveStep.roundToInt()}px",
+                            nudgeStep = 1f,
+                            resetValue = 10f,
+                            allowUnboundedInput = true
+                        ) { moveStep = it.coerceAtLeast(0.5f) }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            RepeatArrowButton(LumaLabIcons.ArrowLeft, "Left", Modifier.weight(1f)) {
+                                onMove(-moveStep, 0f)
+                            }
+                            RepeatArrowButton(LumaLabIcons.ArrowRight, "Right", Modifier.weight(1f)) {
+                                onMove(moveStep, 0f)
+                            }
+                            RepeatArrowButton(LumaLabIcons.ArrowUp, "Up", Modifier.weight(1f)) {
+                                onMove(0f, -moveStep)
+                            }
+                            RepeatArrowButton(LumaLabIcons.ArrowDown, "Down", Modifier.weight(1f)) {
+                                onMove(0f, moveStep)
+                            }
+                        }
+                    }
+                    BatchToolMode.REL_POS -> {
+                        // Exact PixelLab 3-top + 3-bottom alignment buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BatchIconBtn(LumaLabIcons.AlignObjLeft, "Align Left", Modifier.weight(1f)) { onAlignRelative(0f, null) }
+                            BatchIconBtn(LumaLabIcons.AlignObjHCenter, "Align H Center", Modifier.weight(1f)) { onAlignRelative(0.5f, null) }
+                            BatchIconBtn(LumaLabIcons.AlignObjRight, "Align Right", Modifier.weight(1f)) { onAlignRelative(1f, null) }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BatchIconBtn(LumaLabIcons.AlignObjTop, "Align Top", Modifier.weight(1f)) { onAlignRelative(null, 0f) }
+                            BatchIconBtn(LumaLabIcons.AlignObjVCenter, "Align V Center", Modifier.weight(1f)) { onAlignRelative(null, 0.5f) }
+                            BatchIconBtn(LumaLabIcons.AlignObjBottom, "Align Bottom", Modifier.weight(1f)) { onAlignRelative(null, 1f) }
+                        }
+                    }
+                    BatchToolMode.OPACITY -> {
+                        PixelLabSlider(
+                            label = "Opacity",
+                            value = opacityPct,
+                            valueRange = 0f..100f,
+                            displayValue = "${opacityPct.roundToInt()}%",
+                            nudgeStep = 2f,
+                            resetValue = 100f,
+                            allowUnboundedInput = true
+                        ) { pct ->
+                            opacityPct = pct
+                            onOpacity((pct / 100f).coerceIn(0f, 1f))
+                        }
+                    }
+                    BatchToolMode.NONE -> Unit
+                }
+            }
+
+            FlatVDivider()
+            // Right-side vertical column: Large white ✓ confirm + compact ✕ cancel
+            Column(
+                modifier = Modifier
+                    .width(58.dp)
+                    .fillMaxHeight()
+                    .background(Color.Black),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clickable(onClick = onConfirm),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PixelLabIcon(R.drawable.pl_done, "Confirm", Color.White, Modifier.size(24.dp))
+                }
+                FlatHDivider()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .clickable(onClick = onCancel),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PixelLabIcon(R.drawable.pl_cancel, "Cancel", Color(0xFF94A3B8), Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RepeatArrowButton(
+    icon: ImageVector,
+    desc: String,
+    modifier: Modifier = Modifier,
+    onStep: () -> Unit
+) {
+    val curStep by rememberUpdatedState(onStep)
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF1A1B20))
+            .border(1.dp, Color(0xFF2E303A), RoundedCornerShape(6.dp))
+            .pointerInput(Unit) {
+                coroutineScope {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        curStep()
+                        val job = launch {
+                            delay(240L)
+                            while (true) {
+                                curStep()
+                                delay(55L)
+                            }
+                        }
+                        waitForUpOrCancellation()
+                        job.cancel()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -1120,20 +1522,41 @@ private fun DrawerBottomVectorBtn(
 }
 
 @Composable
-private fun BatchGridPopupBtn(
+private fun BatchCompactChip(
     @DrawableRes resId: Int,
-    desc: String,
+    label: String,
+    tint: Color = Color.White,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF1F2026))
+            .border(1.dp, Color(0xFF2E303B), RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        PixelLabIcon(resId, label, tint, Modifier.size(15.dp))
+        Text(label, color = tint, fontSize = 9.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun BatchIconBtn(icon: ImageVector, desc: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier = Modifier
-            .size(44.dp)
-            .background(Color(0xFF242424))
-            .border(1.dp, Color(0xFF3A3A3A))
+        modifier = modifier
+            .height(38.dp)
+            .widthIn(min = 42.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(Color(0xFF1A1B20))
+            .border(1.dp, Color(0xFF2E303A), RoundedCornerShape(5.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        PixelLabIcon(resId, desc, Color.White, Modifier.size(20.dp))
+        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -1149,128 +1572,4 @@ private fun LayerPopupItem(
         leadingIcon = { PixelLabIcon(resId, null, tint, Modifier.size(16.dp)) },
         onClick = onClick
     )
-}
-
-@Composable
-private fun BatchTransformMiniDialog(
-    panel: BatchActionPanel,
-    onDismiss: () -> Unit,
-    onMove: (Float, Float) -> Unit,
-    onScale: (Float) -> Unit,
-    onRotate: (Float) -> Unit,
-    onAlignRelative: (Float?, Float?) -> Unit
-) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0x99000000))
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            PixelLabDialogBox(modifier = Modifier.heightIn(max = 520.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val title = when (panel) {
-                        BatchActionPanel.ROTATE -> "Batch Rotate"
-                        BatchActionPanel.REL_SIZE -> "Batch Relative Size"
-                        BatchActionPanel.REL_POS -> "Batch Relative Position"
-                        BatchActionPanel.POSITION -> "Batch Position"
-                        else -> ""
-                    }
-                    Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Box(modifier = Modifier.size(26.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
-                        PixelLabIcon(R.drawable.pl_cancel, "Close", Color.White, Modifier.size(14.dp))
-                    }
-                }
-                FlatHDivider()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    when (panel) {
-                        BatchActionPanel.ROTATE -> {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                BatchIconTextChip(LumaLabIcons.Undo, "-15°") { onRotate(-15f) }
-                                BatchIconTextChip(LumaLabIcons.Undo, "-5°") { onRotate(-5f) }
-                                BatchIconTextChip(LumaLabIcons.Redo, "+5°") { onRotate(5f) }
-                                BatchIconTextChip(LumaLabIcons.Redo, "+15°") { onRotate(15f) }
-                            }
-                        }
-                        BatchActionPanel.REL_SIZE -> {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                BatchIconTextChip(LumaLabIcons.Minus, "-10%") { onScale(0.9f) }
-                                BatchIconTextChip(LumaLabIcons.Minus, "-2%") { onScale(0.98f) }
-                                BatchIconTextChip(LumaLabIcons.Add, "+2%") { onScale(1.02f) }
-                                BatchIconTextChip(LumaLabIcons.Add, "+10%") { onScale(1.1f) }
-                            }
-                        }
-                        BatchActionPanel.POSITION -> {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                BatchIconBtn(LumaLabIcons.ArrowLeft, "Left") { onMove(-20f, 0f) }
-                                BatchIconBtn(LumaLabIcons.ArrowUp, "Up") { onMove(0f, -20f) }
-                                BatchIconBtn(LumaLabIcons.ArrowDown, "Down") { onMove(0f, 20f) }
-                                BatchIconBtn(LumaLabIcons.ArrowRight, "Right") { onMove(20f, 0f) }
-                            }
-                        }
-                        BatchActionPanel.REL_POS -> {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                BatchIconBtn(LumaLabIcons.AlignLeft, "Align Left") { onAlignRelative(0f, null) }
-                                BatchIconBtn(LumaLabIcons.AlignCenter, "Center H") { onAlignRelative(0.5f, null) }
-                                BatchIconBtn(LumaLabIcons.AlignRight, "Align Right") { onAlignRelative(1f, null) }
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                BatchIconBtn(LumaLabIcons.ArrowUp, "Align Top") { onAlignRelative(null, 0f) }
-                                BatchIconBtn(LumaLabIcons.AlignJustify, "Center V") { onAlignRelative(null, 0.5f) }
-                                BatchIconBtn(LumaLabIcons.ArrowDown, "Align Bottom") { onAlignRelative(null, 1f) }
-                            }
-                        }
-                        BatchActionPanel.NONE -> Unit
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BatchIconBtn(icon: ImageVector, desc: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .background(LumaColors.SubtleBox)
-            .border(1.dp, LumaColors.Divider)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(20.dp))
-    }
-}
-
-@Composable
-private fun BatchIconTextChip(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .background(LumaColors.SubtleBox)
-            .border(1.dp, LumaColors.Divider)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(icon, label, tint = Color.White, modifier = Modifier.size(14.dp))
-        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    }
 }

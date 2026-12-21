@@ -87,6 +87,7 @@ enum class LayerBlendMode(val label: String, val category: BlendCategory) {
 }
 
 enum class FilterCategory(val label: String) {
+    METAL_GLASS_3D("3D Materials (70+)"),
     GLASS_LIQUID("Glass & Liquid"),
     ART_2D_3D("Art / 2D-3D"),
     BLUR("Blur"),
@@ -102,6 +103,147 @@ enum class FilterCategory(val label: String) {
     OTHER("Other")
 }
 
+enum class Material3DCategory(val label: String) {
+    METALS("Gold & Metal"),
+    WOOD("Wood & Bark"),
+    NATURE("Leaf & Nature"),
+    STONE("Stone & Marble"),
+    FIRE_RUST("Lava, Fire & Rust"),
+    GLASS_CRYSTAL("Glass, Ice & Gem"),
+    PUFFY_CARTOON("Balloon, Bubble & Clay"),
+    CLOUD_FABRIC("Cloud, Fur & Fabric"),
+    CYBER_NEON("Neon & Cyber"),
+    PAPER_ARCH("Paper & Plaster")
+}
+
+enum class Material3DType(
+    val label: String,
+    val category: Material3DCategory,
+    val defaultBevel: Float = 64f,
+    val defaultExtrusion: Float = 38f,
+    val defaultGloss: Float = 74f,
+    val defaultRoughness: Float = 24f,
+    val defaultScale: Float = 100f
+) {
+    // 1. METALS (16)
+    GOLD_24K("24K Luxury Gold", Material3DCategory.METALS, 64f, 42f, 82f, 12f, 100f),
+    GOLD_GLITTER("Glitter Gold", Material3DCategory.METALS, 60f, 36f, 88f, 36f, 120f),
+    GOLD_ROYAL_BEVEL("Royal Bevel Gold", Material3DCategory.METALS, 78f, 52f, 76f, 10f, 100f),
+    GOLD_MOLTEN("Molten Gold", Material3DCategory.METALS, 70f, 40f, 86f, 22f, 105f),
+    ROSE_GOLD("Rose Gold", Material3DCategory.METALS, 60f, 34f, 76f, 14f, 100f),
+    ANTIQUE_BRASS("Antique Brass", Material3DCategory.METALS, 64f, 40f, 54f, 38f, 110f),
+    CHROME_MIRROR("Mirror Chrome", Material3DCategory.METALS, 68f, 38f, 94f, 6f, 100f),
+    SILVER_BRUSHED("Brushed Silver", Material3DCategory.METALS, 56f, 34f, 68f, 28f, 115f),
+    LIQUID_MERCURY("Liquid Mercury", Material3DCategory.METALS, 74f, 36f, 92f, 18f, 100f),
+    DARK_TITANIUM("Dark Titanium", Material3DCategory.METALS, 62f, 44f, 70f, 24f, 100f),
+    ENGRAVED_SILVER("Engraved Silver", Material3DCategory.METALS, 74f, 46f, 62f, 32f, 105f),
+    PIANO_BLACK_3D("Piano Black 3D", Material3DCategory.METALS, 66f, 48f, 96f, 5f, 100f),
+    COPPER_BRONZE("Copper Bronze", Material3DCategory.METALS, 64f, 40f, 74f, 22f, 100f),
+    ESPORTS_RED_CHROME("Esports Red Chrome", Material3DCategory.METALS, 76f, 56f, 90f, 10f, 100f),
+    ESPORTS_BLUE_CHROME("Esports Blue Chrome", Material3DCategory.METALS, 76f, 56f, 90f, 10f, 100f),
+    PORCELAIN_GOLD_RIM("Porcelain Gold Rim", Material3DCategory.METALS, 68f, 40f, 84f, 8f, 100f),
+
+    // 2. WOOD & BARK (6)
+    WOOD_NATURAL_OAK("Natural Oak Wood", Material3DCategory.WOOD, 58f, 48f, 32f, 48f, 110f),
+    WOOD_DARK_WALNUT("Dark Walnut", Material3DCategory.WOOD, 60f, 50f, 46f, 40f, 105f),
+    WOOD_AGED_BARK("Aged Tree Bark", Material3DCategory.WOOD, 68f, 56f, 18f, 76f, 120f),
+    WOOD_POLISHED_MAHOGANY("Polished Mahogany", Material3DCategory.WOOD, 62f, 44f, 72f, 22f, 100f),
+    WOOD_CHARRED("Charred Timber", Material3DCategory.WOOD, 66f, 54f, 24f, 68f, 115f),
+    WOOD_BAMBOO("Bamboo Cane", Material3DCategory.WOOD, 54f, 38f, 48f, 30f, 125f),
+
+    // 3. LEAF & NATURE (6)
+    LEAF_TROPICAL_GREEN("Tropical Leaf", Material3DCategory.NATURE, 56f, 28f, 58f, 32f, 110f),
+    MOSS_FOREST_STONE("Forest Moss Rock", Material3DCategory.NATURE, 68f, 52f, 22f, 74f, 120f),
+    GRASS_TURF("Lush Grass Turf", Material3DCategory.NATURE, 62f, 42f, 20f, 78f, 130f),
+    FLORAL_PETAL("Silk Rose Petal", Material3DCategory.NATURE, 58f, 24f, 44f, 20f, 100f),
+    HONEY_AMBER("Golden Honey", Material3DCategory.NATURE, 72f, 28f, 92f, 10f, 100f),
+    GLOSSY_BERRY_FRUIT("Glossy Berry", Material3DCategory.NATURE, 74f, 34f, 88f, 22f, 115f),
+
+    // 4. STONE & MARBLE (7)
+    STONE_GRANITE("Speckled Granite", Material3DCategory.STONE, 70f, 54f, 30f, 64f, 120f),
+    STONE_CLIFF_CARVED("Carved Cliff Stone", Material3DCategory.STONE, 76f, 62f, 18f, 78f, 115f),
+    MARBLE_WHITE_CARRARA("Carrara White Marble", Material3DCategory.STONE, 60f, 40f, 76f, 18f, 100f),
+    MARBLE_BLACK_GOLD("Black & Gold Marble", Material3DCategory.STONE, 62f, 44f, 82f, 16f, 100f),
+    ANCIENT_SANDSTONE("Ancient Sandstone", Material3DCategory.STONE, 68f, 56f, 14f, 70f, 115f),
+    MOSSY_RUINS_GLOW("Mossy Ruins Glow", Material3DCategory.STONE, 72f, 58f, 42f, 72f, 115f),
+    GOLD_VEIN_ROCK("Gold Vein Obsidian", Material3DCategory.STONE, 70f, 54f, 68f, 54f, 110f),
+
+    // 5. LAVA, FIRE & RUST (5)
+    VOLCANIC_MAGMA_LAVA("Volcanic Magma Lava", Material3DCategory.FIRE_RUST, 70f, 54f, 54f, 72f, 115f),
+    BLAZING_FLAME("Blazing Inferno", Material3DCategory.FIRE_RUST, 64f, 36f, 76f, 58f, 110f),
+    SCORCHED_IRON_EMBERS("Scorched Iron Embers", Material3DCategory.FIRE_RUST, 68f, 52f, 46f, 66f, 115f),
+    RUSTED_METAL_BLOCK("Rusted Iron Block", Material3DCategory.FIRE_RUST, 66f, 56f, 22f, 78f, 125f),
+    NEON_MAGMA("Plasma Neon Magma", Material3DCategory.FIRE_RUST, 68f, 48f, 82f, 60f, 110f),
+
+    // 6. GLASS, ICE & GEM (9)
+    GLASS_3D_CLEAR("Clear 3D Glass", Material3DCategory.GLASS_CRYSTAL, 66f, 28f, 88f, 8f, 100f),
+    GLASS_3D_PRISM("Holo Prism Glass", Material3DCategory.GLASS_CRYSTAL, 70f, 30f, 92f, 10f, 100f),
+    WATER_SPLASH_LIQUID("Liquid Water Drop", Material3DCategory.GLASS_CRYSTAL, 78f, 22f, 94f, 12f, 100f),
+    ICE_FROSTED_GLACIER("Frosted Glacier Ice", Material3DCategory.GLASS_CRYSTAL, 62f, 34f, 76f, 38f, 110f),
+    CRYSTAL_AMETHYST_PURPLE("Amethyst Crystal", Material3DCategory.GLASS_CRYSTAL, 76f, 44f, 94f, 14f, 115f),
+    GEM_DIAMOND_FACET("Diamond Facet", Material3DCategory.GLASS_CRYSTAL, 80f, 42f, 98f, 8f, 120f),
+    GEM_EMERALD("Emerald Gem", Material3DCategory.GLASS_CRYSTAL, 76f, 42f, 94f, 10f, 115f),
+    GEM_RUBY("Crimson Ruby Gem", Material3DCategory.GLASS_CRYSTAL, 76f, 42f, 94f, 10f, 115f),
+    GLASS_3D_TINTED("Tinted Gloss Glass", Material3DCategory.GLASS_CRYSTAL, 66f, 30f, 86f, 10f, 100f),
+
+    // 7. BALLOON, BUBBLE & CLAY (6)
+    BALLOON_FOIL_PINK("Foil Balloon Pink", Material3DCategory.PUFFY_CARTOON, 84f, 26f, 94f, 12f, 100f),
+    BALLOON_PASTEL_BUBBLE("Pastel Bubble 3D", Material3DCategory.PUFFY_CARTOON, 82f, 22f, 84f, 6f, 100f),
+    JELLY_GLOSSY_3D("Glossy Gummy Jelly", Material3DCategory.PUFFY_CARTOON, 80f, 28f, 96f, 4f, 100f),
+    SOFT_3D_CLAY("Soft 3D Clay", Material3DCategory.PUFFY_CARTOON, 74f, 36f, 36f, 16f, 100f),
+    CARTOON_COMIC_3D("Cartoon Comic 3D", Material3DCategory.PUFFY_CARTOON, 72f, 52f, 64f, 8f, 100f),
+    GLOSSY_GREEN_BUBBLE("Slime Green Bubble", Material3DCategory.PUFFY_CARTOON, 82f, 24f, 94f, 6f, 100f),
+
+    // 8. CLOUD, FUR & FABRIC (6)
+    FLUFFY_SKY_CLOUD("Fluffy Sky Cloud", Material3DCategory.CLOUD_FABRIC, 82f, 30f, 18f, 44f, 110f),
+    PLUSH_PURPLE_FUR("Plush Purple Fur", Material3DCategory.CLOUD_FABRIC, 74f, 36f, 28f, 82f, 130f),
+    VELVET_SUEDE("Royal Velvet Suede", Material3DCategory.CLOUD_FABRIC, 62f, 32f, 34f, 48f, 120f),
+    STITCHED_LEATHER("Stitched Leather", Material3DCategory.CLOUD_FABRIC, 64f, 40f, 42f, 56f, 125f),
+    DENIM_WOVEN("Woven Blue Denim", Material3DCategory.CLOUD_FABRIC, 54f, 36f, 20f, 64f, 130f),
+    KNITTED_WOOL("Warm Knitted Wool", Material3DCategory.CLOUD_FABRIC, 66f, 38f, 16f, 72f, 125f),
+
+    // 9. NEON & CYBER (6)
+    NEON_CHROME_PINK_CYAN("Synthwave Neon Chrome", Material3DCategory.CYBER_NEON, 68f, 42f, 94f, 10f, 100f),
+    TECH_BLUE_METALLIC("Cyber Tech Metallic", Material3DCategory.CYBER_NEON, 72f, 48f, 88f, 18f, 110f),
+    CARBON_FIBER_3D("3D Carbon Fiber", Material3DCategory.CYBER_NEON, 62f, 44f, 72f, 42f, 130f),
+    HOLOGRAPHIC_FOIL("Holographic Rainbow Foil", Material3DCategory.CYBER_NEON, 64f, 36f, 96f, 14f, 115f),
+    OBSIDIAN_GOLD_RIM("Obsidian Gold Rim", Material3DCategory.CYBER_NEON, 74f, 50f, 86f, 14f, 100f),
+    ACID_TOXIC_GLOW("Toxic Acid Glow", Material3DCategory.CYBER_NEON, 68f, 44f, 88f, 36f, 115f),
+
+    // 10. PAPER & PLASTER (4)
+    MATTE_WHITE_EMBOSS("Matte Paper Emboss", Material3DCategory.PAPER_ARCH, 64f, 32f, 16f, 22f, 100f),
+    BRUTALIST_CONCRETE("Brutalist Concrete", Material3DCategory.PAPER_ARCH, 68f, 58f, 14f, 66f, 115f),
+    TERRACOTTA_BRICK("Terracotta Brick", Material3DCategory.PAPER_ARCH, 66f, 54f, 18f, 62f, 120f),
+    CHALK_PASTEL_MATTE("Pastel Chalk Matte", Material3DCategory.PAPER_ARCH, 58f, 34f, 10f, 58f, 115f);
+
+    fun usesBackdropRefraction(): Boolean = when (this) {
+        GLASS_3D_CLEAR,
+        GLASS_3D_PRISM,
+        WATER_SPLASH_LIQUID,
+        ICE_FROSTED_GLACIER,
+        CRYSTAL_AMETHYST_PURPLE,
+        GEM_DIAMOND_FACET,
+        GEM_EMERALD,
+        GEM_RUBY,
+        GLASS_3D_TINTED -> true
+        else -> false
+    }
+}
+
+@Immutable
+data class Material3DConfig(
+    val enabled: Boolean = false,
+    val material: Material3DType = Material3DType.GOLD_24K,
+    val bevelDepth: Float = 64f,          // 0..100 (unbounded supported)
+    val extrusionDepth: Float = 38f,      // 0..100 (unbounded supported)
+    val glossShine: Float = 74f,          // 0..100
+    val textureScale: Float = 100f,       // 10..300%
+    val surfaceRoughness: Float = 24f,    // 0..100
+    val lightAngle: Float = 45f,          // 0..360°
+    val tintHueShift: Float = 0f,         // -180..180°
+    val preserveImageDetail: Float = 35f  // 0..100%
+)
+
 enum class PhotoshopFilterType(
     val label: String,
     val category: FilterCategory,
@@ -110,6 +252,21 @@ enum class PhotoshopFilterType(
     val defaultP1: Float = 50f,
     val defaultP2: Float = 50f
 ) {
+    // 3D Metal & Glass Suite (14): 3D Gold (5), 3D Silver & Chrome (5), 3D Glass & Crystal (4)
+    GOLD_24K_LUXURY("24K Luxury Gold", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 62f, 75f),
+    GOLD_LIQUID_MOLTEN("Liquid Molten Gold", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 68f, 82f),
+    GOLD_BEVELED_CINEMA("Beveled Cinema Gold", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 78f, 72f),
+    GOLD_ROSE("Rose Gold", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 58f, 70f),
+    GOLD_ANTIQUE_BRASS("Antique Brass", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 64f, 52f),
+    CHROME_MIRROR("Mirror Chrome", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 66f, 88f),
+    SILVER_BRUSHED_STEEL("Brushed Steel", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 55f, 64f),
+    SILVER_LIQUID_MERCURY("Liquid Mercury", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 72f, 90f),
+    SILVER_DARK_TITANIUM("Dark Titanium", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 62f, 68f),
+    SILVER_ENGRAVED_STONE("Engraved Silver", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 74f, 55f),
+    GLASS_3D_CRYSTAL("Clear 3D Glass", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 64f, 82f),
+    GLASS_3D_HOLO_PRISM("Holo Prism Glass", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 68f, 85f),
+    GLASS_3D_FROSTED_ICE("Frosted Ice Glass", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 58f, 65f),
+    GLASS_3D_TINTED_GLOSS("Glossy Tinted 3D Glass", FilterCategory.METAL_GLASS_3D, "Depth/Bevel", "Shine/Gloss", 65f, 80f),
     // Glass & Liquid Suite (9)
     LIQUID_GLASS("Liquid Lens", FilterCategory.GLASS_LIQUID, "Refraction", "Frost", 58f, 18f),
     BEVELED_GLASS_CARD("Beveled Card", FilterCategory.GLASS_LIQUID, "Frost Blur", "Bevel Rim", 26f, 68f),
@@ -210,7 +367,26 @@ enum class PhotoshopFilterType(
     HIGH_PASS("High Pass", FilterCategory.OTHER, "Radius", null, 35f, 50f),
     MINIMUM("Minimum", FilterCategory.OTHER, "Radius", null, 35f, 50f),
     MAXIMUM("Maximum", FilterCategory.OTHER, "Radius", null, 35f, 50f),
-    OFFSET_FILTER("Offset", FilterCategory.OTHER, "Horizontal", "Vertical", 25f, 25f)
+    OFFSET_FILTER("Offset", FilterCategory.OTHER, "Horizontal", "Vertical", 25f, 25f),
+    MATERIAL_3D("3D Material Studio", FilterCategory.METAL_GLASS_3D, "Bevel", "Gloss", 64f, 74f);
+
+    fun toMaterial3DType(): Material3DType? = when (this) {
+        GOLD_24K_LUXURY -> Material3DType.GOLD_24K
+        GOLD_LIQUID_MOLTEN -> Material3DType.GOLD_MOLTEN
+        GOLD_BEVELED_CINEMA -> Material3DType.GOLD_ROYAL_BEVEL
+        GOLD_ROSE -> Material3DType.ROSE_GOLD
+        GOLD_ANTIQUE_BRASS -> Material3DType.ANTIQUE_BRASS
+        CHROME_MIRROR -> Material3DType.CHROME_MIRROR
+        SILVER_BRUSHED_STEEL -> Material3DType.SILVER_BRUSHED
+        SILVER_LIQUID_MERCURY -> Material3DType.LIQUID_MERCURY
+        SILVER_DARK_TITANIUM -> Material3DType.DARK_TITANIUM
+        SILVER_ENGRAVED_STONE -> Material3DType.ENGRAVED_SILVER
+        GLASS_3D_CRYSTAL -> Material3DType.GLASS_3D_CLEAR
+        GLASS_3D_HOLO_PRISM -> Material3DType.GLASS_3D_PRISM
+        GLASS_3D_FROSTED_ICE -> Material3DType.ICE_FROSTED_GLACIER
+        GLASS_3D_TINTED_GLOSS -> Material3DType.GLASS_3D_TINTED
+        else -> null
+    }
 }
 
 @Immutable
@@ -268,7 +444,8 @@ data class PhotoshopFilterConfig(
     val focusWindowW: Float = 0.72f,
     val focusWindowH: Float = 0.24f,
     val focusWindowFeather: Float = 18f,
-    val stack: List<FilterStackEntry> = emptyList()
+    val stack: List<FilterStackEntry> = emptyList(),
+    val material3d: Material3DConfig = Material3DConfig()
 ) {
     fun resolvedStack(): List<FilterStackEntry> {
         if (stack.isNotEmpty()) return stack
@@ -295,9 +472,37 @@ data class PhotoshopFilterConfig(
         )
     }
 
-    fun isActive(): Boolean = stack.isNotEmpty() || filterType != null || liquifyOps.isNotEmpty()
+    fun isActive(): Boolean = stack.isNotEmpty() || filterType != null || liquifyOps.isNotEmpty() || material3d.enabled
     fun isEffectActive(type: PhotoshopFilterType): Boolean = resolvedStack().any { it.filterType == type }
-    fun isGlassLiquid(): Boolean = resolvedStack().any { it.filterType.category == FilterCategory.GLASS_LIQUID }
+    fun isGlassLiquid(): Boolean = resolvedStack().any {
+        it.filterType.category == FilterCategory.GLASS_LIQUID ||
+            it.filterType == PhotoshopFilterType.GLASS_3D_CRYSTAL ||
+            it.filterType == PhotoshopFilterType.GLASS_3D_HOLO_PRISM ||
+            it.filterType == PhotoshopFilterType.GLASS_3D_FROSTED_ICE ||
+            it.filterType == PhotoshopFilterType.GLASS_3D_TINTED_GLOSS
+    } || (material3d.enabled && material3d.material.usesBackdropRefraction())
+
+    fun withMaterial3D(mat: Material3DType?): PhotoshopFilterConfig {
+        if (mat == null) {
+            val cleaned = resolvedStack().filterNot { it.filterType.category == FilterCategory.METAL_GLASS_3D }
+            return syncTopFrom(cleaned, cleaned.lastOrNull()).copy(material3d = material3d.copy(enabled = false))
+        }
+        val cleaned = resolvedStack().filterNot { it.filterType.category == FilterCategory.METAL_GLASS_3D }
+        return syncTopFrom(cleaned, cleaned.lastOrNull()).copy(
+            material3d = Material3DConfig(
+                enabled = true,
+                material = mat,
+                bevelDepth = mat.defaultBevel,
+                extrusionDepth = mat.defaultExtrusion,
+                glossShine = mat.defaultGloss,
+                textureScale = mat.defaultScale,
+                surfaceRoughness = mat.defaultRoughness,
+                lightAngle = material3d.lightAngle,
+                tintHueShift = 0f,
+                preserveImageDetail = material3d.preserveImageDetail
+            )
+        )
+    }
 
     fun activeEditEntry(): FilterStackEntry? {
         val list = resolvedStack()
@@ -1754,6 +1959,7 @@ enum class ExportFormat(
     HEIF("HEIF", "heif", "image/heif", ExportCategory.IMAGE),
 
     PDF("PDF", "pdf", "application/pdf", ExportCategory.VECTOR_PRINT),
+    CMYK_PDF("PDF (CMYK)", "pdf", "application/pdf", ExportCategory.VECTOR_PRINT),
     SVG("SVG", "svg", "image/svg+xml", ExportCategory.VECTOR_PRINT),
     EPS("EPS", "eps", "application/postscript", ExportCategory.VECTOR_PRINT),
     AI("AI", "ai", "application/postscript", ExportCategory.VECTOR_PRINT),

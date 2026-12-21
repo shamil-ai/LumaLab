@@ -90,26 +90,33 @@ object OpenCvEraseEngine {
         ctrlPt: PointF? = null,
         stampCache: BrushStampCache? = null
     ) {
+        if (workingBitmap.isRecycled || !workingBitmap.isMutable) return
         val w = workingBitmap.width
         val h = workingBitmap.height
-        val (dim, stamp) = stampCache?.getOrBuild(brushRadiusPx, featherFrac)
-            ?: createRadialBrushMask(brushRadiusPx, featherFrac)
+        if (w <= 0 || h <= 0 || originalPixels.size < w * h || alphaMask.size < w * h) return
+        if (!currPt.x.isFinite() || !currPt.y.isFinite()) return
+        val safePrev = prevPt?.takeIf { it.x.isFinite() && it.y.isFinite() }
+        val safeRadius = if (brushRadiusPx.isFinite()) brushRadiusPx.coerceIn(1f, 512f) else 16f
+        val safeFeather = if (featherFrac.isFinite()) featherFrac.coerceIn(0f, 1f) else 0.5f
+        val (dim, stamp) = stampCache?.getOrBuild(safeRadius, safeFeather)
+            ?: createRadialBrushMask(safeRadius, safeFeather)
         val half = dim / 2
 
-        val stepDist = maxOf(1f, brushRadiusPx * 0.12f)
-        val centers = if (prevPt == null) {
+        val stepDist = maxOf(1f, safeRadius * 0.12f)
+        val centers = if (safePrev == null) {
             listOf(currPt)
         } else {
-            val qCtrl = ctrlPt ?: PointF((prevPt.x + currPt.x) * 0.5f, (prevPt.y + currPt.y) * 0.5f)
-            val approxLen = hypot(qCtrl.x - prevPt.x, qCtrl.y - prevPt.y) +
+            val qCtrl = ctrlPt?.takeIf { it.x.isFinite() && it.y.isFinite() }
+                ?: PointF((safePrev.x + currPt.x) * 0.5f, (safePrev.y + currPt.y) * 0.5f)
+            val approxLen = hypot(qCtrl.x - safePrev.x, qCtrl.y - safePrev.y) +
                 hypot(currPt.x - qCtrl.x, currPt.y - qCtrl.y)
             val steps = ceil(approxLen / stepDist).toInt().coerceIn(1, 240)
             List(steps) { i ->
                 val t = (i + 1).toFloat() / steps
                 val u = 1f - t
                 PointF(
-                    u * u * prevPt.x + 2f * u * t * qCtrl.x + t * t * currPt.x,
-                    u * u * prevPt.y + 2f * u * t * qCtrl.y + t * t * currPt.y
+                    u * u * safePrev.x + 2f * u * t * qCtrl.x + t * t * currPt.x,
+                    u * u * safePrev.y + 2f * u * t * qCtrl.y + t * t * currPt.y
                 )
             }
         }
@@ -120,12 +127,14 @@ object OpenCvEraseEngine {
         var maxDirtyY = 0
 
         for (c in centers) {
+            if (!c.x.isFinite() || !c.y.isFinite()) continue
             val cx = c.x.roundToInt()
             val cy = c.y.roundToInt()
-            val x0 = (cx - half).coerceIn(0, w - 1)
-            val y0 = (cy - half).coerceIn(0, h - 1)
-            val x1 = (cx - half + dim - 1).coerceIn(0, w - 1)
-            val y1 = (cy - half + dim - 1).coerceIn(0, h - 1)
+            val x0 = maxOf(0, cx - half)
+            val y0 = maxOf(0, cy - half)
+            val x1 = minOf(w - 1, cx - half + dim - 1)
+            val y1 = minOf(h - 1, cy - half + dim - 1)
+            if (x0 > x1 || y0 > y1) continue
             if (x0 < minDirtyX) minDirtyX = x0
             if (y0 < minDirtyY) minDirtyY = y0
             if (x1 > maxDirtyX) maxDirtyX = x1
@@ -133,10 +142,12 @@ object OpenCvEraseEngine {
 
             for (py in y0..y1) {
                 val sy = py - (cy - half)
+                if (sy !in 0 until dim) continue
                 val maskRow = py * w
                 val stampRow = sy * dim
                 for (px in x0..x1) {
                     val sx = px - (cx - half)
+                    if (sx !in 0 until dim) continue
                     val sw = stamp[stampRow + sx]
                     if (sw <= 0.002f) continue
                     val idx = maskRow + px

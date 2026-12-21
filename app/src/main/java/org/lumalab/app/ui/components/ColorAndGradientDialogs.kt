@@ -13,7 +13,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -67,6 +69,54 @@ data class EyedropperSource(
  * - 3 full-width horizontal gradient bars: Hue/Saturation tint, Brightness/Value, Checkered Alpha
  * - Bottom-right CANCEL / OK
  */
+private enum class ColorPickerMode(val label: String) {
+    HSV_WHEEL("HSV Wheel"),
+    RGB("RGB"),
+    CMYK("CMYK Print")
+}
+
+private fun rgbToCmyk(rInt: Int, gInt: Int, bInt: Int): FloatArray {
+    val r = rInt.coerceIn(0, 255) / 255f
+    val g = gInt.coerceIn(0, 255) / 255f
+    val b = bInt.coerceIn(0, 255) / 255f
+    val k = 1f - maxOf(r, maxOf(g, b))
+    if (k >= 0.999f) return floatArrayOf(0f, 0f, 0f, 100f)
+    val denom = (1f - k).coerceAtLeast(1e-4f)
+    val c = ((1f - r - k) / denom).coerceIn(0f, 1f) * 100f
+    val m = ((1f - g - k) / denom).coerceIn(0f, 1f) * 100f
+    val y = ((1f - b - k) / denom).coerceIn(0f, 1f) * 100f
+    return floatArrayOf(c, m, y, k * 100f)
+}
+
+private fun cmykToArgbInt(cPct: Float, mPct: Float, yPct: Float, kPct: Float, alphaFraction: Float): Int {
+    val c = (cPct / 100f).coerceIn(0f, 1f)
+    val m = (mPct / 100f).coerceIn(0f, 1f)
+    val y = (yPct / 100f).coerceIn(0f, 1f)
+    val k = (kPct / 100f).coerceIn(0f, 1f)
+    val r = ((1f - c) * (1f - k) * 255f).roundToInt().coerceIn(0, 255)
+    val g = ((1f - m) * (1f - k) * 255f).roundToInt().coerceIn(0, 255)
+    val b = ((1f - y) * (1f - k) * 255f).roundToInt().coerceIn(0, 255)
+    val a = (alphaFraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+    return AndroidColor.argb(a, r, g, b)
+}
+
+/** Approximates SWOP/FOGRA offset print gamut from CMYK ink coverage. */
+private fun simulateCmykPrintPreview(cPct: Float, mPct: Float, yPct: Float, kPct: Float, alphaFraction: Float): Int {
+    val c = (cPct / 100f).coerceIn(0f, 1f)
+    val m = (mPct / 100f).coerceIn(0f, 1f)
+    val y = (yPct / 100f).coerceIn(0f, 1f)
+    val k = (kPct / 100f).coerceIn(0f, 1f)
+    // Simulate coated paper absorption & subtractive ink impurities (warm paper base + ink cross-absorption)
+    val cMat = 0.88f * c + 0.08f * m + 0.02f * y
+    val mMat = 0.06f * c + 0.86f * m + 0.07f * y
+    val yMat = 0.03f * c + 0.08f * m + 0.88f * y
+    val r = ((1f - cMat.coerceIn(0f, 1f)) * (1f - k * 0.94f) * 250f).roundToInt().coerceIn(12, 250)
+    val g = ((1f - mMat.coerceIn(0f, 1f)) * (1f - k * 0.94f) * 249f).roundToInt().coerceIn(12, 249)
+    val b = ((1f - yMat.coerceIn(0f, 1f)) * (1f - k * 0.94f) * 245f).roundToInt().coerceIn(12, 245)
+    val a = (alphaFraction.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+    return AndroidColor.argb(a, r, g, b)
+}
+
 @Composable
 fun CustomColorPickerDialog(
     initialColor: Int,
@@ -82,6 +132,7 @@ fun CustomColorPickerDialog(
     var sat by remember { mutableFloatStateOf(initHsv[1]) }
     var bri by remember { mutableFloatStateOf(initHsv[2]) }
     var alpha by remember { mutableFloatStateOf(((initialColor ushr 24) and 0xFF) / 255f) }
+    var pickerMode by remember { mutableStateOf(ColorPickerMode.HSV_WHEEL) }
 
     val currentColor = remember(hue, sat, bri, alpha) {
         val aInt = (alpha * 255f).roundToInt().coerceIn(0, 255)
@@ -92,12 +143,36 @@ fun CustomColorPickerDialog(
     val rInt = (currentColor ushr 16) and 0xFF
     val gInt = (currentColor ushr 8) and 0xFF
     val bInt = currentColor and 0xFF
+    val cmykVals = remember(rInt, gInt, bInt) { rgbToCmyk(rInt, gInt, bInt) }
+    val printGamutColor = remember(cmykVals[0], cmykVals[1], cmykVals[2], cmykVals[3], alpha) {
+        simulateCmykPrintPreview(cmykVals[0], cmykVals[1], cmykVals[2], cmykVals[3], alpha)
+    }
+
+    fun applyArgb(argb: Int) {
+        val arr = FloatArray(3)
+        AndroidColor.colorToHSV(argb, arr)
+        hue = arr[0]; sat = arr[1]; bri = arr[2]
+        alpha = ((argb ushr 24) and 0xFF) / 255f
+    }
+
     val hexPart = if (aInt < 255) {
         String.format(Locale.US, "#%02X%02X%02X%02X", aInt, rInt, gInt, bInt)
     } else {
         String.format(Locale.US, "#%02X%02X%02X", rInt, gInt, bInt)
     }
-    val readoutText = "$hexPart - ($aInt,$rInt,$gInt,$bInt)"
+    val readoutText = if (pickerMode == ColorPickerMode.CMYK) {
+        String.format(
+            Locale.US,
+            "CMYK(%d%%, %d%%, %d%%, %d%%) • %s",
+            cmykVals[0].roundToInt(),
+            cmykVals[1].roundToInt(),
+            cmykVals[2].roundToInt(),
+            cmykVals[3].roundToInt(),
+            hexPart
+        )
+    } else {
+        "$hexPart - ($aInt,$rInt,$gInt,$bInt)"
+    }
 
     var showHexInputDialog by remember { mutableStateOf(false) }
     var showEyedropper by remember { mutableStateOf(false) }
@@ -116,6 +191,7 @@ fun CustomColorPickerDialog(
 
     LumaFullScreenScaffoldOverlay(
         onBack = onDismiss,
+        confirmOnBack = true,
         containerColor = LumaColors.PureBlack,
         topBar = {
             Column(
@@ -125,17 +201,67 @@ fun CustomColorPickerDialog(
                     .padding(horizontal = 16.dp)
             ) {
                 Spacer(modifier = Modifier.height(4.dp))
-                // Top centered live color preview circle (40.dp, 1.dp #555555 border)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .border(1.dp, Color(0xFF555555), CircleShape)
+                // Top centered live color preview circle (+ Print-Gamut preview circle when CMYK active)
+                Row(
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawCheckerboard(8.dp.toPx())
-                        drawCircle(Color(currentColor))
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, Color(0xFF555555), CircleShape)
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawCheckerboard(8.dp.toPx())
+                            drawCircle(Color(currentColor))
+                        }
+                    }
+                    if (pickerMode == ColorPickerMode.CMYK) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .border(1.dp, Color(0xFF38BDF8), CircleShape)
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawCheckerboard(6.dp.toPx())
+                                    drawCircle(Color(printGamutColor))
+                                }
+                            }
+                            Text("Print Gamut", color = Color(0xFF94A3B8), fontSize = 9.sp)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                // Mode Tabs: HSV Wheel | RGB | CMYK Print
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF121215), RoundedCornerShape(6.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ColorPickerMode.entries.forEach { m ->
+                        val active = pickerMode == m
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (active) Color(0xFF2680EB) else Color.Transparent)
+                                .clickable { pickerMode = m }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = m.label,
+                                color = if (active) Color.White else Color(0xFF94A3B8),
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -202,24 +328,26 @@ fun CustomColorPickerDialog(
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ColorPickerGradientBar(
-                    fraction = sat,
-                    colors = listOf(Color.White, pureHueColor),
-                    checkered = false,
-                    onFractionChange = { sat = it }
-                )
-                ColorPickerGradientBar(
-                    fraction = bri,
-                    colors = listOf(Color.Black, fullBriColor),
-                    checkered = false,
-                    onFractionChange = { bri = it }
-                )
-                ColorPickerGradientBar(
-                    fraction = alpha,
-                    colors = listOf(Color.Transparent, opaqueColor),
-                    checkered = true,
-                    onFractionChange = { alpha = it }
-                )
+                if (pickerMode == ColorPickerMode.HSV_WHEEL) {
+                    ColorPickerGradientBar(
+                        fraction = sat,
+                        colors = listOf(Color.White, pureHueColor),
+                        checkered = false,
+                        onFractionChange = { sat = it }
+                    )
+                    ColorPickerGradientBar(
+                        fraction = bri,
+                        colors = listOf(Color.Black, fullBriColor),
+                        checkered = false,
+                        onFractionChange = { bri = it }
+                    )
+                    ColorPickerGradientBar(
+                        fraction = alpha,
+                        colors = listOf(Color.Transparent, opaqueColor),
+                        checkered = true,
+                        onFractionChange = { alpha = it }
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -248,22 +376,168 @@ fun CustomColorPickerDialog(
             }
         }
     ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            val wheelDim = minOf(maxWidth, maxHeight)
-            HueSaturationWheel(
-                hue = hue,
-                sat = sat,
-                onPick = { h, s ->
-                    hue = h
-                    sat = s
-                },
-                modifier = Modifier.size(wheelDim)
-            )
+        when (pickerMode) {
+            ColorPickerMode.HSV_WHEEL -> {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val wheelDim = minOf(maxWidth, maxHeight)
+                    HueSaturationWheel(
+                        hue = hue,
+                        sat = sat,
+                        onPick = { h, s ->
+                            hue = h
+                            sat = s
+                        },
+                        modifier = Modifier.size(wheelDim)
+                    )
+                }
+            }
+            ColorPickerMode.RGB -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PixelLabSlider(
+                        label = "Red (R)",
+                        value = rInt.toFloat(),
+                        valueRange = 0f..255f,
+                        displayValue = "$rInt",
+                        nudgeStep = 1f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        applyArgb(AndroidColor.argb(aInt, v.roundToInt().coerceIn(0, 255), gInt, bInt))
+                    }
+                    PixelLabSlider(
+                        label = "Green (G)",
+                        value = gInt.toFloat(),
+                        valueRange = 0f..255f,
+                        displayValue = "$gInt",
+                        nudgeStep = 1f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        applyArgb(AndroidColor.argb(aInt, rInt, v.roundToInt().coerceIn(0, 255), bInt))
+                    }
+                    PixelLabSlider(
+                        label = "Blue (B)",
+                        value = bInt.toFloat(),
+                        valueRange = 0f..255f,
+                        displayValue = "$bInt",
+                        nudgeStep = 1f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        applyArgb(AndroidColor.argb(aInt, rInt, gInt, v.roundToInt().coerceIn(0, 255)))
+                    }
+                    PixelLabSlider(
+                        label = "Opacity (A)",
+                        value = (alpha * 100f),
+                        valueRange = 0f..100f,
+                        displayValue = "${(alpha * 100f).roundToInt()}%",
+                        nudgeStep = 2f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        alpha = (v / 100f).coerceIn(0f, 1f)
+                    }
+                }
+            }
+            ColorPickerMode.CMYK -> {
+                val cVal = cmykVals[0]
+                val mVal = cmykVals[1]
+                val yVal = cmykVals[2]
+                val kVal = cmykVals[3]
+                val totalInk = (cVal + mVal + yVal + kVal).roundToInt()
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PixelLabSlider(
+                        label = "Cyan (C)",
+                        value = cVal,
+                        valueRange = 0f..100f,
+                        displayValue = "${cVal.roundToInt()}%",
+                        nudgeStep = 1f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        applyArgb(cmykToArgbInt(v, mVal, yVal, kVal, alpha))
+                    }
+                    PixelLabSlider(
+                        label = "Magenta (M)",
+                        value = mVal,
+                        valueRange = 0f..100f,
+                        displayValue = "${mVal.roundToInt()}%",
+                        nudgeStep = 1f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        applyArgb(cmykToArgbInt(cVal, v, yVal, kVal, alpha))
+                    }
+                    PixelLabSlider(
+                        label = "Yellow (Y)",
+                        value = yVal,
+                        valueRange = 0f..100f,
+                        displayValue = "${yVal.roundToInt()}%",
+                        nudgeStep = 1f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        applyArgb(cmykToArgbInt(cVal, mVal, v, kVal, alpha))
+                    }
+                    PixelLabSlider(
+                        label = "Black Key (K)",
+                        value = kVal,
+                        valueRange = 0f..100f,
+                        displayValue = "${kVal.roundToInt()}%",
+                        nudgeStep = 1f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        applyArgb(cmykToArgbInt(cVal, mVal, yVal, v, alpha))
+                    }
+                    PixelLabSlider(
+                        label = "Opacity (A)",
+                        value = (alpha * 100f),
+                        valueRange = 0f..100f,
+                        displayValue = "${(alpha * 100f).roundToInt()}%",
+                        nudgeStep = 2f,
+                        allowUnboundedInput = true
+                    ) { v ->
+                        alpha = (v / 100f).coerceIn(0f, 1f)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF14171F), RoundedCornerShape(8.dp))
+                            .border(1.dp, Color(0xFF283044), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Total Ink Coverage: $totalInk%${if (totalInk > 300) " (High Ink)" else " (Print Safe)"}",
+                            color = if (totalInk > 300) Color(0xFFFBBF24) else Color(0xFF34D399),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Match Gamut",
+                            color = Color(0xFF38BDF8),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF1E293B))
+                                .clickable { applyArgb(printGamutColor) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -324,7 +598,7 @@ private fun HexColorInputDialog(
         } else null
     }
 
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -593,7 +867,7 @@ fun CanvasEyedropperDialog(
         }
     }
 
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -863,6 +1137,7 @@ fun GradientColorDialog(
 
     LumaFullScreenScaffoldOverlay(
         onBack = onDismiss,
+        confirmOnBack = true,
         containerColor = LumaColors.PureBlack,
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack)) {

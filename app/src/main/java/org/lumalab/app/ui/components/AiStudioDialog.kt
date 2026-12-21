@@ -65,7 +65,7 @@ fun AiStudioDialog(
     hasSelectedImage: Boolean,
     selectedLayer: CanvasLayer? = null,
     onDismiss: () -> Unit,
-    onRunDesignPrompt: (String, AiConfig, Bitmap?) -> Unit,
+    onRunDesignPrompt: (String, AiConfig, Bitmap?, Boolean) -> Unit,
     onGenerateImage: (String, AiConfig) -> Unit,
     onRemoveBgApi: (AiConfig) -> Unit,
     onApplyBlur: (Int) -> Unit = {},
@@ -126,12 +126,14 @@ fun AiStudioDialog(
     var diagRunning by remember { mutableStateOf(false) }
     var diagResults by remember { mutableStateOf<List<AiHealthCheckItem>>(emptyList()) }
 
+    var showBackConfirm by remember { mutableStateOf(false) }
+
     BackHandler(enabled = true) {
         when {
             showDrawer -> showDrawer = false
             showSettings -> showSettings = false
             isFullScreen -> targetFraction = 0.52f
-            else -> onDismiss()
+            else -> showBackConfirm = true
         }
     }
 
@@ -815,7 +817,11 @@ fun AiStudioDialog(
                                 item {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.padding(vertical = 4.dp)) {
                                         CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = geminiCyan)
-                                        Text("Thinking...", color = geminiCyan.copy(alpha = pulseAlpha), fontSize = 13.sp)
+                                        Text(
+                                            text = ui.aiStatusMessage?.takeIf { it.isNotBlank() } ?: "Thinking...",
+                                            color = geminiCyan.copy(alpha = pulseAlpha),
+                                            fontSize = 13.sp
+                                        )
                                     }
                                 }
                             }
@@ -937,12 +943,13 @@ fun AiStudioDialog(
                                             .clickable(enabled = canSend) {
                                                 AiStudioEngine.saveConfig(ctx, cfg)
                                                 val pText = prompt.trim().ifBlank { "Full editable akkuka" }
+                                                val isFromSelectedLayer = manualAttachedBitmap == null && autoSelectedImage != null
                                                 val imgToSend = manualAttachedBitmap ?: autoSelectedImage?.imagePath?.let { path ->
                                                     BitmapUtils.getCachedBitmap(path, 1280, allowSyncDecode = true)
                                                 }
                                                 prompt = ""
                                                 manualAttachedBitmap = null
-                                                onRunDesignPrompt(pText, cfg, imgToSend)
+                                                onRunDesignPrompt(pText, cfg, imgToSend, isFromSelectedLayer)
                                             },
                                         contentAlignment = Alignment.Center
                                     ) { Text("↑", color = if (canSend) Color.White else mutedText, fontSize = 17.sp, fontWeight = FontWeight.Bold) }
@@ -1031,6 +1038,16 @@ fun AiStudioDialog(
                 }
             }
         }
+    }
+
+    if (showBackConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showBackConfirm = false },
+            onConfirmBack = {
+                showBackConfirm = false
+                onDismiss()
+            }
+        )
     }
 }
 

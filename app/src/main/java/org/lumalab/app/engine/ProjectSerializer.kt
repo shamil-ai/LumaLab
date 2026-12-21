@@ -59,7 +59,7 @@ object ProjectSerializer {
         withContext(Dispatchers.IO) {
             runCatching {
                 val jsonText = toJson(state).toString()
-                File(context.filesDir, "autosave.lb").writeText(jsonText)
+                writeTextAtomic(File(context.filesDir, "autosave.lb"), jsonText)
                 if (PixelLabStorage.ensureLumaLabDirs(context)) {
                     val stamp = System.currentTimeMillis().toString()
                     val autoDir = File(PixelLabStorage.LUMALAB_AUTOSAVE_DIR, stamp).apply { mkdirs() }
@@ -800,11 +800,79 @@ object ProjectSerializer {
         put("clarity", a.clarity.toDouble())
         put("dehaze", a.dehaze.toDouble())
         put("vignette", a.vignette.toDouble())
+        put("vignetteMidpoint", a.vignetteMidpoint.toDouble())
+        put("vignetteFeather", a.vignetteFeather.toDouble())
+        put("vignetteRoundness", a.vignetteRoundness.toDouble())
+        put("vignetteHighlights", a.vignetteHighlights.toDouble())
         put("grain", a.grain.toDouble())
+        put("grainSize", a.grainSize.toDouble())
+        put("grainRoughness", a.grainRoughness.toDouble())
         put("sharpening", a.sharpening.toDouble())
+        put("sharpenRadius", a.sharpenRadius.toDouble())
+        put("sharpenDetail", a.sharpenDetail.toDouble())
+        put("sharpenMasking", a.sharpenMasking.toDouble())
         put("noiseReduction", a.noiseReduction.toDouble())
+        put("colorNoiseReduction", a.colorNoiseReduction.toDouble())
+        put("removeChromaticAberration", a.removeChromaticAberration)
+        put("enableLensCorrections", a.enableLensCorrections)
+        put("lensDistortion", a.lensDistortion.toDouble())
+        put("lensVignette", a.lensVignette.toDouble())
         put("profileId", a.profileId)
         put("profileAmount", a.profileAmount.toDouble())
+        if (a.hslMix.isNotEmpty()) {
+            put("hslMix", JSONObject().apply {
+                a.hslMix.forEach { (band, shift) ->
+                    if (!shift.isIdentity()) {
+                        put(band.name, JSONObject().apply {
+                            put("h", shift.hue.toDouble())
+                            put("s", shift.saturation.toDouble())
+                            put("l", shift.luminance.toDouble())
+                        })
+                    }
+                }
+            })
+        }
+        if (!a.colorGrading.isIdentity()) {
+            fun wheelToJson(w: GradingWheel) = JSONObject().apply {
+                put("h", w.hue.toDouble()); put("s", w.saturation.toDouble()); put("l", w.luminance.toDouble())
+            }
+            put("colorGrading", JSONObject().apply {
+                put("shadows", wheelToJson(a.colorGrading.shadows))
+                put("midtones", wheelToJson(a.colorGrading.midtones))
+                put("highlights", wheelToJson(a.colorGrading.highlights))
+                put("global", wheelToJson(a.colorGrading.global))
+                put("blending", a.colorGrading.blending.toDouble())
+                put("balance", a.colorGrading.balance.toDouble())
+            })
+        }
+        if (a.localMasks.isNotEmpty()) {
+            put("localMasks", JSONArray().apply {
+                a.localMasks.forEach { m ->
+                    put(JSONObject().apply {
+                        put("id", m.id); put("type", m.type.name); put("name", m.name)
+                        put("enabled", m.enabled); put("invert", m.invert); put("opacity", m.opacity.toDouble())
+                        put("startX", m.startX.toDouble()); put("startY", m.startY.toDouble())
+                        put("endX", m.endX.toDouble()); put("endY", m.endY.toDouble())
+                        put("radiusX", m.radiusX.toDouble()); put("radiusY", m.radiusY.toDouble())
+                        put("feather", m.feather.toDouble()); put("targetColor", m.targetColor)
+                        put("colorTolerance", m.colorTolerance.toDouble())
+                        put("lumMin", m.lumMin.toDouble()); put("lumMax", m.lumMax.toDouble())
+                        put("depthNear", m.depthNear.toDouble()); put("depthFar", m.depthFar.toDouble())
+                        put("brushRadiusNorm", m.brushRadiusNorm.toDouble())
+                        put("brushPoints", JSONArray().apply {
+                            m.brushPoints.forEach { pt ->
+                                put(JSONObject().apply { put("x", pt.x.toDouble()); put("y", pt.y.toDouble()) })
+                            }
+                        })
+                        put("exposure", m.exposure.toDouble()); put("contrast", m.contrast.toDouble())
+                        put("highlights", m.highlights.toDouble()); put("shadows", m.shadows.toDouble())
+                        put("temperature", m.temperature.toDouble()); put("tint", m.tint.toDouble())
+                        put("saturation", m.saturation.toDouble()); put("clarity", m.clarity.toDouble())
+                        put("dehaze", m.dehaze.toDouble()); put("sharpening", m.sharpening.toDouble())
+                    })
+                }
+            })
+        }
         if (!a.toneCurve.isIdentity()) {
             fun ptsToJson(pts: List<CurvePoint>) = JSONArray().apply {
                 pts.forEach { pt -> put(JSONObject().apply { put("x", pt.x.toDouble()); put("y", pt.y.toDouble()) }) }
@@ -820,6 +888,83 @@ object ProjectSerializer {
 
     private fun jsonToProAdj(json: JSONObject?): ProAdjustments {
         if (json == null) return ProAdjustments()
+        val hslMix = json.optJSONObject("hslMix")?.let { obj ->
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val band = runCatching { HslBand.valueOf(k) }.getOrNull() ?: continue
+                    val so = obj.optJSONObject(k) ?: continue
+                    put(band, HslShift(so.optDouble("h", 0.0).toFloat(), so.optDouble("s", 0.0).toFloat(), so.optDouble("l", 0.0).toFloat()))
+                }
+            }
+        } ?: emptyMap()
+        val colorGrading = json.optJSONObject("colorGrading")?.let { cg ->
+            fun parseWheel(k: String): GradingWheel {
+                val o = cg.optJSONObject(k) ?: return GradingWheel()
+                return GradingWheel(o.optDouble("h", 0.0).toFloat(), o.optDouble("s", 0.0).toFloat(), o.optDouble("l", 0.0).toFloat())
+            }
+            ColorGradingConfig(
+                shadows = parseWheel("shadows"),
+                midtones = parseWheel("midtones"),
+                highlights = parseWheel("highlights"),
+                global = parseWheel("global"),
+                blending = cg.optDouble("blending", 50.0).toFloat(),
+                balance = cg.optDouble("balance", 0.0).toFloat()
+            )
+        } ?: ColorGradingConfig()
+        val localMasks = json.optJSONArray("localMasks")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val mo = arr.optJSONObject(i) ?: continue
+                    val mType = runCatching { LrMaskType.valueOf(mo.optString("type", "BRUSH")) }.getOrNull() ?: continue
+                    val ptsArr = mo.optJSONArray("brushPoints")
+                    val pts = if (ptsArr != null) {
+                        buildList {
+                            for (j in 0 until ptsArr.length()) {
+                                val po = ptsArr.optJSONObject(j) ?: continue
+                                add(StrokePoint(po.optDouble("x", 0.5).toFloat(), po.optDouble("y", 0.5).toFloat()))
+                            }
+                        }
+                    } else emptyList()
+                    add(
+                        LocalMaskAdjustment(
+                            id = mo.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                            type = mType,
+                            name = mo.optString("name", mType.label),
+                            enabled = mo.optBoolean("enabled", true),
+                            invert = mo.optBoolean("invert", false),
+                            opacity = mo.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
+                            startX = mo.optDouble("startX", 0.5).toFloat(),
+                            startY = mo.optDouble("startY", 0.15).toFloat(),
+                            endX = mo.optDouble("endX", 0.5).toFloat(),
+                            endY = mo.optDouble("endY", 0.78).toFloat(),
+                            radiusX = mo.optDouble("radiusX", 0.35).toFloat(),
+                            radiusY = mo.optDouble("radiusY", 0.35).toFloat(),
+                            feather = mo.optDouble("feather", 0.35).toFloat(),
+                            targetColor = mo.optInt("targetColor", 0xFF3B82F6.toInt()),
+                            colorTolerance = mo.optDouble("colorTolerance", 35.0).toFloat(),
+                            lumMin = mo.optDouble("lumMin", 0.0).toFloat(),
+                            lumMax = mo.optDouble("lumMax", 100.0).toFloat(),
+                            depthNear = mo.optDouble("depthNear", 0.0).toFloat(),
+                            depthFar = mo.optDouble("depthFar", 55.0).toFloat(),
+                            brushPoints = pts,
+                            brushRadiusNorm = mo.optDouble("brushRadiusNorm", 0.08).toFloat(),
+                            exposure = mo.optDouble("exposure", 0.0).toFloat(),
+                            contrast = mo.optDouble("contrast", 0.0).toFloat(),
+                            highlights = mo.optDouble("highlights", 0.0).toFloat(),
+                            shadows = mo.optDouble("shadows", 0.0).toFloat(),
+                            temperature = mo.optDouble("temperature", 0.0).toFloat(),
+                            tint = mo.optDouble("tint", 0.0).toFloat(),
+                            saturation = mo.optDouble("saturation", 0.0).toFloat(),
+                            clarity = mo.optDouble("clarity", 0.0).toFloat(),
+                            dehaze = mo.optDouble("dehaze", 0.0).toFloat(),
+                            sharpening = mo.optDouble("sharpening", 0.0).toFloat()
+                        )
+                    )
+                }
+            }
+        } ?: emptyList()
         return ProAdjustments(
             exposure = json.optDouble("exposure", 0.0).toFloat(),
             contrast = json.optDouble("contrast", 0.0).toFloat(),
@@ -834,6 +979,8 @@ object ProjectSerializer {
             vibrance = json.optDouble("vibrance", 0.0).toFloat(),
             saturation = json.optDouble("saturation", 0.0).toFloat(),
             hue = json.optDouble("hue", 0.0).toFloat(),
+            hslMix = hslMix,
+            colorGrading = colorGrading,
             blurAmount = json.optDouble("blurAmount", 0.0).toFloat(),
             blurFocusX = json.optDouble("blurFocusX", 0.5).toFloat(),
             blurFocusY = json.optDouble("blurFocusY", 0.5).toFloat(),
@@ -842,11 +989,26 @@ object ProjectSerializer {
             clarity = json.optDouble("clarity", 0.0).toFloat(),
             dehaze = json.optDouble("dehaze", 0.0).toFloat(),
             vignette = json.optDouble("vignette", 0.0).toFloat(),
+            vignetteMidpoint = json.optDouble("vignetteMidpoint", 50.0).toFloat(),
+            vignetteFeather = json.optDouble("vignetteFeather", 50.0).toFloat(),
+            vignetteRoundness = json.optDouble("vignetteRoundness", 50.0).toFloat(),
+            vignetteHighlights = json.optDouble("vignetteHighlights", 0.0).toFloat(),
             grain = json.optDouble("grain", 0.0).toFloat(),
+            grainSize = json.optDouble("grainSize", 25.0).toFloat(),
+            grainRoughness = json.optDouble("grainRoughness", 50.0).toFloat(),
             sharpening = json.optDouble("sharpening", 0.0).toFloat(),
+            sharpenRadius = json.optDouble("sharpenRadius", 1.0).toFloat(),
+            sharpenDetail = json.optDouble("sharpenDetail", 25.0).toFloat(),
+            sharpenMasking = json.optDouble("sharpenMasking", 0.0).toFloat(),
             noiseReduction = json.optDouble("noiseReduction", 0.0).toFloat(),
+            colorNoiseReduction = json.optDouble("colorNoiseReduction", 25.0).toFloat(),
+            removeChromaticAberration = json.optBoolean("removeChromaticAberration", false),
+            enableLensCorrections = json.optBoolean("enableLensCorrections", false),
+            lensDistortion = json.optDouble("lensDistortion", 0.0).toFloat(),
+            lensVignette = json.optDouble("lensVignette", 0.0).toFloat(),
             profileId = json.optString("profileId", "none"),
             profileAmount = json.optDouble("profileAmount", 100.0).toFloat(),
+            localMasks = localMasks,
             toneCurve = json.optJSONObject("toneCurve")?.let { tc ->
                 fun parsePts(key: String): List<CurvePoint> {
                     val arr = tc.optJSONArray(key) ?: return ToneCurveConfig.defaultCurve()
@@ -1381,6 +1543,20 @@ object ProjectSerializer {
                 }
             })
         }
+        if (f.material3d.enabled) {
+            put("material3d", JSONObject().apply {
+                put("enabled", true)
+                put("material", f.material3d.material.name)
+                put("bevelDepth", f.material3d.bevelDepth.toDouble())
+                put("extrusionDepth", f.material3d.extrusionDepth.toDouble())
+                put("glossShine", f.material3d.glossShine.toDouble())
+                put("textureScale", f.material3d.textureScale.toDouble())
+                put("surfaceRoughness", f.material3d.surfaceRoughness.toDouble())
+                put("lightAngle", f.material3d.lightAngle.toDouble())
+                put("tintHueShift", f.material3d.tintHueShift.toDouble())
+                put("preserveImageDetail", f.material3d.preserveImageDetail.toDouble())
+            })
+        }
         if (f.liquifyOps.isNotEmpty()) {
             put("liquifyOps", JSONArray().apply {
                 f.liquifyOps.forEach { op ->
@@ -1472,7 +1648,23 @@ object ProjectSerializer {
             focusWindowW = json.optDouble("focusWindowW", 0.72).toFloat().coerceIn(0.05f, 1f),
             focusWindowH = json.optDouble("focusWindowH", 0.24).toFloat().coerceIn(0.05f, 1f),
             focusWindowFeather = json.optDouble("focusWindowFeather", 18.0).toFloat().coerceIn(0f, 100f),
-            stack = stack
+            stack = stack,
+            material3d = json.optJSONObject("material3d")?.let { mo ->
+                val mType = runCatching { Material3DType.valueOf(mo.optString("material", "GOLD_24K")) }
+                    .getOrDefault(Material3DType.GOLD_24K)
+                Material3DConfig(
+                    enabled = mo.optBoolean("enabled", false),
+                    material = mType,
+                    bevelDepth = mo.optDouble("bevelDepth", mType.defaultBevel.toDouble()).toFloat(),
+                    extrusionDepth = mo.optDouble("extrusionDepth", mType.defaultExtrusion.toDouble()).toFloat(),
+                    glossShine = mo.optDouble("glossShine", mType.defaultGloss.toDouble()).toFloat(),
+                    textureScale = mo.optDouble("textureScale", mType.defaultScale.toDouble()).toFloat(),
+                    surfaceRoughness = mo.optDouble("surfaceRoughness", mType.defaultRoughness.toDouble()).toFloat(),
+                    lightAngle = mo.optDouble("lightAngle", 45.0).toFloat(),
+                    tintHueShift = mo.optDouble("tintHueShift", 0.0).toFloat(),
+                    preserveImageDetail = mo.optDouble("preserveImageDetail", 35.0).toFloat()
+                )
+            } ?: Material3DConfig()
         )
     }
 
@@ -1728,6 +1920,7 @@ object ProjectSerializer {
                 innerShadow = jsonToShadow(json.optJSONObject("innerShadow")),
                 texturePath = if (json.has("texturePath")) json.optString("texturePath") else null,
                 textureScale = json.optDouble("textureScale", 1.0).toFloat(),
+                textureMaintainRatio = json.optBoolean("textureMaintainRatio", true),
                 psFilter = jsonToPsFilter(json.optJSONObject("psFilter")),
                 layer3d = jsonToLayer3D(json.optJSONObject("layer3d")),
                 shapeMask = jsonToShapeMask(json.optJSONObject("shapeMask")),
@@ -2049,6 +2242,7 @@ object ProjectSerializer {
             if (!layer.texturePath.isNullOrBlank() && resDir != null) {
                 val texRef = copyResourceForPlab(layer.texturePath, resDir, presetFolderName) ?: layer.texturePath
                 val isTexAsset = layer.texturePath.startsWith(BitmapUtils.ASSET_PREFIX)
+                put("textTextureEnabled", true)
                 put("textTextureImageSrcV2", true)
                 put("textTextureImageSrc", JSONObject().apply {
                     put("imgSrcPath", texRef)
@@ -2056,6 +2250,7 @@ object ProjectSerializer {
                     put("imgSrcAssetFolder", isTexAsset)
                 })
                 put("textTextureScale", (layer.textureScale * 100f).roundToInt())
+                put("lumalabTextureScale", layer.textureScale.toDouble())
                 put("textTextureMaintainAspect", layer.textureMaintainRatio)
             }
             put("textStrokeEnabled", layer.stroke.enabled)
@@ -2177,7 +2372,23 @@ object ProjectSerializer {
                         put("shapeInnerDy", layer.innerShadow.offsetY.roundToInt())
                         put("shapeInnerRadius", layer.innerShadow.blurRadius.roundToInt())
                         put("shapeColorOverlayEnabled", layer.colorOverlay != null)
+                        put("shapeColorOverlayEnabled", layer.colorOverlay != null)
                         put("shapeColorOverlayColor", layer.colorOverlay ?: -1)
+                        if (!layer.texturePath.isNullOrBlank()) {
+                            val texRef = copyResourceForPlab(layer.texturePath, resDir, safePresetDir) ?: layer.texturePath
+                            val isTexAsset = layer.texturePath.startsWith(BitmapUtils.ASSET_PREFIX)
+                            put("shapeTextureEnabled", true)
+                            put("shapeTextureImageSrc", JSONObject().apply {
+                                put("imgSrcPath", texRef)
+                                put("imgSrcSourceType", if (isTexAsset) "assets" else "local_file")
+                                put("imgSrcAssetFolder", isTexAsset)
+                            })
+                            put("shapeTextureScale", (layer.textureScale * 100f).roundToInt())
+                            put("M3XGT", (layer.textureScale * 10f).roundToInt())
+                            put("lumalabTextureScale", layer.textureScale.toDouble())
+                            put("shapeTextureMaintainAspect", layer.textureMaintainRatio)
+                            put("5cAUm", layer.textureMaintainRatio)
+                        }
                         put("shapeEmbossEnabled", layer.emboss.enabled)
                         put("shapeEmbossLightAngle", layer.emboss.lightAngle.roundToInt())
                         put("shapeEmbossIntensity", (layer.emboss.intensity * 100f).roundToInt())
@@ -2261,7 +2472,10 @@ object ProjectSerializer {
                                 put("imgSrcAssetFolder", isTexAsset)
                             })
                             put("shapeTextureScale", (layer.textureScale * 100f).roundToInt())
+                            put("M3XGT", (layer.textureScale * 10f).roundToInt())
+                            put("lumalabTextureScale", layer.textureScale.toDouble())
                             put("shapeTextureMaintainAspect", layer.textureMaintainRatio)
+                            put("5cAUm", layer.textureMaintainRatio)
                         }
                         put("shapeStrokeEnabled", layer.stroke.enabled)
                         put("shapeStrokeColor", layer.stroke.color)

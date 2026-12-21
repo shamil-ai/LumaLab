@@ -320,11 +320,13 @@ object BitmapUtils {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             zoomTileCache.evictAll()
             thumbnailCache.evictAll()
+            lastValidByPath.clear()
             memoryCache.trimToSize((memoryCache.maxSize() * 0.6f).roundToInt().coerceAtLeast(0))
             processedLayerCache.trimToSize((processedLayerCache.maxSize() * 0.6f).roundToInt().coerceAtLeast(0))
         }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL || level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
             processedLayerCache.evictAll()
+            lastValidByPath.clear()
             memoryCache.trimToSize(memoryCache.maxSize() / 4)
             svgCache.trimToSize(8)
             pinnedProjectProxies.trimToFraction(0.5f)
@@ -592,6 +594,7 @@ object BitmapUtils {
 
     fun clearPinnedProxies() {
         pinnedProjectProxies.clearAll()
+        lastValidByPath.clear()
     }
 
     fun quantizeProxyDim(requestedDim: Int): Int {
@@ -824,8 +827,9 @@ object BitmapUtils {
      */
     fun computeAlphaTightBoundsSync(bitmap: Bitmap): RectF {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return RectF(0f, 0f, 1f, 1f)
-        val w = bitmap.width
-        val h = bitmap.height
+        val sw = ensureSoftwareArgb8888(bitmap)
+        val w = sw.width
+        val h = sw.height
         val step = (maxOf(w, h) / 256).coerceAtLeast(1)
         val row = IntArray(w)
         var minX = w
@@ -834,7 +838,7 @@ object BitmapUtils {
         var maxY = -1
         var y = 0
         while (y < h) {
-            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            sw.getPixels(row, 0, w, 0, y, w, 1)
             var rowHasOpaque = false
             var rowFirstX = w
             var rowLastX = -1
@@ -857,6 +861,7 @@ object BitmapUtils {
             }
             y += step
         }
+        if (sw !== bitmap && !sw.isRecycled) sw.recycle()
         if (maxX < minX || maxY < minY) return RectF(0f, 0f, 1f, 1f)
         return RectF(
             (minX.toFloat() / w).coerceIn(0f, 0.99f),
@@ -882,7 +887,10 @@ object BitmapUtils {
         val tw = (r - l).coerceAtLeast(1)
         val th = (b - t).coerceAtLeast(1)
         val cropped = runCatching {
-            ensureSoftwareArgb8888(Bitmap.createBitmap(bitmap, l, t, tw, th))
+            val rawSlice = Bitmap.createBitmap(bitmap, l, t, tw, th)
+            val soft = ensureSoftwareArgb8888(rawSlice)
+            if (soft !== rawSlice && !rawSlice.isRecycled) rawSlice.recycle()
+            soft
         }.getOrNull() ?: return null
         return cropped to Rect(l, t, r, b)
     }

@@ -1,0 +1,564 @@
+package org.lumalab.app.engine
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lumalab.app.BuildConfig
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+
+data class GitHubReleaseUpdate(
+    val releaseId: Long,
+    val tagName: String,
+    val releaseTitle: String,
+    val releaseNotes: String,
+    val assetId: Long,
+    val assetName: String,
+    val assetSizeBytes: Long,
+    val updatedAtIso: String,
+    val updatedAtEpochMs: Long,
+    val remoteSha256: String,
+    val downloadUrl: String
+) {
+    val remoteKey: String
+        get() = "${assetId}_${remoteSha256.ifBlank { "${assetSizeBytes}_$updatedAtEpochMs" }}"
+}
+
+sealed interface UpdateCheckResult {
+    data class UpdateAvailable(val update: GitHubReleaseUpdate) : UpdateCheckResult
+    data object UpToDate : UpdateCheckResult
+    data class Error(val message: String) : UpdateCheckResult
+}
+
+data class ApkDownloadProgress(
+    val downloadedBytes: Long,
+    val totalBytes: Long
+) {
+    val fraction: Float
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+object GitHubAutoUpdater {
+
+    private const val REPO_OWNER = "shamil-ai"
+    private const val REPO_NAME = "LumaLab"
+    private const val PREFS_NAME = "lumalab_updater_prefs"
+
+    private const val KEY_LOCAL_PKG_TIME = "local_pkg_update_time"
+    private const val KEY_LOCAL_SHA256 = "local_apk_sha256"
+    private const val KEY_SNOOZED_KEY = "snoozed_remote_key"
+    private const val KEY_SNOOZED_AT = "snoozed_at_ms"
+    private const val KEY_PENDING_ASSET_ID = "pending_update_asset_id"
+    private const val KEY_PENDING_ASSET_SIZE = "pending_update_asset_size"
+    private const val KEY_PENDING_PKG_TIME = "pending_update_pkg_time"
+    private const val KEY_INSTALLED_ASSET_ID = "installed_asset_id"
+    private const val KEY_INSTALLED_ASSET_SIZE = "installed_asset_size"
+
+    private const val SNOOZE_DURATION_MS = 6L * 60L * 60L * 1000L // 6 hours
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 30_000
+
+    fun isNetworkAvailable(context: Context): Boolean = runCatching {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrElse {
+        runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+    }
+
+    fun registerNetworkAvailableCallback(
+        context: Context,
+        onConnected: () -> Unit
+    ): ConnectivityManager.NetworkCallback? {
+        return runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    onConnected()
+                }
+            }
+            cm.registerNetworkCallback(request, callback)
+            callback
+        }.getOrNull()
+    }
+
+    fun unregisterNetworkCallback(context: Context, callback: ConnectivityManager.NetworkCallback?) {
+        if (callback == null) return
+        runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            cm.unregisterNetworkCallback(callback)
+        }
+    }
+
+    fun snoozeUpdateForLater(context: Context, update: GitHubReleaseUpdate) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_SNOOZED_KEY, update.remoteKey)
+            .putLong(KEY_SNOOZED_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun markPendingInstall(context: Context, update: GitHubReleaseUpdate) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val pkgTime = getPackageLastUpdateTime(context)
+        prefs.edit()
+            .putLong(KEY_PENDING_ASSET_ID, update.assetId)
+            .putLong(KEY_PENDING_ASSET_SIZE, update.assetSizeBytes)
+            .putLong(KEY_PENDING_PKG_TIME, pkgTime)
+            .apply()
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+        } else {
+            true
+        }
+    }
+
+    fun buildManageUnknownSourcesIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            )
+        } else {
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
+    }
+
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean = runCatching {
+        if (!apkFile.exists() || apkFile.length() <= 0L) return false
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+
+    suspend fun checkForUpdates(
+        context: Context,
+        manualCheck: Boolean = false
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!isNetworkAvailable(context)) {
+                return@withContext UpdateCheckResult.Error("No internet connection")
+            }
+
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val currentPkgTime = getPackageLastUpdateTime(context)
+
+            // Promote any completed pending install so fallback checks know this asset is already installed
+            val pendingAssetId = prefs.getLong(KEY_PENDING_ASSET_ID, -1L)
+            val pendingPkgTime = prefs.getLong(KEY_PENDING_PKG_TIME, -1L)
+            if (pendingAssetId > 0L && pendingPkgTime > 0L && currentPkgTime > pendingPkgTime) {
+                prefs.edit()
+                    .putLong(KEY_INSTALLED_ASSET_ID, pendingAssetId)
+                    .putLong(KEY_INSTALLED_ASSET_SIZE, prefs.getLong(KEY_PENDING_ASSET_SIZE, -1L))
+                    .remove(KEY_PENDING_ASSET_ID)
+                    .remove(KEY_PENDING_ASSET_SIZE)
+                    .remove(KEY_PENDING_PKG_TIME)
+                    .apply()
+            }
+
+            val releaseCandidate = fetchNewestReleaseWithApk()
+                ?: return@withContext UpdateCheckResult.UpToDate
+
+            val localSha256 = getOrComputeInstalledApkSha256(context, currentPkgTime)
+            val remoteSha = releaseCandidate.remoteSha256
+
+            val shouldPrompt = if (remoteSha.isNotBlank() && localSha256.isNotBlank()) {
+                if (remoteSha.equals(localSha256, ignoreCase = true)) {
+                    false
+                } else {
+                    isRemoteTagNewer(releaseCandidate.tagName, BuildConfig.VERSION_NAME) ||
+                        releaseCandidate.updatedAtEpochMs >= (BuildConfig.BUILD_TIME_UTC - 300_000L)
+                }
+            } else {
+                val installedAssetId = prefs.getLong(KEY_INSTALLED_ASSET_ID, -1L)
+                val installedAssetSize = prefs.getLong(KEY_INSTALLED_ASSET_SIZE, -1L)
+                val sameAsset = installedAssetId == releaseCandidate.assetId &&
+                    installedAssetSize == releaseCandidate.assetSizeBytes
+                if (sameAsset) {
+                    false
+                } else {
+                    isRemoteTagNewer(releaseCandidate.tagName, BuildConfig.VERSION_NAME) ||
+                        releaseCandidate.updatedAtEpochMs > (BuildConfig.BUILD_TIME_UTC + 600_000L)
+                }
+            }
+
+            if (!shouldPrompt) {
+                return@withContext UpdateCheckResult.UpToDate
+            }
+
+            if (!manualCheck) {
+                val snoozedKey = prefs.getString(KEY_SNOOZED_KEY, null)
+                val snoozedAt = prefs.getLong(KEY_SNOOZED_AT, 0L)
+                val elapsed = System.currentTimeMillis() - snoozedAt
+                if (snoozedKey == releaseCandidate.remoteKey &&
+                    elapsed in 0L until SNOOZE_DURATION_MS
+                ) {
+                    return@withContext UpdateCheckResult.UpToDate
+                }
+            }
+
+            UpdateCheckResult.UpdateAvailable(releaseCandidate)
+        }.getOrElse { err ->
+            UpdateCheckResult.Error(err.message ?: "Update check failed")
+        }
+    }
+
+    suspend fun downloadUpdateApk(
+        context: Context,
+        update: GitHubReleaseUpdate,
+        onProgress: (ApkDownloadProgress) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val tempFile = File(updatesDir, "LumaLab-update.apk.tmp")
+        val finalFile = File(updatesDir, "LumaLab-update.apk")
+        try {
+            if (tempFile.exists()) tempFile.delete()
+
+            val conn = openFollowingRedirects(
+                urlStr = update.downloadUrl,
+                acceptHeader = "application/octet-stream"
+            )
+            try {
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    return@withContext Result.failure(IllegalStateException("Download failed (HTTP $status)"))
+                }
+                val contentLength = conn.contentLengthLong.let {
+                    if (it > 0L) it else update.assetSizeBytes
+                }
+
+                var downloaded = 0L
+                var lastReportTime = 0L
+                val buf = ByteArray(16 * 1024)
+                BufferedInputStream(conn.inputStream).use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportTime >= 60L || (contentLength > 0 && downloaded >= contentLength)) {
+                                lastReportTime = now
+                                onProgress(ApkDownloadProgress(downloaded, contentLength))
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(ApkDownloadProgress(downloaded, contentLength))
+            } finally {
+                conn.disconnect()
+            }
+
+            if (tempFile.length() <= 0L) {
+                tempFile.delete()
+                return@withContext Result.failure(IllegalStateException("Downloaded APK is empty"))
+            }
+
+            if (update.remoteSha256.isNotBlank()) {
+                val actualSha = computeFileSha256(tempFile)
+                if (!actualSha.equals(update.remoteSha256, ignoreCase = true)) {
+                    tempFile.delete()
+                    return@withContext Result.failure(
+                        IllegalStateException("APK verification failed (SHA-256 mismatch). Please retry.")
+                    )
+                }
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!tempFile.renameTo(finalFile)) {
+                tempFile.copyTo(finalFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            Result.success(finalFile)
+        } catch (ce: CancellationException) {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { if (tempFile.exists()) tempFile.delete() }
+            Result.failure(t)
+        }
+    }
+
+    private fun fetchNewestReleaseWithApk(): GitHubReleaseUpdate? {
+        val listUrl = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=5"
+        val listJson = fetchJsonText(listUrl)
+        if (!listJson.isNullOrBlank()) {
+            val arr = runCatching { JSONArray(listJson) }.getOrNull()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    parseReleaseWithApk(obj)?.let { return it }
+                }
+            }
+        }
+
+        val fallbackUrls = listOf(
+            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest",
+            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.1"
+        )
+        for (url in fallbackUrls) {
+            val body = fetchJsonText(url) ?: continue
+            val obj = runCatching { JSONObject(body) }.getOrNull() ?: continue
+            parseReleaseWithApk(obj)?.let { return it }
+        }
+        return null
+    }
+
+    private fun parseReleaseWithApk(releaseObj: JSONObject): GitHubReleaseUpdate? {
+        if (releaseObj.optBoolean("draft", false)) return null
+        val assets = releaseObj.optJSONArray("assets") ?: return null
+
+        var chosenAsset: JSONObject? = null
+        var checksumAssetUrl: String? = null
+
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val lower = name.lowercase(Locale.US)
+            if (lower.endsWith(".uploading") || lower.endsWith(".tmp")) continue
+            if (lower.endsWith(".apk") && chosenAsset == null) {
+                chosenAsset = asset
+            } else if ((lower == "checksums.sha256" || lower.endsWith(".sha256")) && checksumAssetUrl == null) {
+                checksumAssetUrl = asset.optString("browser_download_url", "")
+            }
+        }
+
+        val apkAsset = chosenAsset ?: return null
+        val downloadUrl = apkAsset.optString("browser_download_url", "")
+        if (downloadUrl.isBlank()) return null
+
+        val apkName = apkAsset.optString("name", "LumaLab.apk")
+        var sha256 = parseSha256FromDigest(apkAsset.optString("digest", ""))
+        if (sha256.isBlank() && !checksumAssetUrl.isNullOrBlank()) {
+            sha256 = fetchSha256FromChecksumsFile(checksumAssetUrl, apkName)
+        }
+
+        val updatedAtIso = apkAsset.optString("updated_at", "").ifBlank {
+            releaseObj.optString("published_at", "")
+        }
+        val updatedAtEpoch = parseIso8601UtcMs(updatedAtIso)
+
+        val tagName = releaseObj.optString("tag_name", "").ifBlank { "v${BuildConfig.VERSION_NAME}" }
+        val releaseName = releaseObj.optString("name", "").ifBlank { tagName }
+        val notes = releaseObj.optString("body", "").trim()
+
+        return GitHubReleaseUpdate(
+            releaseId = releaseObj.optLong("id", 0L),
+            tagName = tagName,
+            releaseTitle = releaseName,
+            releaseNotes = notes,
+            assetId = apkAsset.optLong("id", 0L),
+            assetName = apkName,
+            assetSizeBytes = apkAsset.optLong("size", 0L),
+            updatedAtIso = updatedAtIso,
+            updatedAtEpochMs = updatedAtEpoch,
+            remoteSha256 = sha256,
+            downloadUrl = downloadUrl
+        )
+    }
+
+    private fun parseSha256FromDigest(raw: String): String {
+        val trimmed = raw.trim().lowercase(Locale.US)
+        if (trimmed.isBlank()) return ""
+        val hex = if (trimmed.startsWith("sha256:")) trimmed.removePrefix("sha256:") else trimmed
+        return if (hex.length == 64 && hex.all { it in '0'..'9' || it in 'a'..'f' }) hex else ""
+    }
+
+    private fun fetchSha256FromChecksumsFile(url: String, apkName: String): String {
+        val text = fetchPlainText(url) ?: return ""
+        var singleHex = ""
+        var count = 0
+        for (rawLine in text.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isBlank()) continue
+            val match = Regex("([0-9a-fA-F]{64})").find(line) ?: continue
+            val hex = match.groupValues[1].lowercase(Locale.US)
+            count++
+            if (singleHex.isBlank()) singleHex = hex
+            if (line.contains(apkName, ignoreCase = true)) {
+                return hex
+            }
+        }
+        return if (count == 1) singleHex else ""
+    }
+
+    private fun fetchJsonText(urlStr: String): String? = runCatching {
+        val conn = openFollowingRedirects(urlStr, "application/vnd.github+json")
+        try {
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    private fun fetchPlainText(urlStr: String): String? = runCatching {
+        val conn = openFollowingRedirects(urlStr, "text/plain")
+        try {
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    private fun openFollowingRedirects(urlStr: String, acceptHeader: String): HttpURLConnection {
+        var currentUrl = urlStr
+        var redirects = 0
+        while (true) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                useCaches = false
+                setRequestProperty("Accept", acceptHeader)
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Pragma", "no-cache")
+                setRequestProperty("User-Agent", "LumaLab-Android/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            if (code in 300..399 && redirects < 6) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) throw IllegalStateException("Redirect without Location")
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                redirects++
+                continue
+            }
+            return conn
+        }
+    }
+
+    private fun getPackageLastUpdateTime(context: Context): Long = runCatching {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, 0)
+        }
+        info.lastUpdateTime
+    }.getOrDefault(0L)
+
+    private fun getOrComputeInstalledApkSha256(context: Context, pkgLastUpdateTime: Long): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedTime = prefs.getLong(KEY_LOCAL_PKG_TIME, -1L)
+        val cachedHash = prefs.getString(KEY_LOCAL_SHA256, null)
+        if (pkgLastUpdateTime > 0L && cachedTime == pkgLastUpdateTime && !cachedHash.isNullOrBlank()) {
+            return cachedHash
+        }
+        val apkPath = runCatching { context.applicationInfo.sourceDir }.getOrNull() ?: return ""
+        val file = File(apkPath)
+        if (!file.exists()) return ""
+        val computed = computeFileSha256(file)
+        if (computed.isNotBlank() && pkgLastUpdateTime > 0L) {
+            prefs.edit()
+                .putLong(KEY_LOCAL_PKG_TIME, pkgLastUpdateTime)
+                .putString(KEY_LOCAL_SHA256, computed)
+                .apply()
+        }
+        return computed
+    }
+
+    fun computeFileSha256(file: File): String = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(16 * 1024)
+        FileInputStream(file).use { fis ->
+            while (true) {
+                val n = fis.read(buffer)
+                if (n <= 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
+
+    fun parseIso8601UtcMs(iso: String): Long {
+        if (iso.isBlank()) return 0L
+        val formats = arrayOf(
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"
+        )
+        for (pat in formats) {
+            val parsed = runCatching {
+                SimpleDateFormat(pat, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.parse(iso)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return 0L
+    }
+
+    fun isRemoteTagNewer(remoteTag: String, localVersion: String): Boolean {
+        val rParts = parseVersionParts(remoteTag)
+        val lParts = parseVersionParts(localVersion)
+        if (rParts.isEmpty() || lParts.isEmpty()) return false
+        val maxLen = maxOf(rParts.size, lParts.size)
+        for (i in 0 until maxLen) {
+            val r = rParts.getOrElse(i) { 0 }
+            val l = lParts.getOrElse(i) { 0 }
+            if (r != l) return r > l
+        }
+        return false
+    }
+
+    private fun parseVersionParts(raw: String): List<Int> {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+        return cleaned.split('.', '-', '_')
+            .mapNotNull { seg ->
+                val digits = seg.takeWhile { it.isDigit() }
+                digits.toIntOrNull()
+            }
+    }
+}

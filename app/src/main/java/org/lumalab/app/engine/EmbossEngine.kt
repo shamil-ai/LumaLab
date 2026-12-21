@@ -30,7 +30,9 @@ object EmbossEngine {
 
         float sampleHeight(float2 uv) {
             float4 c = inputTex.eval(clamp(uv, float2(0.0), texSize - float2(1.0)));
-            float lum = dot(c.rgb, float3(0.299, 0.587, 0.114));
+            if (c.a <= 0.001) return 0.0;
+            float3 straight = c.rgb / c.a;
+            float lum = dot(straight, float3(0.299, 0.587, 0.114));
             return c.a * (0.65 + 0.35 * lum);
         }
 
@@ -58,8 +60,9 @@ object EmbossEngine {
             float spec = pow(max(dot(normal, halfVec), 0.0), specularPow);
 
             float shade = ambient + diff * (0.65 + 0.55 * intensity);
-            float3 litRgb = base.rgb * shade + float3(spec * 0.65 * intensity);
-            return half4(clamp(litRgb, 0.0, 1.0), base.a);
+            float3 straightBase = float3(base.rgb) / float(base.a);
+            float3 litRgb = clamp(straightBase * shade + float3(spec * 0.65 * intensity), 0.0, 1.0);
+            return half4(half3(litRgb * float(base.a)), base.a);
         }
     """
 
@@ -117,8 +120,11 @@ object EmbossEngine {
                         embossCache.put(fullKey, out)
                         lastReady[targetKey] = out
                         _embossRevision.value = _embossRevision.value + 1
+                    } else if (out !== scaled && !out.isRecycled) {
+                        out.recycle()
                     }
                 } finally {
+                    if (!scaled.isRecycled) scaled.recycle()
                     pendingKeys.remove(targetKey, fullKey)
                 }
             }
@@ -206,7 +212,13 @@ object EmbossEngine {
             heightMap[i] = a * (0.65f + 0.35f * lum)
         }
 
-        val rad = Math.toRadians(config.lightAngle.toDouble())
+        val safeAngle = if (config.lightAngle.isFinite()) config.lightAngle else 45f
+        val safeIntensity = (if (config.intensity.isFinite()) config.intensity else 0.65f).coerceIn(0.05f, 1.5f)
+        val safeAmbient = (if (config.ambient.isFinite()) config.ambient else 0.45f).coerceIn(0f, 1f)
+        val safeSpecular = (if (config.specular.isFinite()) config.specular else 0.5f).coerceIn(0f, 1f)
+        val safeBevel = (if (config.bevel.isFinite()) config.bevel else 0.5f).coerceIn(0f, 1f)
+
+        val rad = Math.toRadians(safeAngle.toDouble())
         val lx = cos(rad).toFloat() * 0.78f
         val ly = sin(rad).toFloat() * 0.78f
         val lz = 0.625f
@@ -214,11 +226,11 @@ object EmbossEngine {
         val hLen = sqrt(hx * hx + hy * hy + hz * hz).coerceAtLeast(1e-4f)
         val nhx = hx / hLen; val nhy = hy / hLen; val nhz = hz / hLen
 
-        val step = (1 + config.bevel * 3.5f).roundToInt().coerceIn(1, 5)
-        val slope = 1.85f * config.intensity.coerceIn(0.05f, 1.5f)
-        val amb = (0.25f + config.ambient * 0.75f).coerceIn(0.1f, 1.1f)
-        val specPow = (4f + config.specular * 36f).coerceIn(4f, 48f)
-        val specGain = 0.65f * config.intensity
+        val step = (1 + safeBevel * 3.5f).roundToInt().coerceIn(1, 5)
+        val slope = 1.85f * safeIntensity
+        val amb = (0.25f + safeAmbient * 0.75f).coerceIn(0.1f, 1.1f)
+        val specPow = (4f + safeSpecular * 36f).coerceIn(4f, 48f)
+        val specGain = 0.65f * safeIntensity
 
         val out = IntArray(w * h)
         for (y in 0 until h) {
@@ -258,7 +270,7 @@ object EmbossEngine {
                 val nDotH = maxOf(0f, uNx * nhx + uNy * nhy + uNz * nhz)
                 val spec = nDotH.pow(specPow) * specGain
 
-                val shade = amb + diff * (0.65f + 0.55f * config.intensity)
+                val shade = amb + diff * (0.65f + 0.55f * safeIntensity)
                 val rr = (((c shr 16) and 0xFF) * shade + spec * 255f).roundToInt().coerceIn(0, 255)
                 val gg = (((c shr 8) and 0xFF) * shade + spec * 255f).roundToInt().coerceIn(0, 255)
                 val bb = ((c and 0xFF) * shade + spec * 255f).roundToInt().coerceIn(0, 255)

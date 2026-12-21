@@ -77,9 +77,12 @@ object PhotoshopFilterEngine {
             val swSrc = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
             val scaled = downscale(swSrc, 1280)
             val safeCopy = if (scaled === sourceBitmap) scaled.copy(Bitmap.Config.ARGB_8888, false) else scaled
+            if (swSrc !== sourceBitmap && swSrc !== scaled && swSrc !== safeCopy && !swSrc.isRecycled) {
+                swSrc.recycle()
+            }
             activeJobs[targetKey] = engineScope.launch {
                 try {
-                    delay(35)
+                    delay(28)
                     if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
                     val out = withContext(Dispatchers.Default) {
                         applyFilter(safeCopy, config, maxDim = 1280)
@@ -90,15 +93,19 @@ object PhotoshopFilterEngine {
                         _filterRevision.value = _filterRevision.value + 1
                     }
                 } finally {
+                    if (safeCopy !== sourceBitmap && !safeCopy.isRecycled) safeCopy.recycle()
                     pendingKeys.remove(targetKey, fullKey)
                 }
             }
         }
-        return lastReady[targetKey]?.takeIf { isAspectAndScaleCompatible(it, sourceBitmap) }
+        return lastReady[targetKey]?.takeIf { !it.isRecycled && isAspectAndScaleCompatible(it, sourceBitmap) }
             ?: instantPreviewCache.get(fullKey)?.takeIf { !it.isRecycled }?.also { lastReady[targetKey] = it }
             ?: runCatching {
-                val fastIn = downscale(BitmapUtils.ensureSoftwareArgb8888(sourceBitmap), 220)
-                val fastOut = applyFilter(fastIn, config, maxDim = 220)
+                val swFast = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
+                val fastIn = downscale(swFast, 180)
+                if (swFast !== sourceBitmap && swFast !== fastIn && !swFast.isRecycled) swFast.recycle()
+                val fastOut = applyFilter(fastIn, config, maxDim = 180)
+                if (fastIn !== sourceBitmap && fastIn !== fastOut && !fastIn.isRecycled) fastIn.recycle()
                 if (!fastOut.isRecycled && fastOut !== sourceBitmap) {
                     instantPreviewCache.put(fullKey, fastOut)
                     lastReady[targetKey] = fastOut
@@ -114,7 +121,9 @@ object PhotoshopFilterEngine {
         backdropBmp: Bitmap?,
         config: PhotoshopFilterConfig
     ): Bitmap {
-        if (!config.isActive() || shapeMaskBmp.isRecycled) return shapeMaskBmp
+        if (!config.isActive() || shapeMaskBmp.isRecycled || shapeMaskBmp.width <= 0 || shapeMaskBmp.height <= 0) {
+            return shapeMaskBmp
+        }
         val coreKey = config.copy(brushMaskEnabled = false, brushMaskPath = null, brushMaskVersion = 0).hashCode()
         val fullKey = "glass|$targetKey|$sourceKey|$coreKey"
         previewCache.get(fullKey)?.takeIf { !it.isRecycled }?.let {
@@ -124,17 +133,23 @@ object PhotoshopFilterEngine {
         if (pendingKeys[targetKey] != fullKey) {
             pendingKeys[targetKey] = fullKey
             activeJobs[targetKey]?.cancel()
-            val swShape = BitmapUtils.ensureSoftwareArgb8888(shapeMaskBmp).let { downscale(it, 960) }
-                .let { if (it === shapeMaskBmp) it.copy(Bitmap.Config.ARGB_8888, false) else it }
-            val swBackdrop = backdropBmp?.takeIf { !it.isRecycled }?.let {
+            val swShapeRaw = BitmapUtils.ensureSoftwareArgb8888(shapeMaskBmp)
+            val scaledShape = downscale(swShapeRaw, 960)
+            val swShape = if (scaledShape === shapeMaskBmp) scaledShape.copy(Bitmap.Config.ARGB_8888, false) else scaledShape
+            if (swShapeRaw !== shapeMaskBmp && swShapeRaw !== scaledShape && swShapeRaw !== swShape && !swShapeRaw.isRecycled) {
+                swShapeRaw.recycle()
+            }
+            val swBackdrop = backdropBmp?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let {
                 val b = BitmapUtils.ensureSoftwareArgb8888(it)
-                if (b.width != swShape.width || b.height != swShape.height) {
+                val res = if (b.width != swShape.width || b.height != swShape.height) {
                     Bitmap.createScaledBitmap(b, swShape.width, swShape.height, true)
                 } else if (b === it) b.copy(Bitmap.Config.ARGB_8888, false) else b
+                if (b !== it && b !== res && !b.isRecycled) b.recycle()
+                res
             }
             activeJobs[targetKey] = engineScope.launch {
                 try {
-                    delay(35)
+                    delay(28)
                     if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
                     val out = withContext(Dispatchers.Default) {
                         applyFilter(swShape, config, maxDim = 960, backdropSnapshot = swBackdrop)
@@ -145,21 +160,29 @@ object PhotoshopFilterEngine {
                         _filterRevision.value = _filterRevision.value + 1
                     }
                 } finally {
+                    if (swShape !== shapeMaskBmp && !swShape.isRecycled) swShape.recycle()
+                    if (swBackdrop != null && swBackdrop !== backdropBmp && !swBackdrop.isRecycled) swBackdrop.recycle()
                     pendingKeys.remove(targetKey, fullKey)
                 }
             }
         }
-        return lastReady[targetKey]?.takeIf { isAspectAndScaleCompatible(it, shapeMaskBmp) }
+        return lastReady[targetKey]?.takeIf { !it.isRecycled && isAspectAndScaleCompatible(it, shapeMaskBmp) }
             ?: instantPreviewCache.get(fullKey)?.takeIf { !it.isRecycled }?.also { lastReady[targetKey] = it }
             ?: runCatching {
-                val fastShape = downscale(BitmapUtils.ensureSoftwareArgb8888(shapeMaskBmp), 220)
-                val fastBg = backdropBmp?.takeIf { !it.isRecycled }?.let {
+                val swFastShape = BitmapUtils.ensureSoftwareArgb8888(shapeMaskBmp)
+                val fastShape = downscale(swFastShape, 180)
+                if (swFastShape !== shapeMaskBmp && swFastShape !== fastShape && !swFastShape.isRecycled) swFastShape.recycle()
+                val fastBg = backdropBmp?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.let {
                     val b = BitmapUtils.ensureSoftwareArgb8888(it)
-                    if (b.width != fastShape.width || b.height != fastShape.height) {
+                    val res = if (b.width != fastShape.width || b.height != fastShape.height) {
                         Bitmap.createScaledBitmap(b, fastShape.width, fastShape.height, true)
                     } else b
+                    if (b !== it && b !== res && !b.isRecycled) b.recycle()
+                    res
                 }
-                val fastOut = applyFilter(fastShape, config, maxDim = 220, backdropSnapshot = fastBg)
+                val fastOut = applyFilter(fastShape, config, maxDim = 180, backdropSnapshot = fastBg)
+                if (fastShape !== shapeMaskBmp && fastShape !== fastOut && !fastShape.isRecycled) fastShape.recycle()
+                if (fastBg != null && fastBg !== backdropBmp && !fastBg.isRecycled) fastBg.recycle()
                 if (!fastOut.isRecycled && fastOut !== shapeMaskBmp) {
                     instantPreviewCache.put(fullKey, fastOut)
                     lastReady[targetKey] = fastOut
@@ -184,13 +207,18 @@ object PhotoshopFilterEngine {
             pendingKeys[targetKey] = fullKey
             activeJobs[targetKey]?.cancel()
             activeJobs[targetKey] = engineScope.launch {
+                var base: Bitmap? = null
                 try {
-                    delay(35)
+                    delay(28)
                     if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
-                    val base = withContext(Dispatchers.Default) { renderBaseBitmap() }
+                    base = withContext(Dispatchers.Default) { renderBaseBitmap() }
+                    val captured = base
+                    if (captured == null || captured.isRecycled || captured.width <= 0 || captured.height <= 0) return@launch
                     val out = withContext(Dispatchers.Default) {
-                        applyGlobalPostEffects(base, effects, maxDim = 1080)
+                        applyGlobalPostEffects(captured, effects, maxDim = 1080)
                     }
+                    if (out !== captured && !captured.isRecycled) captured.recycle()
+                    base = null
                     if (isActive && pendingKeys[targetKey] == fullKey && !out.isRecycled) {
                         previewCache.put(fullKey, out)
                         lastReady[targetKey] = out
@@ -198,6 +226,7 @@ object PhotoshopFilterEngine {
                     }
                 } catch (_: Throwable) {
                 } finally {
+                    base?.let { if (!it.isRecycled) it.recycle() }
                     pendingKeys.remove(targetKey, fullKey)
                 }
             }
@@ -222,6 +251,12 @@ object PhotoshopFilterEngine {
             val warped = applyLiquifyOps(working, config.liquifyOps)
             if (warped !== working && !working.isRecycled) working.recycle()
             working = warped
+        }
+
+        if (config.material3d.enabled && config.resolvedStack().none { it.filterType == PhotoshopFilterType.MATERIAL_3D }) {
+            val matOut = MetalGlass3DEngine.applyMaterial3D(working, backdropSnapshot, config.material3d, config.tintColor, config.tintOpacity)
+            if (matOut !== working && !working.isRecycled) working.recycle()
+            working = matOut
         }
 
         for (entry in config.resolvedStack()) {
@@ -262,9 +297,11 @@ object PhotoshopFilterEngine {
     }
 
     fun applyGlobalPostEffects(source: Bitmap, effects: GlobalEffects, maxDim: Int = 2048): Bitmap {
-        var cur = BitmapUtils.ensureSoftwareArgb8888(source).let { sw ->
-            if (sw === source) sw.copy(Bitmap.Config.ARGB_8888, true) else sw
-        }
+        if (source.isRecycled || source.width <= 0 || source.height <= 0) return source
+        val sw = BitmapUtils.ensureSoftwareArgb8888(source)
+        val scaled = downscale(sw, maxDim.coerceAtLeast(32))
+        var cur = if (scaled === source) scaled.copy(Bitmap.Config.ARGB_8888, true) else scaled
+        if (sw !== source && sw !== scaled && sw !== cur && !sw.isRecycled) sw.recycle()
         if (effects.blurEnabled) {
             val cfg = PhotoshopFilterConfig(
                 filterType = effects.blurType,
@@ -320,6 +357,23 @@ object PhotoshopFilterEngine {
         val radialZoom = cfg.radialZoom
 
         return when (type) {
+            // === 3D METAL & GLASS (14) ===
+            PhotoshopFilterType.GOLD_24K_LUXURY,
+            PhotoshopFilterType.GOLD_LIQUID_MOLTEN,
+            PhotoshopFilterType.GOLD_BEVELED_CINEMA,
+            PhotoshopFilterType.GOLD_ROSE,
+            PhotoshopFilterType.GOLD_ANTIQUE_BRASS,
+            PhotoshopFilterType.CHROME_MIRROR,
+            PhotoshopFilterType.SILVER_BRUSHED_STEEL,
+            PhotoshopFilterType.SILVER_LIQUID_MERCURY,
+            PhotoshopFilterType.SILVER_DARK_TITANIUM,
+            PhotoshopFilterType.SILVER_ENGRAVED_STONE,
+            PhotoshopFilterType.GLASS_3D_CRYSTAL,
+            PhotoshopFilterType.GLASS_3D_HOLO_PRISM,
+            PhotoshopFilterType.GLASS_3D_FROSTED_ICE,
+            PhotoshopFilterType.GLASS_3D_TINTED_GLOSS,
+            PhotoshopFilterType.MATERIAL_3D -> MetalGlass3DEngine.apply(bmp, backdropSnapshot, type, cfg)
+
             // === GLASS & LIQUID (9) ===
             PhotoshopFilterType.LIQUID_GLASS,
             PhotoshopFilterType.BEVELED_GLASS_CARD,
@@ -967,9 +1021,9 @@ object PhotoshopFilterEngine {
     }
 
     private fun applyRemapDistort(bmp: Bitmap, mode: Int, f1: Float, f2: Float): Bitmap {
-        if (!LumaLabApplication.isOpenCvReady) return bmp.copy(Bitmap.Config.ARGB_8888, true)
         val w = bmp.width
         val h = bmp.height
+        if (w <= 0 || h <= 0) return bmp.copy(Bitmap.Config.ARGB_8888, true)
         val mapX = FloatArray(w * h)
         val mapY = FloatArray(w * h)
         val cx = w / 2f
@@ -1056,8 +1110,8 @@ object PhotoshopFilterEngine {
         }
 
         val safe = BitmapUtils.ensureSoftwareArgb8888(bmp)
-        val out = safe.copy(Bitmap.Config.ARGB_8888, true)
         if (LumaLabApplication.isOpenCvReady) {
+            val out = safe.copy(Bitmap.Config.ARGB_8888, true)
             val src = Mat(); val dst = Mat()
             val mX = Mat(h, w, CvType.CV_32FC1); val mY = Mat(h, w, CvType.CV_32FC1)
             try {
@@ -1065,24 +1119,43 @@ object PhotoshopFilterEngine {
                 Utils.bitmapToMat(safe, src)
                 Imgproc.remap(src, dst, mX, mY, Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE, Scalar(0.0, 0.0, 0.0, 0.0))
                 Utils.matToBitmap(dst, out)
+                if (safe !== bmp && !safe.isRecycled) safe.recycle()
                 return out
             } catch (_: Throwable) {
+                if (!out.isRecycled) out.recycle()
                 // Fall back to bilinear Kotlin remap
             } finally {
                 src.release(); dst.release(); mX.release(); mY.release()
             }
         }
-        return kotlinBilinearRemap(safe, mapX, mapY)
+        val remapped = kotlinBilinearRemap(safe, mapX, mapY)
+        if (safe !== bmp && !safe.isRecycled) safe.recycle()
+        return remapped
     }
 
     private fun kotlinBilinearRemap(bmp: Bitmap, mapX: FloatArray, mapY: FloatArray): Bitmap {
         val w = bmp.width; val h = bmp.height
+        if (w <= 0 || h <= 0) return bmp.copy(Bitmap.Config.ARGB_8888, true)
         val src = IntArray(w * h); bmp.getPixels(src, 0, w, 0, 0, w, h)
         val dst = IntArray(w * h)
         for (i in dst.indices) {
-            val sx = mapX[i].roundToInt().coerceIn(0, w - 1)
-            val sy = mapY[i].roundToInt().coerceIn(0, h - 1)
-            dst[i] = src[sy * w + sx]
+            val fx = mapX[i].let { if (it.isFinite()) it else (i % w).toFloat() }.coerceIn(0f, (w - 1).toFloat())
+            val fy = mapY[i].let { if (it.isFinite()) it else (i / w).toFloat() }.coerceIn(0f, (h - 1).toFloat())
+            val x0 = fx.toInt().coerceIn(0, w - 1)
+            val y0 = fy.toInt().coerceIn(0, h - 1)
+            val x1 = (x0 + 1).coerceAtMost(w - 1)
+            val y1 = (y0 + 1).coerceAtMost(h - 1)
+            val wx = fx - x0
+            val wy = fy - y0
+            val c00 = src[y0 * w + x0]; val c10 = src[y0 * w + x1]
+            val c01 = src[y1 * w + x0]; val c11 = src[y1 * w + x1]
+            val w00 = (1f - wx) * (1f - wy); val w10 = wx * (1f - wy)
+            val w01 = (1f - wx) * wy; val w11 = wx * wy
+            val a = (((c00 ushr 24) and 0xFF) * w00 + ((c10 ushr 24) and 0xFF) * w10 + ((c01 ushr 24) and 0xFF) * w01 + ((c11 ushr 24) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+            val r = (((c00 shr 16) and 0xFF) * w00 + ((c10 shr 16) and 0xFF) * w10 + ((c01 shr 16) and 0xFF) * w01 + ((c11 shr 16) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+            val g = (((c00 shr 8) and 0xFF) * w00 + ((c10 shr 8) and 0xFF) * w10 + ((c01 shr 8) and 0xFF) * w01 + ((c11 shr 8) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+            val b = ((c00 and 0xFF) * w00 + (c10 and 0xFF) * w10 + (c01 and 0xFF) * w01 + (c11 and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+            dst[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
         }
         return Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
     }
@@ -1329,21 +1402,25 @@ object PhotoshopFilterEngine {
 
     private fun applyPointillize(bmp: Bitmap, cell: Int): Bitmap {
         val w = bmp.width; val h = bmp.height
+        val step = cell.coerceAtLeast(3)
         val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         val rng = Random(2026)
-        for (y in cell / 2 until h step cell) {
-            for (x in cell / 2 until w step cell) {
-                val jx = (x + rng.nextInt(-cell / 3, cell / 3 + 1)).coerceIn(0, w - 1)
-                val jy = (y + rng.nextInt(-cell / 3, cell / 3 + 1)).coerceIn(0, h - 1)
+        val halfStep = (step / 2).coerceAtLeast(1)
+        val jitter = (step / 3).coerceAtLeast(1)
+        for (y in halfStep until h step step) {
+            for (x in halfStep until w step step) {
+                val jx = (x + rng.nextInt(-jitter, jitter + 1)).coerceIn(0, w - 1)
+                val jy = (y + rng.nextInt(-jitter, jitter + 1)).coerceIn(0, h - 1)
                 val col = px[jy * w + jx]
                 if (((col ushr 24) and 0xFF) < 16) continue
-                paint.color = col
-                c.drawCircle(jx.toFloat(), jy.toFloat(), cell * 0.52f, paint)
+                paint.color = (0xFF shl 24) or (col and 0x00FFFFFF)
+                c.drawCircle(jx.toFloat(), jy.toFloat(), step * 0.52f, paint)
             }
         }
+        c.drawBitmap(bmp, 0f, 0f, Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) })
         return out
     }
 
@@ -1488,25 +1565,43 @@ object PhotoshopFilterEngine {
     private fun applyUnsharp(bmp: Bitmap, amount: Float, k: Int): Bitmap {
         val safe = BitmapUtils.ensureSoftwareArgb8888(bmp)
         val ko = (k.coerceAtLeast(3) or 1)
-        if (!LumaLabApplication.isOpenCvReady) return safe.copy(Bitmap.Config.ARGB_8888, true)
-        val out = safe.copy(Bitmap.Config.ARGB_8888, true)
-        val rgba = Mat(); val rgb = Mat(); val blur = Mat(); val sharp = Mat(); val outRgba = Mat()
-        try {
-            Utils.bitmapToMat(out, rgba)
-            Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
-            Imgproc.GaussianBlur(rgb, blur, Size(ko.toDouble(), ko.toDouble()), 0.0)
-            Core.addWeighted(rgb, 1.0 + amount, blur, -amount.toDouble(), 0.0, sharp)
-            val sCh = ArrayList<Mat>(3); Core.split(sharp, sCh)
-            val oCh = ArrayList<Mat>(4); Core.split(rgba, oCh)
-            Core.merge(listOf(sCh[0], sCh[1], sCh[2], oCh[3]), outRgba)
-            Utils.matToBitmap(outRgba, out)
-            sCh.forEach { it.release() }; oCh.forEach { it.release() }
-            return out
-        } catch (_: Throwable) {
-            return safe.copy(Bitmap.Config.ARGB_8888, true)
-        } finally {
-            rgba.release(); rgb.release(); blur.release(); sharp.release(); outRgba.release()
+        if (LumaLabApplication.isOpenCvReady) {
+            val out = safe.copy(Bitmap.Config.ARGB_8888, true)
+            val rgba = Mat(); val rgb = Mat(); val blur = Mat(); val sharp = Mat(); val outRgba = Mat()
+            try {
+                Utils.bitmapToMat(out, rgba)
+                Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
+                Imgproc.GaussianBlur(rgb, blur, Size(ko.toDouble(), ko.toDouble()), 0.0)
+                Core.addWeighted(rgb, 1.0 + amount, blur, -amount.toDouble(), 0.0, sharp)
+                val sCh = ArrayList<Mat>(3); Core.split(sharp, sCh)
+                val oCh = ArrayList<Mat>(4); Core.split(rgba, oCh)
+                Core.merge(listOf(sCh[0], sCh[1], sCh[2], oCh[3]), outRgba)
+                Utils.matToBitmap(outRgba, out)
+                sCh.forEach { it.release() }; oCh.forEach { it.release() }
+                if (safe !== bmp && !safe.isRecycled) safe.recycle()
+                return out
+            } catch (_: Throwable) {
+                if (!out.isRecycled) out.recycle()
+            } finally {
+                rgba.release(); rgb.release(); blur.release(); sharp.release(); outRgba.release()
+            }
         }
+        val blurBmp = cvGaussian(safe, ko)
+        val w = safe.width; val h = safe.height
+        val sPx = IntArray(w * h); safe.getPixels(sPx, 0, w, 0, 0, w, h)
+        val bPx = IntArray(w * h); blurBmp.getPixels(bPx, 0, w, 0, 0, w, h)
+        if (blurBmp !== safe && !blurBmp.isRecycled) blurBmp.recycle()
+        for (i in sPx.indices) {
+            val s = sPx[i]; val b = bPx[i]
+            val a = (s ushr 24) and 0xFF
+            if (a == 0) continue
+            val r = (((s shr 16) and 0xFF) + (((s shr 16) and 0xFF) - ((b shr 16) and 0xFF)) * amount).roundToInt().coerceIn(0, 255)
+            val g = (((s shr 8) and 0xFF) + (((s shr 8) and 0xFF) - ((b shr 8) and 0xFF)) * amount).roundToInt().coerceIn(0, 255)
+            val bl = ((s and 0xFF) + ((s and 0xFF) - (b and 0xFF)) * amount).roundToInt().coerceIn(0, 255)
+            sPx[i] = (a shl 24) or (r shl 16) or (g shl 8) or bl
+        }
+        if (safe !== bmp && !safe.isRecycled) safe.recycle()
+        return Bitmap.createBitmap(sPx, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun applySharpenEdges(bmp: Bitmap, threshFrac: Float = 0.3f): Bitmap {
@@ -1715,21 +1810,54 @@ object PhotoshopFilterEngine {
 
     private fun applyMorphology(bmp: Bitmap, erode: Boolean, radius: Int): Bitmap {
         val safe = BitmapUtils.ensureSoftwareArgb8888(bmp)
-        if (!LumaLabApplication.isOpenCvReady) return safe.copy(Bitmap.Config.ARGB_8888, true)
-        val out = safe.copy(Bitmap.Config.ARGB_8888, true)
-        val kDim = (radius.coerceIn(1, 30) * 2 + 1) or 1
-        val mat = Mat()
-        val k = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(kDim.toDouble(), kDim.toDouble()))
-        try {
-            Utils.bitmapToMat(out, mat)
-            if (erode) Imgproc.erode(mat, mat, k) else Imgproc.dilate(mat, mat, k)
-            Utils.matToBitmap(mat, out)
-            return out
-        } catch (_: Throwable) {
-            return safe.copy(Bitmap.Config.ARGB_8888, true)
-        } finally {
-            mat.release(); k.release()
+        val rad = radius.coerceIn(1, 30)
+        if (LumaLabApplication.isOpenCvReady) {
+            val out = safe.copy(Bitmap.Config.ARGB_8888, true)
+            val kDim = (rad * 2 + 1) or 1
+            val mat = Mat()
+            val k = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(kDim.toDouble(), kDim.toDouble()))
+            try {
+                Utils.bitmapToMat(out, mat)
+                if (erode) Imgproc.erode(mat, mat, k) else Imgproc.dilate(mat, mat, k)
+                Utils.matToBitmap(mat, out)
+                if (safe !== bmp && !safe.isRecycled) safe.recycle()
+                return out
+            } catch (_: Throwable) {
+                if (!out.isRecycled) out.recycle()
+            } finally {
+                mat.release(); k.release()
+            }
         }
+        val w = safe.width; val h = safe.height
+        val src = IntArray(w * h); safe.getPixels(src, 0, w, 0, 0, w, h)
+        val dst = IntArray(w * h)
+        val rStep = rad.coerceAtMost(8)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                var bestA = if (erode) 255 else 0
+                var bestR = if (erode) 255 else 0
+                var bestG = if (erode) 255 else 0
+                var bestB = if (erode) 255 else 0
+                for (dy in -rStep..rStep) {
+                    val yy = (y + dy).coerceIn(0, h - 1)
+                    val row = yy * w
+                    for (dx in -rStep..rStep) {
+                        val xx = (x + dx).coerceIn(0, w - 1)
+                        val p = src[row + xx]
+                        val a = (p ushr 24) and 0xFF
+                        val rr = (p shr 16) and 0xFF; val gg = (p shr 8) and 0xFF; val bb = p and 0xFF
+                        if (erode) {
+                            if (a < bestA) bestA = a; if (rr < bestR) bestR = rr; if (gg < bestG) bestG = gg; if (bb < bestB) bestB = bb
+                        } else {
+                            if (a > bestA) bestA = a; if (rr > bestR) bestR = rr; if (gg > bestG) bestG = gg; if (bb > bestB) bestB = bb
+                        }
+                    }
+                }
+                dst[y * w + x] = (bestA shl 24) or (bestR shl 16) or (bestG shl 8) or bestB
+            }
+        }
+        if (safe !== bmp && !safe.isRecycled) safe.recycle()
+        return Bitmap.createBitmap(dst, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun applyOffsetWrap(bmp: Bitmap, dx: Int, dy: Int): Bitmap {
@@ -2060,7 +2188,7 @@ object PhotoshopFilterEngine {
         if (bloom !== edgeBmp && !bloom.isRecycled) bloom.recycle()
 
         val out = IntArray(w * h)
-        val bloomBoost = 0.7f + glowFrac * 1.4f
+        val bloomBoost = 0.75f + glowFrac * 1.45f
         for (i in out.indices) {
             val s = srcPx[i]
             val sa = (s ushr 24) and 0xFF
@@ -2068,12 +2196,14 @@ object PhotoshopFilterEngine {
             val bp = bloomPx[i]; val ba = (bp ushr 24) and 0xFF
             val outA = maxOf(sa, minOf(255, (ba * 1.15f).roundToInt()))
             if (outA == 0) { out[i] = 0; continue }
-            val baseR = ((s shr 16) and 0xFF) * 0.22f
-            val baseG = ((s shr 8) and 0xFF) * 0.22f
-            val baseB = (s and 0xFF) * 0.22f
-            val r = (baseR + ((ep shr 16) and 0xFF) * (ea / 255f) + ((bp shr 16) and 0xFF) * (ba / 255f) * bloomBoost).roundToInt().coerceIn(0, 255)
-            val g = (baseG + ((ep shr 8) and 0xFF) * (ea / 255f) + ((bp shr 8) and 0xFF) * (ba / 255f) * bloomBoost).roundToInt().coerceIn(0, 255)
-            val b = (baseB + (ep and 0xFF) * (ea / 255f) + (bp and 0xFF) * (ba / 255f) * bloomBoost).roundToInt().coerceIn(0, 255)
+            val sFrac = sa / 255f
+            val baseR = ((s shr 16) and 0xFF) * sFrac * 0.22f
+            val baseG = ((s shr 8) and 0xFF) * sFrac * 0.22f
+            val baseB = (s and 0xFF) * sFrac * 0.22f
+            val eFrac = ea / 255f
+            val r = (baseR + ((ep shr 16) and 0xFF) * eFrac + ((bp shr 16) and 0xFF) * bloomBoost).roundToInt().coerceIn(0, 255)
+            val g = (baseG + ((ep shr 8) and 0xFF) * eFrac + ((bp shr 8) and 0xFF) * bloomBoost).roundToInt().coerceIn(0, 255)
+            val b = (baseB + (ep and 0xFF) * eFrac + (bp and 0xFF) * bloomBoost).roundToInt().coerceIn(0, 255)
             out[i] = (outA shl 24) or (r shl 16) or (g shl 8) or b
         }
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
@@ -2169,11 +2299,27 @@ object PhotoshopFilterEngine {
         outBitmap: Bitmap,
         config: PhotoshopFilterConfig
     ) {
-        val w = shapeSource.width.coerceAtLeast(2)
-        val h = shapeSource.height.coerceAtLeast(2)
         if (backdropSnapshot.isRecycled || shapeSource.isRecycled || outBitmap.isRecycled) return
-        val activeEntry = config.resolvedStack().lastOrNull { it.filterType.category == org.lumalab.app.model.FilterCategory.GLASS_LIQUID }
-            ?: return
+        val w = shapeSource.width
+        val h = shapeSource.height
+        if (w < 2 || h < 2 || outBitmap.width < w || outBitmap.height < h || backdropSnapshot.width < w || backdropSnapshot.height < h) return
+        if (config.material3d.enabled && config.material3d.material.usesBackdropRefraction()) {
+            val rendered = MetalGlass3DEngine.applyMaterial3D(shapeSource, backdropSnapshot, config.material3d, config.tintColor, config.tintOpacity)
+            if (!rendered.isRecycled) {
+                val c = Canvas(outBitmap)
+                outBitmap.eraseColor(Color.TRANSPARENT)
+                c.drawBitmap(rendered, null, android.graphics.Rect(0, 0, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                if (rendered !== shapeSource) rendered.recycle()
+            }
+            return
+        }
+        val activeEntry = config.resolvedStack().lastOrNull {
+            it.filterType.category == org.lumalab.app.model.FilterCategory.GLASS_LIQUID ||
+                it.filterType == PhotoshopFilterType.GLASS_3D_CRYSTAL ||
+                it.filterType == PhotoshopFilterType.GLASS_3D_HOLO_PRISM ||
+                it.filterType == PhotoshopFilterType.GLASS_3D_FROSTED_ICE ||
+                it.filterType == PhotoshopFilterType.GLASS_3D_TINTED_GLOSS
+        } ?: return
         val effCfg = config.copy(
             filterType = activeEntry.filterType,
             param1 = activeEntry.param1,
@@ -2185,6 +2331,20 @@ object PhotoshopFilterEngine {
             tintColor = activeEntry.tintColor,
             tintOpacity = activeEntry.tintOpacity
         )
+        if (activeEntry.filterType == PhotoshopFilterType.GLASS_3D_CRYSTAL ||
+            activeEntry.filterType == PhotoshopFilterType.GLASS_3D_HOLO_PRISM ||
+            activeEntry.filterType == PhotoshopFilterType.GLASS_3D_FROSTED_ICE ||
+            activeEntry.filterType == PhotoshopFilterType.GLASS_3D_TINTED_GLOSS
+        ) {
+            val rendered = MetalGlass3DEngine.apply(shapeSource, backdropSnapshot, activeEntry.filterType, effCfg)
+            if (!rendered.isRecycled) {
+                val c = Canvas(outBitmap)
+                outBitmap.eraseColor(Color.TRANSPARENT)
+                c.drawBitmap(rendered, null, android.graphics.Rect(0, 0, w, h), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                if (rendered !== shapeSource) rendered.recycle()
+            }
+            return
+        }
         val frostPx = (effCfg.param2 * (minOf(w, h) / 480f).coerceIn(0.35f, 1f)).coerceIn(0f, 45f)
         val frostedBg = if (frostPx > 1f) {
             val k = (frostPx * 0.55f).roundToInt().coerceIn(1, 18) * 2 + 1
@@ -2192,7 +2352,7 @@ object PhotoshopFilterEngine {
         } else {
             backdropSnapshot
         }
-        val scratch = liveGlassScratch.get() ?: LiveGlassScratch()
+        val scratch = liveGlassScratch.get() ?: LiveGlassScratch().also { liveGlassScratch.set(it) }
         scratch.ensureCapacity(w * h)
         frostedBg.getPixels(scratch.bgPx, 0, w, 0, 0, w, h)
         if (frostedBg !== backdropSnapshot && !frostedBg.isRecycled) frostedBg.recycle()
@@ -2207,8 +2367,11 @@ object PhotoshopFilterEngine {
         type: PhotoshopFilterType,
         cfg: PhotoshopFilterConfig
     ): Bitmap {
-        val w = shapeSource.width.coerceAtLeast(2)
-        val h = shapeSource.height.coerceAtLeast(2)
+        if (shapeSource.isRecycled || shapeSource.width < 2 || shapeSource.height < 2) {
+            return shapeSource.copy(Bitmap.Config.ARGB_8888, true)
+        }
+        val w = shapeSource.width
+        val h = shapeSource.height
         val frostPx = cfg.param2.coerceIn(0f, 100f)
 
         // Use real underlying backdrop if provided, otherwise self-refract layer
@@ -2607,7 +2770,16 @@ object PhotoshopFilterEngine {
             floatArrayOf(0f, featherStart, 1f),
             Shader.TileMode.CLAMP
         )
-        Canvas(out).drawRect(0f, 0f, w, h, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader })
+        Canvas(out).drawRect(
+            0f,
+            0f,
+            w,
+            h,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.shader = shader
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+            }
+        )
         return out
     }
 

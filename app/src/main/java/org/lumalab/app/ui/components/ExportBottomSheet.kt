@@ -46,14 +46,15 @@ fun ExportBottomSheet(
     pageCount: Int = 1,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onShare: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int) -> Unit,
-    onExport: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int) -> Unit
+    onShare: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String) -> Unit,
+    onExport: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String) -> Unit
 ) {
     var selectedCategory by remember { mutableStateOf(ExportCategory.IMAGE) }
     var selectedFormat by remember { mutableStateOf(ExportFormat.PNG) }
     var selectedQuality by remember { mutableStateOf(ExportQuality.HIGH) }
     var outlineText by remember { mutableStateOf(true) }
     var dpi by remember { mutableIntStateOf(300) }
+    var colorMode by remember { mutableStateOf("RGB") }
     var pageScope by remember(pageCount) {
         mutableStateOf(if (pageCount > 1) ExportPageScope.ALL_PAGES else ExportPageScope.CURRENT_PAGE)
     }
@@ -81,7 +82,7 @@ fun ExportBottomSheet(
         ExportFormat.entries.filter { it.category == selectedCategory }
     }
 
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -129,6 +130,7 @@ fun ExportBottomSheet(
                                     selectedCategory = cat
                                     if (selectedFormat.category != cat) {
                                         selectedFormat = ExportFormat.entries.first { it.category == cat }
+                                        if (selectedFormat == ExportFormat.CMYK_PDF) colorMode = "CMYK"
                                     }
                                 }
                                 .padding(vertical = 7.dp, horizontal = 4.dp),
@@ -168,7 +170,10 @@ fun ExportBottomSheet(
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (active) Color(0xFF2680EB) else LumaColors.SubtleBox)
                                         .border(1.dp, if (active) Color(0xFF38BDF8) else LumaColors.Divider, RoundedCornerShape(6.dp))
-                                        .clickable { selectedFormat = fmt }
+                                        .clickable {
+                                        selectedFormat = fmt
+                                        colorMode = if (fmt == ExportFormat.CMYK_PDF) "CMYK" else if (fmt !in listOf(ExportFormat.PDF, ExportFormat.TIFF)) "RGB" else colorMode
+                                    }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -303,12 +308,27 @@ fun ExportBottomSheet(
                         }
                     }
 
-                    if (selectedFormat in listOf(ExportFormat.PSD, ExportFormat.PSB, ExportFormat.EPS, ExportFormat.AI, ExportFormat.PDF)) {
+                    if (selectedFormat in listOf(ExportFormat.PSD, ExportFormat.PSB, ExportFormat.EPS, ExportFormat.AI, ExportFormat.PDF, ExportFormat.CMYK_PDF, ExportFormat.TIFF)) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text("Document Resolution ($dpi DPI)", color = LumaColors.TextSecondary, fontSize = 11.5.sp)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(72, 150, 300, 600).forEach { optDpi ->
                                     PixelLabFlatButton("$optDpi DPI", dpi == optDpi, Modifier.weight(1f)) { dpi = optDpi }
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedFormat in listOf(ExportFormat.PDF, ExportFormat.CMYK_PDF, ExportFormat.TIFF)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text("Print Color Profile", color = LumaColors.TextSecondary, fontSize = 11.5.sp)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val forceCmyk = selectedFormat == ExportFormat.CMYK_PDF
+                                PixelLabFlatButton("RGB (Digital)", !forceCmyk && colorMode == "RGB", Modifier.weight(1f)) {
+                                    if (!forceCmyk) colorMode = "RGB"
+                                }
+                                PixelLabFlatButton("CMYK (Print)", forceCmyk || colorMode == "CMYK", Modifier.weight(1f)) {
+                                    colorMode = "CMYK"
                                 }
                             }
                         }
@@ -344,6 +364,8 @@ fun ExportBottomSheet(
                     val resolvedH = heightText.toIntOrNull()?.coerceIn(64, maxDimLimit) ?: canvasHeight
                     val resolvedName = if (customFileNameEnabled) fileName else "LumaLab_${System.currentTimeMillis()}"
 
+                    val effectiveColorMode = if (selectedFormat == ExportFormat.CMYK_PDF) "CMYK" else colorMode
+
                     Row(
                         modifier = Modifier
                             .weight(1f)
@@ -351,7 +373,7 @@ fun ExportBottomSheet(
                             .clip(RoundedCornerShape(6.dp))
                             .background(LumaColors.SliderBlue)
                             .clickable(enabled = !isBusy) {
-                                onExport(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi)
+                                onExport(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode)
                             },
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
@@ -373,7 +395,7 @@ fun ExportBottomSheet(
                             .background(LumaColors.SubtleBox)
                             .border(1.dp, LumaColors.Divider, RoundedCornerShape(6.dp))
                             .clickable(enabled = !isBusy) {
-                                onShare(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi)
+                                onShare(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode)
                             },
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically

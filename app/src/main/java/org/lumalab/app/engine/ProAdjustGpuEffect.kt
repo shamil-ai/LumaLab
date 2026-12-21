@@ -32,7 +32,10 @@ object ProAdjustGpuEffect {
             adj.clarity != 0f ||
             adj.sharpening > 0f ||
             adj.grain > 0f ||
-            adj.hslMix.values.any { !it.isIdentity() }
+            adj.removeChromaticAberration ||
+            (adj.enableLensCorrections && adj.lensDistortion != 0f) ||
+            adj.hslMix.values.any { !it.isIdentity() } ||
+            adj.localMasks.any { it.enabled && it.hasAdjustments() }
     }
 
     /**
@@ -273,12 +276,9 @@ object ProAdjustGpuEffect {
                 float whiteW = clamp((lum - 0.65) / 0.35, 0.0, 1.0);
                 float blackW = clamp((0.35 - lum) / 0.35, 0.0, 1.0);
                 float delta = uShadows * shadowW + uHighlights * highW + uWhites * whiteW + uBlacks * blackW;
-                if (lum > 0.04) {
-                    float sc = clamp((lum + delta) / lum, 0.0, 3.5);
-                    rgb *= sc;
-                } else {
-                    rgb += delta;
-                }
+                float lumFloor = max(lum, 0.04);
+                float sc = clamp((lumFloor + delta) / lumFloor, 0.0, 3.5);
+                rgb *= sc;
             }
 
             rgb = clamp(rgb, 0.0, 1.0);

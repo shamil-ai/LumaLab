@@ -6,6 +6,7 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Shader
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -23,10 +24,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,6 +120,7 @@ fun ProAdjustOverlay(
     var adj by remember { mutableStateOf(initialAdjustments) }
     val undoStack = remember { mutableStateListOf<ProAdjustments>() }
     val redoStack = remember { mutableStateListOf<ProAdjustments>() }
+    var showBackConfirm by remember { mutableStateOf(false) }
 
     var activeTool by remember { mutableStateOf(LrAdjustTool.LIGHT) }
     var showCurveOverlay by remember { mutableStateOf(false) }
@@ -1351,6 +1355,24 @@ fun ProAdjustOverlay(
                 PixelLabIcon(R.drawable.pl_done, "Apply", lrBlue, Modifier.size(20.dp))
             }
         }
+    }
+
+    BackHandler(enabled = true) {
+        when {
+            showCurveOverlay -> showCurveOverlay = false
+            colorOverlay != ColorSubOverlay.NONE -> colorOverlay = ColorSubOverlay.NONE
+            else -> showBackConfirm = true
+        }
+    }
+
+    if (showBackConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showBackConfirm = false },
+            onConfirmBack = {
+                showBackConfirm = false
+                onCancel()
+            }
+        )
     }
 }
 

@@ -35,38 +35,44 @@ object VectorizeEngine {
         threshold: Float = 128f,
         invert: Boolean = false,
         despeckle: Float = 15f,
-        grayscale: Boolean = false
+        grayscale: Boolean = false,
+        cornerFidelity: Float = 60f
     ): VectorizeResult = withContext(Dispatchers.Default) {
         if (source.isRecycled || source.width <= 1 || source.height <= 1) {
             return@withContext VectorizeResult(emptyList(), 512f, 512f)
         }
         val safe = BitmapUtils.ensureSoftwareArgb8888(source)
         val maxSide = maxOf(safe.width, safe.height)
-        val workScale = if (maxSide > 640) 640f / maxSide else 1f
-        val ww = (safe.width * workScale).roundToInt().coerceIn(32, 640)
-        val wh = (safe.height * workScale).roundToInt().coerceIn(32, 640)
+        val workScale = if (maxSide > 768) 768f / maxSide else 1f
+        val ww = (safe.width * workScale).roundToInt().coerceIn(32, 768)
+        val wh = (safe.height * workScale).roundToInt().coerceIn(32, 768)
         val workBmp = if (ww != safe.width || wh != safe.height) {
             Bitmap.createScaledBitmap(safe, ww, wh, true)
         } else safe
 
-        val minContourArea = 6.0 + (despeckle.coerceIn(0f, 100f) * 2.4)
+        val safeSmooth = (if (smoothness.isFinite()) smoothness else 45f).coerceIn(0f, 100f)
+        val safeThreshold = (if (threshold.isFinite()) threshold else 128f).coerceIn(0f, 255f)
+        val safeDespeckle = (if (despeckle.isFinite()) despeckle else 15f).coerceIn(0f, 100f)
+        val minContourArea = 4.0 + (safeDespeckle * 2.5)
+        val safeCorner = (if (cornerFidelity.isFinite()) cornerFidelity else 60f).coerceIn(0f, 100f)
+        val cleanStrength = safeDespeckle
         try {
             if (!LumaLabApplication.isOpenCvReady) {
                 return@withContext VectorizeResult(
-                    fallbackGridTrace(workBmp, mode, colorCount, removeBackground, threshold, invert, grayscale),
+                    fallbackGridTrace(workBmp, mode, colorCount, removeBackground, safeThreshold, invert, grayscale),
                     ww.toFloat(),
                     wh.toFloat()
                 )
             }
             val paths = try {
                 when (mode) {
-                    VectorizeMode.COLOR_VECTOR -> traceColorOpenCv(workBmp, colorCount.coerceIn(2, 32), smoothness, removeBackground, minContourArea, grayscale)
-                    VectorizeMode.LOGO_BW -> traceBwLogoOpenCv(workBmp, smoothness, removeBackground, threshold, invert, minContourArea)
-                    VectorizeMode.SILHOUETTE -> traceSilhouetteOpenCv(workBmp, smoothness, removeBackground, threshold, invert, minContourArea)
-                    VectorizeMode.LINE_ART -> traceLineArtOpenCv(workBmp, smoothness, removeBackground, threshold, invert, minContourArea)
+                    VectorizeMode.COLOR_VECTOR -> traceColorOpenCv(workBmp, colorCount.coerceIn(2, 32), safeSmooth, removeBackground, minContourArea, grayscale, cleanStrength, safeCorner)
+                    VectorizeMode.LOGO_BW -> traceBwLogoOpenCv(workBmp, safeSmooth, removeBackground, safeThreshold, invert, minContourArea, cleanStrength, safeCorner)
+                    VectorizeMode.SILHOUETTE -> traceSilhouetteOpenCv(workBmp, safeSmooth, removeBackground, safeThreshold, invert, minContourArea, cleanStrength, safeCorner)
+                    VectorizeMode.LINE_ART -> traceLineArtOpenCv(workBmp, safeSmooth, removeBackground, safeThreshold, invert, minContourArea, cleanStrength, safeCorner)
                 }
             } catch (_: Throwable) {
-                fallbackGridTrace(workBmp, mode, colorCount, removeBackground, threshold, invert, grayscale)
+                fallbackGridTrace(workBmp, mode, colorCount, removeBackground, safeThreshold, invert, grayscale)
             }
             VectorizeResult(paths, ww.toFloat(), wh.toFloat())
         } finally {
@@ -124,7 +130,9 @@ object VectorizeEngine {
         smoothness: Float,
         removeBackground: Boolean,
         minArea: Double = 10.0,
-        grayscale: Boolean = false
+        grayscale: Boolean = false,
+        despeckle: Float = 15f,
+        cornerFidelity: Float = 60f
     ): List<VectorPathItem> {
         val w = bmp.width
         val h = bmp.height
@@ -150,13 +158,17 @@ object VectorizeEngine {
             } else {
                 Imgproc.cvtColor(rgba, bgr, Imgproc.COLOR_RGBA2BGR)
             }
-            val sigmaColor = 25.0 + (smoothness / 100.0) * 55.0
-            Imgproc.bilateralFilter(bgr, smooth, 7, sigmaColor, 35.0)
+            if (despeckle >= 12f) {
+                val kMed = if (despeckle >= 55f) 5 else 3
+                Imgproc.medianBlur(bgr, bgr, kMed)
+            }
+            val sigmaColor = 20.0 + (smoothness / 100.0) * 60.0
+            Imgproc.bilateralFilter(bgr, smooth, 7, sigmaColor, 32.0)
 
             val bgrBytes = ByteArray(w * h * 3)
             smooth.get(0, 0, bgrBytes)
 
-            val maxSamples = 18000
+            val maxSamples = 20000
             val step = maxOf(1, fgIndices.size / maxSamples)
             val sampleCount = (fgIndices.size + step - 1) / step
             val actualK = minOf(k, sampleCount).coerceAtLeast(1)
@@ -212,9 +224,33 @@ object VectorizeEngine {
                 clusterCounts[bestC]++
             }
 
+            // Merge perceptual near-duplicate clusters so flat artwork stays crisp
+            val mergedTarget = IntArray(actualK) { it }
+            val mergeDistSq = 18f * 18f
+            for (c in 0 until actualK) {
+                if (clusterCounts[c] == 0) continue
+                for (other in 0 until c) {
+                    if (mergedTarget[other] != other) continue
+                    val dr = Color.red(clusterColors[c]) - Color.red(clusterColors[other])
+                    val dg = Color.green(clusterColors[c]) - Color.green(clusterColors[other])
+                    val db = Color.blue(clusterColors[c]) - Color.blue(clusterColors[other])
+                    if (dr * dr + dg * dg + db * db < mergeDistSq) {
+                        mergedTarget[c] = other
+                        clusterCounts[other] += clusterCounts[c]
+                        clusterCounts[c] = 0
+                        break
+                    }
+                }
+            }
+            for (idx in fgIndices) {
+                val pc = pixelCluster[idx]
+                if (pc >= 0) pixelCluster[idx] = mergedTarget[pc]
+            }
+
             // Draw largest clusters first so small foreground details sit on top
-            val sortedClusters = (0 until actualK).sortedByDescending { clusterCounts[it] }
-            val eps = (0.45f + (smoothness / 100f) * 4.2f).toDouble()
+            val sortedClusters = (0 until actualK).filter { mergedTarget[it] == it }.sortedByDescending { clusterCounts[it] }
+            val fidelityFactor = 1f - (cornerFidelity / 100f) * 0.45f
+            val eps = ((0.35f + (smoothness / 100f) * 3.8f) * fidelityFactor).toDouble()
             val outPaths = ArrayList<VectorPathItem>()
             val maskBytes = ByteArray(w * h)
             val maskMat = Mat(h, w, CvType.CV_8UC1)
@@ -222,13 +258,24 @@ object VectorizeEngine {
 
             try {
                 for (c in sortedClusters) {
-                    if (clusterCounts[c] < 12) continue
+                    if (clusterCounts[c] < 10) continue
                     for (pxIdx in pixelCluster.indices) {
                         maskBytes[pxIdx] = if (pixelCluster[pxIdx] == c) (-1).toByte() else 0
                     }
                     maskMat.put(0, 0, maskBytes)
-                    Imgproc.morphologyEx(maskMat, maskMat, Imgproc.MORPH_CLOSE, morphKernel)
-                    val svgD = extractCompoundSvgPath(maskMat, eps, minArea = minArea, smoothStrength = smoothness / 100f)
+                    if (despeckle >= 18f) {
+                        Imgproc.morphologyEx(maskMat, maskMat, Imgproc.MORPH_OPEN, morphKernel)
+                    }
+                    if (despeckle >= 5f) {
+                        Imgproc.morphologyEx(maskMat, maskMat, Imgproc.MORPH_CLOSE, morphKernel)
+                    }
+                    val svgD = extractCompoundSvgPath(
+                        maskMat,
+                        eps,
+                        minArea = minArea,
+                        smoothStrength = smoothness / 100f,
+                        cornerFidelity = cornerFidelity
+                    )
                     if (svgD.isNotBlank()) {
                         outPaths.add(VectorPathItem(svgPathData = svgD, fillColor = clusterColors[c], useEvenOdd = true))
                     }
@@ -250,7 +297,9 @@ object VectorizeEngine {
         removeBackground: Boolean,
         thresholdVal: Float = 128f,
         invert: Boolean = false,
-        minArea: Double = 8.0
+        minArea: Double = 8.0,
+        despeckle: Float = 15f,
+        cornerFidelity: Float = 60f
     ): List<VectorPathItem> {
         val w = bmp.width
         val h = bmp.height
@@ -285,9 +334,15 @@ object VectorizeEngine {
                 }
             }
             bin.put(0, 0, binBytes)
+            if (despeckle >= 18f) {
+                val morphK = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0))
+                Imgproc.morphologyEx(bin, bin, Imgproc.MORPH_OPEN, morphK)
+                morphK.release()
+            }
 
-            val eps = (0.4f + (smoothness / 100f) * 3.8f).toDouble()
-            val d = extractCompoundSvgPath(bin, eps, minArea = minArea, smoothStrength = smoothness / 100f)
+            val fidelityFactor = 1f - (cornerFidelity / 100f) * 0.45f
+            val eps = ((0.35f + (smoothness / 100f) * 3.5f) * fidelityFactor).toDouble()
+            val d = extractCompoundSvgPath(bin, eps, minArea = minArea, smoothStrength = smoothness / 100f, cornerFidelity = cornerFidelity)
             return if (d.isNotBlank()) {
                 listOf(VectorPathItem(svgPathData = d, fillColor = 0xFF111827.toInt(), useEvenOdd = true))
             } else emptyList()
@@ -302,7 +357,9 @@ object VectorizeEngine {
         removeBackground: Boolean,
         thresholdVal: Float = 128f,
         invert: Boolean = false,
-        minArea: Double = 16.0
+        minArea: Double = 16.0,
+        despeckle: Float = 15f,
+        cornerFidelity: Float = 60f
     ): List<VectorPathItem> {
         val w = bmp.width
         val h = bmp.height
@@ -338,9 +395,15 @@ object VectorizeEngine {
                 }
             }
             bin.put(0, 0, binBytes)
+            if (despeckle >= 18f) {
+                val morphK = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0))
+                Imgproc.morphologyEx(bin, bin, Imgproc.MORPH_CLOSE, morphK)
+                morphK.release()
+            }
 
-            val eps = (0.6f + (smoothness / 100f) * 4.5f).toDouble()
-            val d = extractCompoundSvgPath(bin, eps, minArea = minArea, smoothStrength = smoothness / 100f)
+            val fidelityFactor = 1f - (cornerFidelity / 100f) * 0.45f
+            val eps = ((0.5f + (smoothness / 100f) * 4.2f) * fidelityFactor).toDouble()
+            val d = extractCompoundSvgPath(bin, eps, minArea = minArea, smoothStrength = smoothness / 100f, cornerFidelity = cornerFidelity)
             return if (d.isNotBlank()) {
                 listOf(VectorPathItem(svgPathData = d, fillColor = 0xFF000000.toInt(), useEvenOdd = true))
             } else emptyList()
@@ -355,7 +418,9 @@ object VectorizeEngine {
         removeBackground: Boolean,
         thresholdVal: Float = 128f,
         invert: Boolean = false,
-        minArea: Double = 6.0
+        minArea: Double = 6.0,
+        despeckle: Float = 15f,
+        cornerFidelity: Float = 60f
     ): List<VectorPathItem> {
         val w = bmp.width
         val h = bmp.height
@@ -382,9 +447,13 @@ object VectorizeEngine {
                 }
             }
             edges.put(0, 0, bytes)
+            if (despeckle >= 25f) {
+                Imgproc.morphologyEx(edges, edges, Imgproc.MORPH_CLOSE, kernel)
+            }
 
-            val eps = (0.5f + (smoothness / 100f) * 3.0f).toDouble()
-            val d = extractCompoundSvgPath(edges, eps, minArea = minArea, smoothStrength = smoothness / 100f)
+            val fidelityFactor = 1f - (cornerFidelity / 100f) * 0.45f
+            val eps = ((0.4f + (smoothness / 100f) * 2.8f) * fidelityFactor).toDouble()
+            val d = extractCompoundSvgPath(edges, eps, minArea = minArea, smoothStrength = smoothness / 100f, cornerFidelity = cornerFidelity)
             return if (d.isNotBlank()) {
                 listOf(VectorPathItem(svgPathData = d, fillColor = 0xFF111827.toInt(), useEvenOdd = true))
             } else emptyList()
@@ -397,7 +466,8 @@ object VectorizeEngine {
         binaryMask: Mat,
         epsilon: Double,
         minArea: Double,
-        smoothStrength: Float
+        smoothStrength: Float,
+        cornerFidelity: Float = 60f
     ): String {
         val contours = ArrayList<MatOfPoint>()
         val hierarchy = Mat()
@@ -410,11 +480,25 @@ object VectorizeEngine {
             for (c in contours) {
                 val area = abs(Imgproc.contourArea(c))
                 if (area < minArea) continue
-                src2f.fromArray(*c.toArray())
-                Imgproc.approxPolyDP(src2f, approx, epsilon, true)
+                val rawPts = c.toArray()
+                // Sub-pixel weighted Chaikin relaxation before DP simplification for smooth organic curves
+                val relaxed = if (smoothStrength > 0.25f && rawPts.size >= 6) {
+                    val alpha = (smoothStrength * 0.28).coerceIn(0.05, 0.25)
+                    Array(rawPts.size) { idx ->
+                        val prev = rawPts[(idx - 1 + rawPts.size) % rawPts.size]
+                        val cur = rawPts[idx]
+                        val next = rawPts[(idx + 1) % rawPts.size]
+                        Point(
+                            cur.x * (1.0 - 2.0 * alpha) + (prev.x + next.x) * alpha,
+                            cur.y * (1.0 - 2.0 * alpha) + (prev.y + next.y) * alpha
+                        )
+                    }
+                } else rawPts
+                src2f.fromArray(*relaxed)
+                Imgproc.approxPolyDP(src2f, approx, epsilon.coerceAtLeast(0.25), true)
                 val pts = approx.toArray()
                 if (pts.size < 3) continue
-                appendSmoothClosedPolygon(sb, pts, smoothStrength)
+                appendSmoothClosedPolygon(sb, pts, smoothStrength, cornerFidelity)
             }
         } finally {
             contours.forEach { it.release() }
@@ -425,7 +509,12 @@ object VectorizeEngine {
         return sb.toString().trim()
     }
 
-    private fun appendSmoothClosedPolygon(sb: StringBuilder, pts: Array<Point>, smoothStrength: Float) {
+    private fun appendSmoothClosedPolygon(
+        sb: StringBuilder,
+        pts: Array<Point>,
+        smoothStrength: Float,
+        cornerFidelity: Float = 60f
+    ) {
         val n = pts.size
         if (n < 3) return
         if (smoothStrength <= 0.08f) {
@@ -437,18 +526,13 @@ object VectorizeEngine {
             return
         }
 
-        // Smooth closed quadratic Bezier curve with sharp-corner preservation
-        val startMidX = (pts[n - 1].x + pts[0].x) * 0.5
-        val startMidY = (pts[n - 1].y + pts[0].y) * 0.5
-        sb.append(String.format(Locale.US, "M%.2f %.2f", startMidX, startMidY))
-        for (i in 0 until n) {
+        // Cubic Bezier curve fitting with sharp-corner fidelity preservation
+        val cornerCosThreshold = (-0.15 + (cornerFidelity.coerceIn(0f, 100f) / 100.0) * 0.72).coerceIn(-0.15, 0.58)
+        val tension = (0.16 + smoothStrength * 0.24).coerceIn(0.14, 0.42)
+        val isCorner = BooleanArray(n) { i ->
             val prev = pts[(i - 1 + n) % n]
             val cur = pts[i]
             val next = pts[(i + 1) % n]
-            val midX = (cur.x + next.x) * 0.5
-            val midY = (cur.y + next.y) * 0.5
-
-            // Preserve crisp geometric corners when bend angle is sharp
             val v1x = cur.x - prev.x
             val v1y = cur.y - prev.y
             val v2x = next.x - cur.x
@@ -456,10 +540,28 @@ object VectorizeEngine {
             val len1 = hypot(v1x, v1y).coerceAtLeast(1e-4)
             val len2 = hypot(v2x, v2y).coerceAtLeast(1e-4)
             val dot = (v1x * v2x + v1y * v2y) / (len1 * len2)
-            if (dot < 0.25 && smoothStrength < 0.78f) {
-                sb.append(String.format(Locale.US, " L%.2f %.2f L%.2f %.2f", cur.x, cur.y, midX, midY))
+            dot < cornerCosThreshold
+        }
+
+        sb.append(String.format(Locale.US, "M%.2f %.2f", pts[0].x, pts[0].y))
+        for (i in 0 until n) {
+            val p0 = pts[(i - 1 + n) % n]
+            val p1 = pts[i]
+            val p2 = pts[(i + 1) % n]
+            val p3 = pts[(i + 2) % n]
+
+            val dx = p2.x - p1.x
+            val dy = p2.y - p1.y
+            val segLen = hypot(dx, dy)
+            if (isCorner[i] && isCorner[(i + 1) % n] || segLen < 1.2) {
+                sb.append(String.format(Locale.US, " L%.2f %.2f", p2.x, p2.y))
             } else {
-                sb.append(String.format(Locale.US, " Q%.2f %.2f %.2f %.2f", cur.x, cur.y, midX, midY))
+                val c1x = if (isCorner[i]) p1.x + dx * 0.22 else p1.x + (p2.x - p0.x) * tension * 0.5
+                val c1y = if (isCorner[i]) p1.y + dy * 0.22 else p1.y + (p2.y - p0.y) * tension * 0.5
+                val nextIdx = (i + 1) % n
+                val c2x = if (isCorner[nextIdx]) p2.x - dx * 0.22 else p2.x - (p3.x - p1.x) * tension * 0.5
+                val c2y = if (isCorner[nextIdx]) p2.y - dy * 0.22 else p2.y - (p3.y - p1.y) * tension * 0.5
+                sb.append(String.format(Locale.US, " C%.2f %.2f %.2f %.2f %.2f %.2f", c1x, c1y, c2x, c2y, p2.x, p2.y))
             }
         }
         sb.append(" Z ")

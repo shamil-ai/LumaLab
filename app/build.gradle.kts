@@ -4,6 +4,13 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val gitCommitSha = runCatching {
+    providers.exec {
+        commandLine("git", "rev-parse", "--short", "HEAD")
+    }.standardOutput.asText.get().trim().ifBlank { "unknown" }
+}.getOrDefault("unknown")
+val buildTimeUtc = System.currentTimeMillis()
+
 android {
     namespace = "org.lumalab.app"
     compileSdk = 35
@@ -14,6 +21,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.1"
+        buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
+        buildConfigField("long", "BUILD_TIME_UTC", "${buildTimeUtc}L")
 
         ndk {
             abiFilters += listOf("arm64-v8a")

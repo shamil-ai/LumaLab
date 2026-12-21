@@ -43,6 +43,7 @@ fun LightroomSlider(
     bipolar: Boolean = (valueRange.start < 0f && valueRange.endInclusive > 0f),
     gradientColors: List<Color>? = null,
     nudgeStep: Float? = null,
+    allowUnboundedInput: Boolean = true,
     onValueChangeFinished: () -> Unit = {},
     onValueChange: (Float) -> Unit
 ) {
@@ -61,11 +62,12 @@ fun LightroomSlider(
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
     val curRange by rememberUpdatedState(valueRange)
     val curDefault by rememberUpdatedState(defaultValue)
+    var showNumberDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .height(52.dp)
             .pointerInput(valueRange, defaultValue) {
                 detectTapGestures(
                     onDoubleTap = {
@@ -89,9 +91,15 @@ fun LightroomSlider(
             )
             Text(
                 text = displayValue,
-                color = Color(0xFFD6D6D6),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFF222222))
+                    .border(0.8.dp, Color(0xFF3E3E3E), RoundedCornerShape(4.dp))
+                    .clickable { showNumberDialog = true }
+                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
             )
         }
 
@@ -109,7 +117,9 @@ fun LightroomSlider(
                     .background(Color(0xFF242424))
                     .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
                     .clickable {
-                        onValueChange((clamped - step).coerceIn(curRange.start, curRange.endInclusive))
+                        val next = if (allowUnboundedInput && safeVal !in curRange) safeVal - step
+                        else (clamped - step).coerceIn(curRange.start, curRange.endInclusive)
+                        onValueChange(next)
                         onValueChangeFinished()
                     },
                 contentAlignment = Alignment.Center
@@ -217,7 +227,9 @@ fun LightroomSlider(
                     .background(Color(0xFF242424))
                     .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
                     .clickable {
-                        onValueChange((clamped + step).coerceIn(curRange.start, curRange.endInclusive))
+                        val next = if (allowUnboundedInput && safeVal !in curRange) safeVal + step
+                        else (clamped + step).coerceIn(curRange.start, curRange.endInclusive)
+                        onValueChange(next)
                         onValueChangeFinished()
                     },
                 contentAlignment = Alignment.Center
@@ -225,5 +237,20 @@ fun LightroomSlider(
                 Text("+", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    if (showNumberDialog) {
+        NumericValueInputDialog(
+            title = label,
+            initialValue = safeVal,
+            minValue = if (allowUnboundedInput) -1_000_000f else valueRange.start,
+            maxValue = if (allowUnboundedInput) 1_000_000f else valueRange.endInclusive,
+            onDismiss = { showNumberDialog = false },
+            onConfirm = { typed ->
+                showNumberDialog = false
+                onValueChange(typed)
+                onValueChangeFinished()
+            }
+        )
     }
 }

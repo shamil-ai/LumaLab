@@ -1442,6 +1442,7 @@ object LumaLabIcons {
     val AlignToTarget: ImageVector by lazy { icon("AlignToTarget") { moveTo(3.5f, 4.5f); lineTo(20.5f, 4.5f); lineTo(20.5f, 19.5f); lineTo(3.5f, 19.5f); close(); moveTo(7.5f, 8.5f); lineTo(13f, 8.5f); lineTo(13f, 15.5f); lineTo(7.5f, 15.5f); close(); moveTo(16.5f, 9f); lineTo(16.5f, 15f) } }
 
     fun filterCategoryIcon(category: FilterCategory): ImageVector = when (category) {
+        FilterCategory.METAL_GLASS_3D -> SparkleFilter
         FilterCategory.GLASS_LIQUID -> CatGlassLiquid
         FilterCategory.ART_2D_3D -> CatArt2d3d
         FilterCategory.BLUR -> CatBlur
@@ -1458,6 +1459,20 @@ object LumaLabIcons {
     }
 
     fun filterTypeIcon(type: PhotoshopFilterType): ImageVector = when (type) {
+        PhotoshopFilterType.GOLD_24K_LUXURY,
+        PhotoshopFilterType.GOLD_LIQUID_MOLTEN,
+        PhotoshopFilterType.GOLD_BEVELED_CINEMA,
+        PhotoshopFilterType.GOLD_ROSE,
+        PhotoshopFilterType.GOLD_ANTIQUE_BRASS,
+        PhotoshopFilterType.CHROME_MIRROR,
+        PhotoshopFilterType.SILVER_BRUSHED_STEEL,
+        PhotoshopFilterType.SILVER_LIQUID_MERCURY,
+        PhotoshopFilterType.SILVER_DARK_TITANIUM,
+        PhotoshopFilterType.SILVER_ENGRAVED_STONE -> FltStyle3d
+        PhotoshopFilterType.GLASS_3D_CRYSTAL,
+        PhotoshopFilterType.GLASS_3D_HOLO_PRISM,
+        PhotoshopFilterType.GLASS_3D_FROSTED_ICE,
+        PhotoshopFilterType.GLASS_3D_TINTED_GLOSS -> FltCrystalGlass
         PhotoshopFilterType.LIQUID_GLASS -> FltGlassDrop
         PhotoshopFilterType.BEVELED_GLASS_CARD -> FltBeveledGlass
         PhotoshopFilterType.FROSTED_GLASS -> FltFrostedGlass
@@ -1546,5 +1561,6 @@ object LumaLabIcons {
         PhotoshopFilterType.MINIMUM -> FltMinimum
         PhotoshopFilterType.MAXIMUM -> FltMaximum
         PhotoshopFilterType.OFFSET_FILTER -> FltOffset
+        PhotoshopFilterType.MATERIAL_3D -> FltStyle3d
     }
 }

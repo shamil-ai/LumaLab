@@ -65,6 +65,7 @@ object BlendModeEngine {
      * Both bitmaps must have the same dimensions and ARGB_8888 config.
      */
     fun compositePixelBlend(dstBmp: Bitmap, srcBmp: Bitmap, mode: LayerBlendMode) {
+        if (dstBmp.isRecycled || srcBmp.isRecycled || !dstBmp.isMutable) return
         val w = minOf(dstBmp.width, srcBmp.width)
         val h = minOf(dstBmp.height, srcBmp.height)
         if (w <= 0 || h <= 0) return
@@ -97,7 +98,7 @@ object BlendModeEngine {
 
                 if (mode == LayerBlendMode.DISSOLVE) {
                     val hash = (((x * 374761393) + (y * 668265263)) xor ((x xor 0x5A5A) * (y xor 0xA5A5))) ushr 24
-                    if (hash < saByte) {
+                    if (saByte == 255 || hash < saByte) {
                         dstPixels[idx] = (0xFF shl 24) or (sp and 0x00FFFFFF)
                     }
                     continue
@@ -205,10 +206,10 @@ object BlendModeEngine {
         LayerBlendMode.VIVID_LIGHT -> {
             if (s <= 0.5f) {
                 val s2 = 2f * s
-                if (s2 <= 0.0001f) 0f else (1f - min(1f, (1f - b) / s2))
+                if (s2 <= 0.0001f) 0f else (1f - min(1f, (1f - b) / s2)).coerceIn(0f, 1f)
             } else {
                 val s2 = 2f * (s - 0.5f)
-                if (s2 >= 0.9999f) 1f else min(1f, b / (1f - s2))
+                if (s2 >= 0.9999f) 1f else min(1f, b / (1f - s2)).coerceIn(0f, 1f)
             }
         }
         LayerBlendMode.LINEAR_LIGHT -> (b + 2f * s - 1f).coerceIn(0f, 1f)

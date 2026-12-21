@@ -231,28 +231,40 @@ object MaskRenderer {
         padFracX: Float = 0f,
         padFracY: Float = 0f
     ): Bitmap {
-        if (original.isRecycled || filtered.isRecycled) return original
-        val w = original.width.coerceAtLeast(1)
-        val h = original.height.coerceAtLeast(1)
-        val out = original.copy(Bitmap.Config.ARGB_8888, true)
-        if (maskBitmap == null || maskBitmap.isRecycled) return out
-
+        if (original.isRecycled || filtered.isRecycled || original.width <= 0 || original.height <= 0) return original
+        val swOrig = BitmapUtils.ensureSoftwareArgb8888(original)
+        val swFilt = BitmapUtils.ensureSoftwareArgb8888(filtered)
+        val w = swOrig.width.coerceAtLeast(1)
+        val h = swOrig.height.coerceAtLeast(1)
+        val out = swOrig.copy(Bitmap.Config.ARGB_8888, true)
+        if (swOrig !== original && !swOrig.isRecycled) swOrig.recycle()
+        if (maskBitmap == null || maskBitmap.isRecycled || maskBitmap.width <= 0 || maskBitmap.height <= 0) {
+            if (swFilt !== filtered && !swFilt.isRecycled) swFilt.recycle()
+            return out
+        }
+        val swMask = BitmapUtils.ensureSoftwareArgb8888(maskBitmap)
         val layerBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
             val lc = Canvas(layerBmp)
             val blitP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            lc.drawBitmap(filtered, null, Rect(0, 0, w, h), blitP)
+            lc.drawBitmap(swFilt, null, Rect(0, 0, w, h), blitP)
             val maskP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
             }
             val px = padFracX.coerceIn(0f, 0.45f)
             val py = padFracY.coerceIn(0f, 0.45f)
             val dstRect = RectF(w * px, h * py, w * (1f - px), h * (1f - py))
-            lc.drawBitmap(maskBitmap, null, dstRect, maskP)
+            lc.drawBitmap(swMask, null, dstRect, maskP)
 
             val oc = Canvas(out)
+            val punchP = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            }
+            oc.drawBitmap(swMask, null, dstRect, punchP)
             oc.drawBitmap(layerBmp, 0f, 0f, blitP)
         } finally {
+            if (swFilt !== filtered && !swFilt.isRecycled) swFilt.recycle()
+            if (swMask !== maskBitmap && !swMask.isRecycled) swMask.recycle()
             if (!layerBmp.isRecycled) layerBmp.recycle()
         }
         return out
@@ -284,11 +296,13 @@ object MaskRenderer {
             return
         }
 
-        val hw = width.coerceAtLeast(1f) / 2f
-        val hh = height.coerceAtLeast(1f) / 2f
-        val margin = 120f
-        val totalW = (width + margin * 2f).coerceAtLeast(16f)
-        val totalH = (height + margin * 2f).coerceAtLeast(16f)
+        val safeW = if (width.isFinite()) width.coerceAtLeast(1f) else 1f
+        val safeH = if (height.isFinite()) height.coerceAtLeast(1f) else 1f
+        val hw = safeW / 2f
+        val hh = safeH / 2f
+        val margin = maxOf(160f, maxOf(safeW, safeH) * 0.25f).coerceAtMost(420f)
+        val totalW = (safeW + margin * 2f).coerceAtLeast(16f)
+        val totalH = (safeH + margin * 2f).coerceAtLeast(16f)
 
         val maxSide = 1600f
         val scale = (maxSide / max(totalW, totalH)).coerceAtMost(1f)
@@ -351,11 +365,13 @@ object MaskRenderer {
             return
         }
 
-        val hw = width.coerceAtLeast(1f) / 2f
-        val hh = height.coerceAtLeast(1f) / 2f
-        val margin = 120f
-        val totalW = (width + margin * 2f).coerceAtLeast(16f)
-        val totalH = (height + margin * 2f).coerceAtLeast(16f)
+        val safeW = if (width.isFinite()) width.coerceAtLeast(1f) else 1f
+        val safeH = if (height.isFinite()) height.coerceAtLeast(1f) else 1f
+        val hw = safeW / 2f
+        val hh = safeH / 2f
+        val margin = maxOf(160f, maxOf(safeW, safeH) * 0.25f).coerceAtMost(420f)
+        val totalW = (safeW + margin * 2f).coerceAtLeast(16f)
+        val totalH = (safeH + margin * 2f).coerceAtLeast(16f)
 
         val maxSide = 1600f
         val scale = (maxSide / max(totalW, totalH)).coerceAtMost(1f)
@@ -682,12 +698,15 @@ object MaskRenderer {
      * Color Range, Luminance Range, and Depth Range.
      */
     fun computeLightroomMaskAlpha(bitmap: Bitmap, mask: LocalMaskAdjustment): FloatArray {
-        val w = bitmap.width.coerceAtLeast(1)
-        val h = bitmap.height.coerceAtLeast(1)
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return FloatArray(1)
+        val sw = BitmapUtils.ensureSoftwareArgb8888(bitmap)
+        val w = sw.width.coerceAtLeast(1)
+        val h = sw.height.coerceAtLeast(1)
         val count = w * h
         val alpha = FloatArray(count)
         val pixels = IntArray(count)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        sw.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (sw !== bitmap && !sw.isRecycled) sw.recycle()
 
         when (mask.type) {
             LrMaskType.SELECT_SUBJECT -> {

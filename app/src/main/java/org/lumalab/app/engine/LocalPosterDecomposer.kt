@@ -480,9 +480,29 @@ object LocalPosterDecomposer {
             grp.forEach { union.union(it.rect) }
             val joinedText = grp.joinToString("\n") { it.text }
             val avgLineH = grp.map { it.rect.height() }.average().toFloat()
-            val estFontPx = (avgLineH * canvasH * 0.84f).coerceIn(22f, 145f)
-            val inkHex = sampleTextInkColor(source, union)
+            val maxFontPx = (canvasH * 0.28f).coerceAtLeast(180f)
+            val estFontPx = (avgLineH * canvasH * 0.84f).coerceIn(22f, maxFontPx)
+            val topHalf = RectF(union.left, union.top, union.right, union.centerY())
+            val botHalf = RectF(union.left, union.centerY(), union.right, union.bottom)
+            val inkHex = sampleTextInkColor(source, topHalf)
+            val botInkHex = sampleTextInkColor(source, botHalf)
+            val topRgb = runCatching { Color.parseColor(inkHex) }.getOrDefault(Color.WHITE)
+            val botRgb = runCatching { Color.parseColor(botInkHex) }.getOrDefault(topRgb)
+            val colorDiff = abs(Color.red(topRgb) - Color.red(botRgb)) +
+                abs(Color.green(topRgb) - Color.green(botRgb)) +
+                abs(Color.blue(topRgb) - Color.blue(botRgb))
+            val gradEnd = if (colorDiff >= 64) botInkHex else null
+
+            val hasMal = joinedText.any { it.code in 0x0D00..0x0D7F }
+            val hasAra = joinedText.any { it.code in 0x0600..0x06FF || it.code in 0xFE70..0xFEFF }
+            val fontHint = when {
+                hasMal -> "malayalam"
+                hasAra -> "arabic"
+                estFontPx >= 54f -> "sans-bold"
+                else -> "sans"
+            }
             val align = when {
+                hasAra && union.left > 0.28f -> "RIGHT"
                 abs(union.centerX() - 0.5f) < 0.09f -> "CENTER"
                 union.left < 0.14f && union.right < 0.72f -> "LEFT"
                 union.right > 0.86f && union.left > 0.28f -> "RIGHT"
@@ -500,7 +520,9 @@ object LocalPosterDecomposer {
                     isBold = estFontPx >= 46f,
                     alignment = align,
                     lineSpacing = 1.15f,
-                    shadowEnabled = true
+                    shadowEnabled = true,
+                    fontFamilyHint = fontHint,
+                    gradientHexEnd = gradEnd
                 )
             )
             boxes.add(union)
@@ -519,37 +541,44 @@ object LocalPosterDecomposer {
         canvasH: Int,
         effortLevel: String = "Medium"
     ): AiCommandResult = withContext(Dispatchers.Default) {
-        val actions = ArrayList<AiDesignAction>()
-        actions.add(AiDesignAction.ClearCanvas(true))
-
-        val domHex = sampleDominantBorderHex(source)
-        actions.add(AiDesignAction.ExtractPosterBackground(fallbackHexColor = domHex, useGeminiClean = false))
-
-        val (subjAct, subjRect) = detectOfflineSubject(source)
-        val shapes = detectOfflineShapes(source, subjRect)
-        val (texts, _) = detectOfflineTexts(context, source, canvasH, effortLevel)
-
-        actions.addAll(shapes)
-        if (subjAct != null) actions.add(subjAct)
-        actions.addAll(texts)
-
-        val ocrLangs = listInstalledOfflineOcrLangs(context)
-        val summaryParts = buildList {
-            add("1 Clean BG")
-            if (shapes.isNotEmpty()) add("${shapes.size} Shapes")
-            if (subjAct != null) add("1 Subject")
-            if (texts.isNotEmpty()) add("${texts.size} Texts")
+        if (source.isRecycled || source.width <= 4 || source.height <= 4) {
+            return@withContext AiCommandResult(false, "Invalid image for offline decomposition.")
         }
-        val note = if (texts.isEmpty() && ocrLangs.isEmpty()) {
-            "Offline Full Editable ready (${summaryParts.joinToString(", ")}). Note: Offline OCR data missing, so text blocks were not extracted."
-        } else {
-            "100% Offline Full Editable പൂർത്തിയായി! Extracted: ${summaryParts.joinToString(" • ")} (OCR: ${ocrLangs.joinToString("+").ifBlank { "none" }}). ഇനി ഓരോ ലെയറും ടാപ്പ് ചെയ്ത് എഡിറ്റ് ചെയ്യാം."
+        runCatching {
+            val actions = ArrayList<AiDesignAction>()
+            actions.add(AiDesignAction.ClearCanvas(true))
+
+            val domHex = sampleDominantBorderHex(source)
+            actions.add(AiDesignAction.ExtractPosterBackground(fallbackHexColor = domHex, useGeminiClean = false))
+
+            val (subjAct, subjRect) = detectOfflineSubject(source)
+            val shapes = detectOfflineShapes(source, subjRect)
+            val (texts, _) = detectOfflineTexts(context, source, canvasH, effortLevel)
+
+            actions.addAll(shapes)
+            if (subjAct != null) actions.add(subjAct)
+            actions.addAll(texts)
+
+            val ocrLangs = listInstalledOfflineOcrLangs(context)
+            val summaryParts = buildList {
+                add("1 Clean BG")
+                if (shapes.isNotEmpty()) add("${shapes.size} Shapes")
+                if (subjAct != null) add("1 Subject")
+                if (texts.isNotEmpty()) add("${texts.size} Texts")
+            }
+            val note = if (texts.isEmpty() && ocrLangs.isEmpty()) {
+                "Offline Full Editable ready (${summaryParts.joinToString(", ")}). Note: Offline OCR data missing, so text blocks were not extracted."
+            } else {
+                "100% Offline Full Editable പൂർത്തിയായി! Extracted: ${summaryParts.joinToString(" • ")} (OCR: ${ocrLangs.joinToString("+").ifBlank { "none" }}). ഇനി ഓരോ ലെയറും ടാപ്പ് ചെയ്ത് എഡിറ്റ് ചെയ്യാം."
+            }
+            AiCommandResult(
+                success = true,
+                message = note,
+                actions = actions,
+                stepSummary = "Offline Local AI • Full Editable"
+            )
+        }.getOrElse { err ->
+            AiCommandResult(false, "Offline decomposition error: ${err.message ?: "unknown error"}")
         }
-        AiCommandResult(
-            success = true,
-            message = note,
-            actions = actions,
-            stepSummary = "Offline Local AI • Full Editable"
-        )
     }
 }

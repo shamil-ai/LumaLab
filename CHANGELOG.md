@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.2] - 2026-12-21
+
+### Added & Upgraded
+- **Universal Unbounded Slider Input & Accidental-Back Confirmation:** All sliders across `PixelLabSlider`, `LightroomSlider`, `LayerDrawer`, and `FullScreenEraser` support tapping the numeric pill (`allowUnboundedInput = true`) with render-time bitmap/radius bounds protection; English `BackHandler` confirmation alerts protect all tools and the main editor.
+- **PixelLab 3rd-Tab Elements Toolbar & 3×2 Align Grid:** Updated tool strip tiles (`RoundedCornerShape(8.dp)` `#141414`), crisp vector `PathParser` icons for all 6 `ELEMENTS` tools, proportional shape corner radius, and 3-top + 3-bottom Relative Position Alignment Grid first across alignment drawers.
+- **Bulletproof GitHub In-App Self-Updater (`GitHubAutoUpdater` & `UpdateDialog`):** Automatic launch & network-restore update detection using APK SHA-256 comparison (handling same-tag re-uploads without loops), 6-hour snooze per release key, SHA-256 verified downloads, `REQUEST_INSTALL_PACKAGES` flow, and manual "Check for Updates".
+- **60–120 FPS Gesture Stability & Erase Color Magnifying Loupe:** Eliminated zoom jitter and pointer-transition canvas/layer jumps, stabilized draw-phase viewport transforms, and added a draggable `4.5x` circular pixel loupe with floating `✓` / `✕` buttons directly over the canvas.
+- **Multi-Layer Batch Edit & Smooth My Projects Scrolling:** Upgraded batch group move, shared-centroid rotation, uniform group scaling, 3×2 align, duplicate, and opacity with atomic Undo/Redo; keyed `MyProjectsScreen` list items with bounded background thumbnail decoding.
+- **60+ Procedural 3D Material & Texture Studio (`MetalGlass3DEngine`):** Expanded LumaLab's 3D engine to **71 procedural 3D materials across 10 families** (`Gold & Metal`, `Wood & Bark`, `Leaf & Nature`, `Stone & Marble`, `Lava, Fire & Rust`, `Glass, Ice & Gem`, `Balloon, Bubble & Clay`, `Cloud, Fur & Fabric`, `Neon & Cyber`, `Paper & Plaster`) supporting **TextLayer**, **ShapeLayer**, and **ImageLayer** with Euclidean SDF bevel/dome/crystal/organic profiles, true 3D extrusion, noise/Voronoi surface shaders, cached 3-column `"Aa"` preview browser, search/category filtering, and 8 unbounded sliders (`Bevel`, `3D Extrusion`, `Gloss`, `Scale`, `Roughness`, `Light Angle`, `Hue/Tint`, and `Image Detail`); added `CMYK Print` tab + `CMYK PDF` (`DeviceCMYK`) / separated `CMYK TIFF`; upgraded `VectorizeEngine` and `.plp` texture round-trip fidelity.
+- **Canva-Style AI Image-to-Editable Design Upgrade:** Decomposes both canvas backgrounds and any selected `ImageLayer` into accurately positioned/rotated layers within original z-order, extracting text styles/fonts/gradients/strokes/shadows, subject cutouts, and cleaned backgrounds with live stage progress.
+
 ## [v1.0.1] - 2026-12-21
 
 ### Fixed & Improved

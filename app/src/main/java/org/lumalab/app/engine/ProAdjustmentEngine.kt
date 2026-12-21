@@ -264,6 +264,7 @@ object ProAdjustmentEngine {
                     if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
                     val baseBmp = renderBaseBitmap()
                     val processed = applyAdjustments(baseBmp, adjustments, maxDim = 1024)
+                    if (processed !== baseBmp && !baseBmp.isRecycled) baseBmp.recycle()
                     if (isActive && pendingKeys[targetKey] == fullKey && !processed.isRecycled) {
                         adjustedCache.put(fullKey, processed)
                         lastReadyByTarget[targetKey] = processed
@@ -463,12 +464,18 @@ object ProAdjustmentEngine {
                 out.getPixels(outPixels, 0, w, 0, 0, w, h)
                 applyPixelPipelineInPlace(outPixels, w, h, adj)
                 out.setPixels(outPixels, 0, w, 0, 0, w, h)
+                if (adj.localMasks.any { it.enabled && it.hasAdjustments() }) {
+                    applyLocalMasksInPlace(out, adj.localMasks, maxOf(w, h))
+                }
                 return out
             }
 
             System.arraycopy(srcPixels, 0, outPixels, 0, count)
             applyPixelPipelineInPlace(outPixels, w, h, adj)
             out.setPixels(outPixels, 0, w, 0, 0, w, h)
+            if (adj.localMasks.any { it.enabled && it.hasAdjustments() }) {
+                applyLocalMasksInPlace(out, adj.localMasks, maxOf(w, h))
+            }
             return out
         }
 
@@ -487,7 +494,9 @@ object ProAdjustmentEngine {
         maxDim: Int = 2048
     ): Bitmap {
         if (adj.isIdentity()) return source
-        val work = downscaleProxy(BitmapUtils.ensureSoftwareArgb8888(source), maxDim)
+        val sw = BitmapUtils.ensureSoftwareArgb8888(source)
+        val work = downscaleProxy(sw, maxDim)
+        if (sw !== source && sw !== work && !sw.isRecycled) sw.recycle()
         val out = work.copy(Bitmap.Config.ARGB_8888, true)
         if (work !== source && !work.isRecycled) work.recycle()
 
@@ -583,12 +592,8 @@ object ProAdjustmentEngine {
                     ((adj.highlights + hdrHighs) * 0.85f * highW) +
                     (adj.whites * 0.75f * whiteW) +
                     (adj.blacks * 0.75f * blackW)
-                if (lum > 0.04f) {
-                    val lum255 = lum * 255f
-                    ((lum255 + delta) / lum255).coerceIn(0f, 3.5f)
-                } else {
-                    delta
-                }
+                val lumFloor255 = maxOf(lum * 255f, 10.2f)
+                ((lumFloor255 + delta) / lumFloor255).coerceIn(0f, 3.5f)
             }
         } else null
 
@@ -704,11 +709,7 @@ object ProAdjustmentEngine {
                 if (lightGainLut != null) {
                     val lumIdx = (0.299f * r + 0.587f * g + 0.114f * b).roundToInt().coerceIn(0, 255)
                     val v = lightGainLut[lumIdx]
-                    if (lumIdx > 10) {
-                        r *= v; g *= v; b *= v
-                    } else {
-                        r += v; g += v; b += v
-                    }
+                    r *= v; g *= v; b *= v
                 }
 
                 // Tone Curve LUT
@@ -759,15 +760,20 @@ object ProAdjustmentEngine {
                         sv = (sv * satMult).coerceIn(0f, 1f)
                     }
                     if (hasHsl && sv > 0.01f) {
+                        val hv0 = hv
+                        var hueDelta = 0f
                         for (k in bandCenters.indices) {
-                            var diff = abs(hv - bandCenters[k])
+                            var diff = abs(hv0 - bandCenters[k])
                             if (diff > 180f) diff = 360f - diff
                             val wgt = (1f - diff / 45f).coerceIn(0f, 1f)
                             if (wgt > 0f) {
-                                hv = ((hv + bandHues[k] * wgt) % 360f + 360f) % 360f
+                                hueDelta += bandHues[k] * wgt
                                 sv = (sv * (1f + bandSats[k] * wgt)).coerceIn(0f, 1f)
                                 vv = (vv * (1f + bandLums[k] * wgt)).coerceIn(0f, 1f)
                             }
+                        }
+                        if (hueDelta != 0f) {
+                            hv = ((hv0 + hueDelta) % 360f + 360f) % 360f
                         }
                     }
 

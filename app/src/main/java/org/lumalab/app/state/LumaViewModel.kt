@@ -78,6 +78,10 @@ data class LiveTransformPreview(
     val pendingTextFontSize: Float? = null
 )
 
+enum class BatchToolMode {
+    NONE, POSITION, ROTATE, REL_SIZE, REL_POS, OPACITY
+}
+
 @Immutable
 data class LumaUiState(
     val activeTab: BottomTab = BottomTab.TEXT,
@@ -93,6 +97,8 @@ data class LumaUiState(
     val selectedGuideHorizontal: Boolean? = null,
     val selectedGuideIndex: Int? = null,
     val isLayerDrawerOpen: Boolean = false,
+    val batchToolMode: BatchToolMode = BatchToolMode.NONE,
+    val multiSelectedIds: Set<String> = emptySet(),
     val isFullscreenMode: Boolean = false,
     val isDrawMode: Boolean = false,
     val drawColor: Int = 0xFF38BDF8.toInt(),
@@ -139,6 +145,8 @@ data class LumaUiState(
     val adjustmentPreviewBitmap: Bitmap? = null,
     val showEraseEditor: Boolean = false,
     val showModernEraseEditor: Boolean = false,
+    val isEraseLoupeActive: Boolean = false,
+    val eraseLoupeRuleIndex: Int = 0,
     val isMaskEditMode: Boolean = false,
     val maskEditTabIsBezier: Boolean = false,
     val maskEditMode: Int = 0, // 0=Shape, 1=Bezier, 2=Brush
@@ -184,6 +192,8 @@ data class LumaUiState(
     val vectorizeDespeckle: Float = 15f,
     val vectorizeGrayscale: Boolean = false,
     val vectorizeSplitGroups: Boolean = true,
+    val vectorizeCornerFidelity: Float = 60f,
+    val isVectorizing: Boolean = false,
     val vectorizePathCount: Int = 0,
     val vectorizePreview: VectorizeResult? = null,
     val pendingSvgShareIntent: android.content.Intent? = null,
@@ -875,6 +885,45 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleLayerDrawer() {
         _ui.update { it.copy(isLayerDrawerOpen = !it.isLayerDrawerOpen) }
+    }
+
+    fun setMultiSelectedLayerIds(ids: Set<String>) {
+        _ui.update { it.copy(multiSelectedIds = ids) }
+    }
+
+    fun openBatchTool(mode: BatchToolMode) {
+        val ids = _ui.value.multiSelectedIds
+        if (ids.isEmpty()) {
+            showMessage("You haven't selected anything!")
+            return
+        }
+        beginGestureBatch()
+        _ui.update {
+            it.copy(
+                isLayerDrawerOpen = false,
+                batchToolMode = mode,
+                activeTool = ToolKey.NONE
+            )
+        }
+    }
+
+    fun switchBatchTool(mode: BatchToolMode) {
+        _ui.update { it.copy(batchToolMode = mode) }
+    }
+
+    fun commitBatchTool() {
+        endGestureBatch()
+        _ui.update { it.copy(batchToolMode = BatchToolMode.NONE) }
+    }
+
+    fun cancelBatchTool() {
+        val snap = gestureSnapshot
+        gestureSnapshot = null
+        activeMaskStrokePath = null
+        if (snap != null) {
+            _project.value = snap
+        }
+        _ui.update { it.copy(batchToolMode = BatchToolMode.NONE) }
     }
 
     fun toggleFullscreen() {
@@ -2166,12 +2215,32 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun batchMoveLayers(layerIds: Set<String>, dx: Float, dy: Float) {
+    fun openEraseColorLoupe(ruleIndex: Int) {
+        _ui.update { it.copy(isEraseLoupeActive = true, eraseLoupeRuleIndex = ruleIndex) }
+    }
+
+    fun closeEraseColorLoupe() {
+        _ui.update { it.copy(isEraseLoupeActive = false) }
+    }
+
+    fun applyEraseLoupeColor(ruleIndex: Int, pickedColor: Int) {
+        _ui.update { it.copy(isEraseLoupeActive = false) }
+        updateSelectedImage(recordHistory = true) { img ->
+            val rules = img.eraseColorRules.ifEmpty { listOf(EraseColorRule()) }.toMutableList()
+            val idx = ruleIndex.coerceIn(0, rules.lastIndex)
+            rules[idx] = rules[idx].copy(color = pickedColor)
+            img.copy(eraseColorEnabled = true, eraseColorRules = rules)
+        }
+    }
+
+    fun batchMoveLayers(layerIds: Set<String>, dx: Float, dy: Float, recordHistory: Boolean = true) {
         if (layerIds.isEmpty()) return
-        commitProjectChange(recordHistory = true) { state ->
+        commitProjectChange(recordHistory = recordHistory) { state ->
             state.copy(
                 layers = state.layers.map { l ->
-                    if (l.id in layerIds && !l.isLocked) l.withTransform(x = l.x + dx, y = l.y + dy) else l
+                    if (l.id in layerIds && !l.isLocked && l !is GroupLayer) {
+                        l.withTransform(x = l.x + dx, y = l.y + dy)
+                    } else l
                 }
             )
         }
@@ -2202,15 +2271,42 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun batchScaleLayers(layerIds: Set<String>, scaleFactor: Float) {
-        if (layerIds.isEmpty()) return
-        commitProjectChange(recordHistory = true) { state ->
+    private fun computeCollectiveCenter(layers: List<CanvasLayer>, layerIds: Set<String>): Pair<Float, Float>? {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (l in layers) {
+            if (l.id !in layerIds || l.isLocked || l is GroupLayer) continue
+            val hw = (l.width * abs(l.scaleX)).coerceAtLeast(1f) * 0.5f
+            val hh = ((if (l is TextLayer) maxOf(l.height, CanvasRenderer.measureTextLayerHeight(l)) else l.height) * abs(l.scaleY)).coerceAtLeast(1f) * 0.5f
+            minX = minOf(minX, l.x - hw)
+            minY = minOf(minY, l.y - hh)
+            maxX = maxOf(maxX, l.x + hw)
+            maxY = maxOf(maxY, l.y + hh)
+        }
+        if (!minX.isFinite() || !minY.isFinite()) return null
+        return ((minX + maxX) * 0.5f) to ((minY + maxY) * 0.5f)
+    }
+
+    fun batchScaleLayers(layerIds: Set<String>, scaleFactor: Float, recordHistory: Boolean = true) {
+        if (layerIds.isEmpty() || !scaleFactor.isFinite() || scaleFactor <= 0.01f) return
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            val center = computeCollectiveCenter(state.layers, layerIds) ?: return@commitProjectChange state
+            val cx = center.first
+            val cy = center.second
             state.copy(
                 layers = state.layers.map { l ->
-                    if (l.id in layerIds && !l.isLocked) {
+                    if (l.id in layerIds && !l.isLocked && l !is GroupLayer) {
+                        val nx = cx + (l.x - cx) * scaleFactor
+                        val ny = cy + (l.y - cy) * scaleFactor
+                        val sxSign = if (l.scaleX < 0f) -1f else 1f
+                        val sySign = if (l.scaleY < 0f) -1f else 1f
                         l.withTransform(
-                            scaleX = (l.scaleX * scaleFactor).coerceIn(0.15f, 8f),
-                            scaleY = (l.scaleY * scaleFactor).coerceIn(0.15f, 8f)
+                            x = nx,
+                            y = ny,
+                            scaleX = sxSign * (abs(l.scaleX) * scaleFactor).coerceIn(0.08f, 12f),
+                            scaleY = sySign * (abs(l.scaleY) * scaleFactor).coerceIn(0.08f, 12f)
                         )
                     } else l
                 }
@@ -2218,44 +2314,107 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun batchRotateLayers(layerIds: Set<String>, deltaDeg: Float) {
-        if (layerIds.isEmpty()) return
-        commitProjectChange(recordHistory = true) { state ->
+    fun batchRotateLayers(layerIds: Set<String>, deltaDeg: Float, recordHistory: Boolean = true) {
+        if (layerIds.isEmpty() || !deltaDeg.isFinite()) return
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            val center = computeCollectiveCenter(state.layers, layerIds) ?: return@commitProjectChange state
+            val cx = center.first
+            val cy = center.second
+            val rad = Math.toRadians(deltaDeg.toDouble())
+            val cosA = kotlin.math.cos(rad).toFloat()
+            val sinA = kotlin.math.sin(rad).toFloat()
             state.copy(
                 layers = state.layers.map { l ->
-                    if (l.id in layerIds && !l.isLocked) {
-                        l.withTransform(rotation = (l.rotation + deltaDeg) % 360f)
+                    if (l.id in layerIds && !l.isLocked && l !is GroupLayer) {
+                        val dx = l.x - cx
+                        val dy = l.y - cy
+                        val nx = cx + dx * cosA - dy * sinA
+                        val ny = cy + dx * sinA + dy * cosA
+                        l.withTransform(
+                            x = nx,
+                            y = ny,
+                            rotation = (l.rotation + deltaDeg) % 360f
+                        )
                     } else l
                 }
             )
         }
     }
 
-    fun batchAlignRelative(layerIds: Set<String>, horizontalFraction: Float?, verticalFraction: Float?) {
+    fun batchDuplicateLayers(layerIds: Set<String>) {
+        if (layerIds.isEmpty()) return
+        commitProjectChange(recordHistory = true) { state ->
+            val clones = state.layers.filter { it.id in layerIds && it !is GroupLayer }.map { l ->
+                val nid = java.util.UUID.randomUUID().toString()
+                when (l) {
+                    is TextLayer -> l.copy(id = nid, name = "${l.name} Copy", x = l.x + 24f, y = l.y + 24f, isClippedToBelow = false)
+                    is ImageLayer -> l.copy(id = nid, name = "${l.name} Copy", x = l.x + 24f, y = l.y + 24f, isClippedToBelow = false)
+                    is ShapeLayer -> l.copy(id = nid, name = "${l.name} Copy", x = l.x + 24f, y = l.y + 24f, isClippedToBelow = false)
+                    is DrawingLayer -> l.copy(id = nid, name = "${l.name} Copy", x = l.x + 24f, y = l.y + 24f, isClippedToBelow = false)
+                    is BezierLayer -> l.copy(id = nid, name = "${l.name} Copy", x = l.x + 24f, y = l.y + 24f, isClippedToBelow = false)
+                    is ArrowLayer -> l.copy(id = nid, name = "${l.name} Copy", x = l.x + 24f, y = l.y + 24f, isClippedToBelow = false)
+                    is VectorLayer -> l.copy(id = nid, name = "${l.name} Copy", x = l.x + 24f, y = l.y + 24f, isClippedToBelow = false)
+                    is GroupLayer -> l
+                }
+            }
+            if (clones.isEmpty()) return@commitProjectChange state
+            state.copy(
+                layers = state.layers + clones,
+                selectedLayerId = clones.last().id
+            )
+        }
+    }
+
+    fun batchUpdateOpacity(layerIds: Set<String>, opacity: Float, recordHistory: Boolean = true) {
+        if (layerIds.isEmpty()) return
+        val clamped = opacity.coerceIn(0f, 1f)
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id in layerIds && !l.isLocked && l !is GroupLayer) l.withCommon(opacity = clamped) else l
+                }
+            )
+        }
+    }
+
+    fun batchAlignRelative(layerIds: Set<String>, horizontalFraction: Float?, verticalFraction: Float?, recordHistory: Boolean = false) {
         if (layerIds.isEmpty()) return
         val cw = _project.value.canvasWidth.toFloat()
         val ch = _project.value.canvasHeight.toFloat()
-        commitProjectChange(recordHistory = true) { state ->
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            val targets = state.layers.filter { it.id in layerIds && !it.isLocked && it !is GroupLayer }
+            if (targets.isEmpty()) return@commitProjectChange state
+            var minX = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            for (l in targets) {
+                val aabb = CanvasRenderer.computeWorldTightAabb(l)
+                minX = minOf(minX, aabb.left)
+                maxX = maxOf(maxX, aabb.right)
+                minY = minOf(minY, aabb.top)
+                maxY = maxOf(maxY, aabb.bottom)
+            }
+            if (!minX.isFinite() || !minY.isFinite()) return@commitProjectChange state
+            val deltaX = horizontalFraction?.let { h ->
+                when {
+                    h < 0.25f -> -minX
+                    h > 0.75f -> cw - maxX
+                    else -> (cw * 0.5f) - ((minX + maxX) * 0.5f)
+                }
+            } ?: 0f
+            val deltaY = verticalFraction?.let { v ->
+                when {
+                    v < 0.25f -> -minY
+                    v > 0.75f -> ch - maxY
+                    else -> (ch * 0.5f) - ((minY + maxY) * 0.5f)
+                }
+            } ?: 0f
+            if (abs(deltaX) < 0.01f && abs(deltaY) < 0.01f) return@commitProjectChange state
             state.copy(
                 layers = state.layers.map { layer ->
-                    if (layer.id in layerIds && !layer.isLocked) {
-                        val halfW = (layer.width * abs(layer.scaleX)) / 2f
-                        val halfH = (layer.height * abs(layer.scaleY)) / 2f
-                        val targetX = horizontalFraction?.let { h ->
-                            when {
-                                h < 0.25f -> halfW
-                                h > 0.75f -> cw - halfW
-                                else -> cw / 2f
-                            }
-                        } ?: layer.x
-                        val targetY = verticalFraction?.let { v ->
-                            when {
-                                v < 0.25f -> halfH
-                                v > 0.75f -> ch - halfH
-                                else -> ch / 2f
-                            }
-                        } ?: layer.y
-                        layer.withTransform(x = targetX, y = targetY)
+                    if (layer.id in layerIds && !layer.isLocked && layer !is GroupLayer) {
+                        layer.withTransform(x = layer.x + deltaX, y = layer.y + deltaY)
                     } else layer
                 }
             )
@@ -3131,7 +3290,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         pageScope: ExportPageScope = ExportPageScope.CURRENT_PAGE,
         customRange: String = "1",
         outlineText: Boolean = true,
-        dpi: Int = 300
+        dpi: Int = 300,
+        colorMode: String = "RGB"
     ) {
         val ctx = getApplication<Application>()
         activeIoJob?.cancel()
@@ -3152,7 +3312,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     rawFileName = fileName,
                     pageScope = pageScope,
                     customRange = customRange,
-                    options = ExportOptions(dpi = dpi, outlineText = outlineText),
+                    options = ExportOptions(dpi = dpi, outlineText = outlineText, colorMode = colorMode),
                     onProgress = { step, frac ->
                         _ui.update { cur ->
                             cur.copy(operationProgress = OperationProgress("Exporting .${format.label}", step, frac.coerceIn(0f, 1f)))
@@ -3508,7 +3668,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         invert: Boolean? = null,
         despeckle: Float? = null,
         grayscale: Boolean? = null,
-        splitGroups: Boolean? = null
+        splitGroups: Boolean? = null,
+        cornerFidelity: Float? = null
     ) {
         _ui.update {
             it.copy(
@@ -3520,7 +3681,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 vectorizeInvert = invert ?: it.vectorizeInvert,
                 vectorizeDespeckle = (despeckle ?: it.vectorizeDespeckle).coerceIn(0f, 100f),
                 vectorizeGrayscale = grayscale ?: it.vectorizeGrayscale,
-                vectorizeSplitGroups = splitGroups ?: it.vectorizeSplitGroups
+                vectorizeSplitGroups = splitGroups ?: it.vectorizeSplitGroups,
+                vectorizeCornerFidelity = (cornerFidelity ?: it.vectorizeCornerFidelity).coerceIn(0f, 100f)
             )
         }
         scheduleVectorizePreview()
@@ -3530,10 +3692,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val imgLayer = _project.value.selectedLayer as? ImageLayer ?: return
         vectorizePreviewJob?.cancel()
         vectorizePreviewJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(220L)
-            val res = withContext(Dispatchers.Default) { traceSelectedImageLayer(imgLayer) }
-            if (res != null) {
-                _ui.update { it.copy(vectorizePathCount = res.paths.size, vectorizePreview = res) }
+            _ui.update { it.copy(isVectorizing = true) }
+            try {
+                kotlinx.coroutines.delay(180L)
+                val res = withContext(Dispatchers.Default) { traceSelectedImageLayer(imgLayer) }
+                _ui.update {
+                    it.copy(
+                        isVectorizing = false,
+                        vectorizePathCount = res?.paths?.size ?: it.vectorizePathCount,
+                        vectorizePreview = res ?: it.vectorizePreview
+                    )
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _ui.update { it.copy(isVectorizing = false) }
             }
         }
     }
@@ -3611,7 +3784,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 threshold = u.vectorizeThreshold,
                 invert = u.vectorizeInvert,
                 despeckle = u.vectorizeDespeckle,
-                grayscale = u.vectorizeGrayscale
+                grayscale = u.vectorizeGrayscale,
+                cornerFidelity = u.vectorizeCornerFidelity
             )
         } finally {
             if (shouldRecycleSource && !cropped.isRecycled) cropped.recycle()
@@ -3652,7 +3826,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         scaleX = imgLayer.scaleX,
                         scaleY = imgLayer.scaleY,
                         rotation = imgLayer.rotation,
-                        opacity = imgLayer.opacity,
+                        opacity = 1f,
                         isVisible = imgLayer.isVisible,
                         perspective = imgLayer.perspective,
                         blendMode = imgLayer.blendMode,
@@ -4010,7 +4184,46 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runAiDesignCommand(prompt: String, config: AiConfig, attachedImage: Bitmap? = null) {
+    private fun matchAiFontKey(text: String, hint: String?, isBold: Boolean, isItalic: Boolean): String {
+        val hasMal = text.any { it.code in 0x0D00..0x0D7F }
+        val hasAra = text.any { it.code in 0x0600..0x06FF || it.code in 0xFE70..0xFEFF }
+        val allFonts = _ui.value.userCustomFonts + _ui.value.bundledFonts
+        val lowHint = hint.orEmpty().lowercase()
+
+        val scriptFiltered = when {
+            hasMal || "malayalam" in lowHint -> allFonts.filter {
+                it.languageCategory.equals("Malayalam", true) || it.folderGroup.equals("Malayalam", true) || it.displayName.contains("malayalam", true)
+            }
+            hasAra || "arabic" in lowHint -> allFonts.filter {
+                it.languageCategory.equals("Arabic", true) || it.folderGroup.equals("Arabic", true) || it.displayName.contains("arabic", true)
+            }
+            else -> allFonts
+        }
+        val pool = scriptFiltered.ifEmpty { allFonts }
+        val wantsSerif = "serif" in lowHint
+        val wantsScript = "script" in lowHint || "signature" in lowHint || "hand" in lowHint
+        val wantsCondensed = "condens" in lowHint || "narrow" in lowHint
+        val best = pool.maxByOrNull { f ->
+            var s = 0
+            val fn = "${f.displayName} ${f.folderGroup} ${f.styleCategory}".lowercase()
+            if (isBold && ("bold" in fn || "black" in fn || "heavy" in fn || "display" in fn || "poster" in fn)) s += 4
+            if (isItalic && ("italic" in fn || "oblique" in fn || "script" in fn)) s += 3
+            if (wantsSerif && "serif" in fn && "sans" !in fn) s += 5
+            if (wantsScript && ("script" in fn || "signature" in fn || "handwritten" in fn)) s += 5
+            if (wantsCondensed && "condens" in fn) s += 4
+            if (!f.isCustom && f.key.startsWith("asset:")) s += 1
+            s
+        }
+        if (best != null) return best.key
+        return when {
+            wantsSerif -> "system:serif"
+            wantsCondensed -> "system:condensed"
+            isBold -> "system:sans-bold"
+            else -> "system:sans"
+        }
+    }
+
+    fun runAiDesignCommand(prompt: String, config: AiConfig, attachedImage: Bitmap? = null, fromSelectedLayer: Boolean = false) {
         val ctx = getApplication<Application>()
         val st = _project.value
         val sel = st.selectedLayer
@@ -4031,117 +4244,178 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val summary = "layers=${st.layers.size} [$layerListStr], selected=${sel?.name ?: "none"}(${sel?.javaClass?.simpleName ?: "none"})"
         val prevHistory = _ui.value.aiChatMessages.takeLast(6)
         appendAiChat(AiChatMessage(isUser = true, text = prompt, previewBitmap = attachedImage))
-        _ui.update { it.copy(aiBusy = true, aiStatusMessage = null) }
+        _ui.update { it.copy(aiBusy = true, aiStatusMessage = "Analyzing layout...") }
         val t0 = System.currentTimeMillis()
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            val isEditableReq = AiStudioEngine.isFullEditableIntent(prompt)
-            val effectiveAttachedImage: Bitmap? = attachedImage ?: if (isEditableReq) {
-                val imgLayer = (st.selectedLayer as? ImageLayer) ?: (st.layers.lastOrNull { it is ImageLayer } as? ImageLayer)
-                if (imgLayer != null) {
-                    withContext(Dispatchers.IO) { BitmapUtils.getCachedBitmap(imgLayer.imagePath, 1440, allowSyncDecode = true) }
+            try {
+                val isEditableReq = AiStudioEngine.isFullEditableIntent(prompt)
+                val selectedImgLayer = st.selectedLayer as? ImageLayer
+                val decomposeTargetLayer = if (isEditableReq && selectedImgLayer != null && (fromSelectedLayer || attachedImage == null)) {
+                    selectedImgLayer
                 } else null
-            } else null
+                val bgImgPath = (st.background as? CanvasBackground.Image)?.imagePath
 
-            var targetCanvasW = st.canvasWidth
-            var targetCanvasH = st.canvasHeight
-            if (isEditableReq && effectiveAttachedImage != null && effectiveAttachedImage.width > 0 && effectiveAttachedImage.height > 0) {
-                val maxSide = 1280f
-                val sc = maxSide / maxOf(effectiveAttachedImage.width, effectiveAttachedImage.height).toFloat()
-                targetCanvasW = (effectiveAttachedImage.width * sc).toInt().coerceIn(360, 1440)
-                targetCanvasH = (effectiveAttachedImage.height * sc).toInt().coerceIn(360, 1440)
-            }
-
-            val res = AiStudioEngine.runDesignCommand(ctx, config, prompt, targetCanvasW, targetCanvasH, summary, effectiveAttachedImage, prevHistory)
-            val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
-            if (!res.success) {
-                appendAiChat(AiChatMessage(isUser = false, text = res.message, isError = true))
-                _ui.update { it.copy(aiBusy = false, aiStatusMessage = res.message, snackbarMessage = res.message) }
-                return@launch
-            }
-
-            val cw = targetCanvasW.toFloat()
-            val ch = targetCanvasH.toFloat()
-            var needBgRemove = false
-            var blurRadiusReq: Int? = null
-            var needDuplicate = false
-            var reorderFront: Boolean? = null
-            val pendingImgJobs = ArrayList<AiDesignAction.GenerateImage>()
-            var pendingEditInstruction: String? = null
-
-            // Pre-extract Editable Background & Subject/Photo cutout layers before atomic canvas commit
-            var preparedBgPath: String? = null
-            val preparedRegionPaths = HashMap<AiDesignAction.ExtractPosterRegion, String>()
-            val hasPosterExtract = res.actions.any { it is AiDesignAction.ExtractPosterBackground || it is AiDesignAction.ExtractPosterRegion }
-            if (hasPosterExtract && effectiveAttachedImage != null && !effectiveAttachedImage.isRecycled) {
-                val eraseBoxes = ArrayList<android.graphics.RectF>()
-                for (a in res.actions) {
-                    when (a) {
-                        is AiDesignAction.AddText -> {
-                            val halfW = a.widthNorm.coerceIn(0.08f, 0.96f) * 0.5f
-                            val estH = ((a.fontSize * (a.text.count { it == '\n' } + 1) * 1.45f) / ch.coerceAtLeast(1f)).coerceIn(0.04f, 0.45f)
-                            eraseBoxes.add(android.graphics.RectF(a.xNorm - halfW, a.yNorm - estH * 0.5f, a.xNorm + halfW, a.yNorm + estH * 0.5f))
+                val effectiveAttachedImage: Bitmap? = attachedImage ?: if (isEditableReq) {
+                    val sourcePath = decomposeTargetLayer?.imagePath
+                        ?: bgImgPath
+                        ?: (st.layers.lastOrNull { it is ImageLayer } as? ImageLayer)?.imagePath
+                    if (!sourcePath.isNullOrBlank()) {
+                        withContext(Dispatchers.IO) {
+                            val raw = BitmapUtils.getCachedBitmap(sourcePath, 1440, allowSyncDecode = true)
+                            if (raw != null && !raw.isRecycled && decomposeTargetLayer != null) {
+                                val crop = decomposeTargetLayer.cropRect.clamped()
+                                val flipH = decomposeTargetLayer.scaleX < 0f
+                                val flipV = decomposeTargetLayer.scaleY < 0f
+                                val sx = (crop.left * raw.width).roundToInt().coerceIn(0, raw.width - 1)
+                                val sy = (crop.top * raw.height).roundToInt().coerceIn(0, raw.height - 1)
+                                val sw = ((crop.right - crop.left) * raw.width).roundToInt().coerceIn(1, raw.width - sx)
+                                val sh = ((crop.bottom - crop.top) * raw.height).roundToInt().coerceIn(1, raw.height - sy)
+                                if (sx > 0 || sy > 0 || sw < raw.width || sh < raw.height || flipH || flipV) {
+                                    val m = android.graphics.Matrix().apply {
+                                        if (flipH || flipV) postScale(if (flipH) -1f else 1f, if (flipV) -1f else 1f)
+                                    }
+                                    Bitmap.createBitmap(raw, sx, sy, sw, sh, m, true)
+                                } else raw
+                            } else raw
                         }
-                        is AiDesignAction.AddShape -> {
-                            eraseBoxes.add(android.graphics.RectF(a.xNorm - a.widthNorm * 0.5f, a.yNorm - a.heightNorm * 0.5f, a.xNorm + a.widthNorm * 0.5f, a.yNorm + a.heightNorm * 0.5f))
-                        }
-                        is AiDesignAction.ExtractPosterRegion -> {
-                            eraseBoxes.add(android.graphics.RectF(a.xNorm - a.widthNorm * 0.5f, a.yNorm - a.heightNorm * 0.5f, a.xNorm + a.widthNorm * 0.5f, a.yNorm + a.heightNorm * 0.5f))
-                        }
-                        else -> {}
+                    } else null
+                } else null
+
+                var targetCanvasW = st.canvasWidth
+                var targetCanvasH = st.canvasHeight
+                if (isEditableReq && decomposeTargetLayer == null && effectiveAttachedImage != null && effectiveAttachedImage.width > 0 && effectiveAttachedImage.height > 0) {
+                    val maxSide = 1280f
+                    val sc = maxSide / maxOf(effectiveAttachedImage.width, effectiveAttachedImage.height).toFloat()
+                    targetCanvasW = (effectiveAttachedImage.width * sc).toInt().coerceIn(360, 1440)
+                    targetCanvasH = (effectiveAttachedImage.height * sc).toInt().coerceIn(360, 1440)
+                }
+
+                val analysisW = if (decomposeTargetLayer != null) {
+                    (decomposeTargetLayer.width * kotlin.math.abs(decomposeTargetLayer.scaleX)).roundToInt().coerceIn(120, 2048)
+                } else targetCanvasW
+                val analysisH = if (decomposeTargetLayer != null) {
+                    (decomposeTargetLayer.height * kotlin.math.abs(decomposeTargetLayer.scaleY)).roundToInt().coerceIn(120, 2048)
+                } else targetCanvasH
+
+                _ui.update { it.copy(aiStatusMessage = "Extracting text & styles...") }
+                val res = AiStudioEngine.runDesignCommand(ctx, config, prompt, analysisW, analysisH, summary, effectiveAttachedImage, prevHistory)
+                val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+                if (!res.success) {
+                    appendAiChat(AiChatMessage(isUser = false, text = res.message, isError = true))
+                    _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, snackbarMessage = res.message) }
+                    return@launch
+                }
+
+                val cw = targetCanvasW.toFloat()
+                val ch = targetCanvasH.toFloat()
+                val frameCx = decomposeTargetLayer?.x ?: (cw / 2f)
+                val frameCy = decomposeTargetLayer?.y ?: (ch / 2f)
+                val frameW = if (decomposeTargetLayer != null) (decomposeTargetLayer.width * kotlin.math.abs(decomposeTargetLayer.scaleX)).coerceAtLeast(16f) else cw
+                val frameH = if (decomposeTargetLayer != null) (decomposeTargetLayer.height * kotlin.math.abs(decomposeTargetLayer.scaleY)).coerceAtLeast(16f) else ch
+                val frameRot = decomposeTargetLayer?.rotation ?: 0f
+                val rad = Math.toRadians(frameRot.toDouble())
+                val cosR = kotlin.math.cos(rad).toFloat()
+                val sinR = kotlin.math.sin(rad).toFloat()
+
+                fun mapWorldPoint(nx: Float, ny: Float): Pair<Float, Float> {
+                    val lx = (nx - 0.5f) * frameW
+                    val ly = (ny - 0.5f) * frameH
+                    return if (kotlin.math.abs(frameRot) > 0.01f) {
+                        (frameCx + lx * cosR - ly * sinR) to (frameCy + lx * sinR + ly * cosR)
+                    } else {
+                        (frameCx + lx) to (frameCy + ly)
                     }
                 }
-                val bgAct = res.actions.filterIsInstance<AiDesignAction.ExtractPosterBackground>().firstOrNull()
-                if (bgAct != null) {
-                    val cleanBg = AiStudioEngine.cleanPosterBackground(ctx, config, effectiveAttachedImage, eraseBoxes, bgAct.useGeminiClean)
-                    preparedBgPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, cleanBg)
-                    if (cleanBg !== effectiveAttachedImage && !cleanBg.isRecycled) cleanBg.recycle()
-                }
-                for (reg in res.actions.filterIsInstance<AiDesignAction.ExtractPosterRegion>()) {
-                    val srcW = effectiveAttachedImage.width
-                    val srcH = effectiveAttachedImage.height
-                    val left = ((reg.xNorm - reg.widthNorm * 0.5f) * srcW).toInt().coerceIn(0, (srcW - 4).coerceAtLeast(0))
-                    val top = ((reg.yNorm - reg.heightNorm * 0.5f) * srcH).toInt().coerceIn(0, (srcH - 4).coerceAtLeast(0))
-                    val rw = (reg.widthNorm * srcW).toInt().coerceIn(4, srcW - left)
-                    val rh = (reg.heightNorm * srcH).toInt().coerceIn(4, srcH - top)
-                    val cropped = Bitmap.createBitmap(effectiveAttachedImage, left, top, rw, rh)
-                    val finalRegionBmp = if (reg.removeBg) {
-                        val apiCut = if (config.bgApiKey.isNotBlank()) AiStudioEngine.removeBackgroundViaApi(config, cropped).getOrNull() else null
-                        apiCut ?: withContext(Dispatchers.Default) {
-                            val segScale = minOf(1f, 640f / maxOf(rw, rh).coerceAtLeast(1).toFloat())
-                            val sw = (rw * segScale).toInt().coerceAtLeast(1)
-                            val sh = (rh * segScale).toInt().coerceAtLeast(1)
-                            val workBmp = if (segScale < 0.99f) Bitmap.createScaledBitmap(cropped, sw, sh, true) else cropped
-                            val alphaSmall = OpenCvEraseEngine.runOfflineAiAutoSegmentation(workBmp, 35f)
-                            if (workBmp !== cropped && !workBmp.isRecycled) workBmp.recycle()
-                            val maskSmallPx = IntArray(sw * sh) { i -> (alphaSmall[i].toInt() and 0xFF) shl 24 }
-                            val maskSmallBmp = Bitmap.createBitmap(maskSmallPx, sw, sh, Bitmap.Config.ARGB_8888)
-                            val maskFullBmp = if (sw != rw || sh != rh) {
-                                Bitmap.createScaledBitmap(maskSmallBmp, rw, rh, true).also { if (!maskSmallBmp.isRecycled) maskSmallBmp.recycle() }
-                            } else maskSmallBmp
-                            val out = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
-                            val cv = android.graphics.Canvas(out)
-                            cv.drawBitmap(cropped, 0f, 0f, null)
-                            val pm = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                                xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+
+                var needBgRemove = false
+                var blurRadiusReq: Int? = null
+                var needDuplicate = false
+                var reorderFront: Boolean? = null
+                val pendingImgJobs = ArrayList<AiDesignAction.GenerateImage>()
+                var pendingEditInstruction: String? = null
+
+                // Pre-extract Editable Background & Subject/Photo cutout layers before atomic canvas commit
+                var preparedBgPath: String? = null
+                val preparedRegionPaths = HashMap<AiDesignAction.ExtractPosterRegion, String>()
+                val hasPosterExtract = res.actions.any { it is AiDesignAction.ExtractPosterBackground || it is AiDesignAction.ExtractPosterRegion }
+                if (hasPosterExtract && effectiveAttachedImage != null && !effectiveAttachedImage.isRecycled) {
+                    _ui.update { it.copy(aiStatusMessage = "Separating layers...") }
+                    val eraseBoxes = ArrayList<android.graphics.RectF>()
+                    for (a in res.actions) {
+                        when (a) {
+                            is AiDesignAction.AddText -> {
+                                val halfW = a.widthNorm.coerceIn(0.08f, 0.96f) * 0.5f
+                                val estH = ((a.fontSize * (a.text.count { it == '\n' } + 1) * 1.45f) / frameH.coerceAtLeast(1f)).coerceIn(0.04f, 0.45f)
+                                eraseBoxes.add(android.graphics.RectF(a.xNorm - halfW, a.yNorm - estH * 0.5f, a.xNorm + halfW, a.yNorm + estH * 0.5f))
                             }
-                            cv.drawBitmap(maskFullBmp, 0f, 0f, pm)
-                            if (!maskFullBmp.isRecycled) maskFullBmp.recycle()
-                            out
+                            is AiDesignAction.AddShape -> {
+                                eraseBoxes.add(android.graphics.RectF(a.xNorm - a.widthNorm * 0.5f, a.yNorm - a.heightNorm * 0.5f, a.xNorm + a.widthNorm * 0.5f, a.yNorm + a.heightNorm * 0.5f))
+                            }
+                            is AiDesignAction.ExtractPosterRegion -> {
+                                eraseBoxes.add(android.graphics.RectF(a.xNorm - a.widthNorm * 0.5f, a.yNorm - a.heightNorm * 0.5f, a.xNorm + a.widthNorm * 0.5f, a.yNorm + a.heightNorm * 0.5f))
+                            }
+                            else -> {}
                         }
-                    } else cropped
-                    val savedReg = BitmapUtils.saveBitmapAsProjectAsset(ctx, finalRegionBmp)
-                    if (finalRegionBmp !== cropped && !finalRegionBmp.isRecycled) finalRegionBmp.recycle()
-                    if (!cropped.isRecycled) cropped.recycle()
-                    if (savedReg != null) preparedRegionPaths[reg] = savedReg
+                    }
+                    val bgAct = res.actions.filterIsInstance<AiDesignAction.ExtractPosterBackground>().firstOrNull()
+                    if (bgAct != null) {
+                        val cleanBg = AiStudioEngine.cleanPosterBackground(ctx, config, effectiveAttachedImage, eraseBoxes, bgAct.useGeminiClean)
+                        preparedBgPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, cleanBg)
+                        if (cleanBg !== effectiveAttachedImage && !cleanBg.isRecycled) cleanBg.recycle()
+                    }
+                    for (reg in res.actions.filterIsInstance<AiDesignAction.ExtractPosterRegion>()) {
+                        val srcW = effectiveAttachedImage.width
+                        val srcH = effectiveAttachedImage.height
+                        val left = ((reg.xNorm - reg.widthNorm * 0.5f) * srcW).toInt().coerceIn(0, (srcW - 4).coerceAtLeast(0))
+                        val top = ((reg.yNorm - reg.heightNorm * 0.5f) * srcH).toInt().coerceIn(0, (srcH - 4).coerceAtLeast(0))
+                        val rw = (reg.widthNorm * srcW).toInt().coerceIn(4, srcW - left)
+                        val rh = (reg.heightNorm * srcH).toInt().coerceIn(4, srcH - top)
+                        val cropped = Bitmap.createBitmap(effectiveAttachedImage, left, top, rw, rh)
+                        val finalRegionBmp = if (reg.removeBg) {
+                            val apiCut = if (config.bgApiKey.isNotBlank()) AiStudioEngine.removeBackgroundViaApi(config, cropped).getOrNull() else null
+                            apiCut ?: withContext(Dispatchers.Default) {
+                                val segScale = minOf(1f, 640f / maxOf(rw, rh).coerceAtLeast(1).toFloat())
+                                val sw = (rw * segScale).toInt().coerceAtLeast(1)
+                                val sh = (rh * segScale).toInt().coerceAtLeast(1)
+                                val workBmp = if (segScale < 0.99f) Bitmap.createScaledBitmap(cropped, sw, sh, true) else cropped
+                                val alphaSmall = OpenCvEraseEngine.runOfflineAiAutoSegmentation(workBmp, 35f)
+                                if (workBmp !== cropped && !workBmp.isRecycled) workBmp.recycle()
+                                val maskSmallPx = IntArray(sw * sh) { i -> (alphaSmall[i].toInt() and 0xFF) shl 24 }
+                                val maskSmallBmp = Bitmap.createBitmap(maskSmallPx, sw, sh, Bitmap.Config.ARGB_8888)
+                                val maskFullBmp = if (sw != rw || sh != rh) {
+                                    Bitmap.createScaledBitmap(maskSmallBmp, rw, rh, true).also { if (!maskSmallBmp.isRecycled) maskSmallBmp.recycle() }
+                                } else maskSmallBmp
+                                val out = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
+                                val cv = android.graphics.Canvas(out)
+                                cv.drawBitmap(cropped, 0f, 0f, null)
+                                val pm = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+                                }
+                                cv.drawBitmap(maskFullBmp, 0f, 0f, pm)
+                                if (!maskFullBmp.isRecycled) maskFullBmp.recycle()
+                                out
+                            }
+                        } else cropped
+                        val savedReg = BitmapUtils.saveBitmapAsProjectAsset(ctx, finalRegionBmp)
+                        if (finalRegionBmp !== cropped && !finalRegionBmp.isRecycled) finalRegionBmp.recycle()
+                        if (!cropped.isRecycled) cropped.recycle()
+                        if (savedReg != null) preparedRegionPaths[reg] = savedReg
+                    }
                 }
-            }
 
             if (res.actions.isNotEmpty()) {
                 commitProjectChange { cur ->
                     var nextBg = cur.background
                     val list = cur.layers.toMutableList()
                     var selId = cur.selectedLayerId
+                    var nextCanvasW = cur.canvasWidth
+                    var nextCanvasH = cur.canvasHeight
+                    val replaceLayerIdx = if (decomposeTargetLayer != null) {
+                        list.indexOfFirst { it.id == decomposeTargetLayer.id }
+                    } else -1
+                    var insertOffset = replaceLayerIdx
+                    val decomposedAdded = ArrayList<CanvasLayer>()
 
                     fun findTargetIndex(targetName: String?, wantText: Boolean): Int {
                         if (!targetName.isNullOrBlank()) {
@@ -4155,23 +4429,31 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
                     for (act in res.actions) {
                         when (act) {
-                            is AiDesignAction.ClearCanvas -> if (act.clearLayers) { list.clear(); selId = null }
-                            is AiDesignAction.SetBackgroundColor -> nextBg = CanvasBackground.SolidColor(parseHexSafe(act.hexColor, 0xFF111827.toInt()))
+                            is AiDesignAction.ClearCanvas -> if (act.clearLayers && decomposeTargetLayer == null) {
+                                list.clear(); selId = null
+                                nextCanvasW = targetCanvasW; nextCanvasH = targetCanvasH
+                            }
+                            is AiDesignAction.SetBackgroundColor -> if (decomposeTargetLayer == null) {
+                                nextBg = CanvasBackground.SolidColor(parseHexSafe(act.hexColor, 0xFF111827.toInt()))
+                            }
                             is AiDesignAction.AddShape -> {
                                 val sType = runCatching { ShapeType.valueOf(act.shapeType.uppercase()) }.getOrDefault(ShapeType.RECTANGLE)
+                                val (wx, wy) = mapWorldPoint(act.xNorm.coerceIn(0f, 1f), act.yNorm.coerceIn(0f, 1f))
                                 val sl = ShapeLayer(
                                     name = sType.displayName,
-                                    x = act.xNorm.coerceIn(0f, 1f) * cw,
-                                    y = act.yNorm.coerceIn(0f, 1f) * ch,
-                                    width = (act.widthNorm.coerceIn(0.04f, 1.4f) * cw),
-                                    height = (act.heightNorm.coerceIn(0.02f, 1.4f) * ch),
-                                    rotation = act.rotation,
-                                    opacity = act.opacity.coerceIn(0.05f, 1f),
+                                    x = wx,
+                                    y = wy,
+                                    width = (act.widthNorm.coerceIn(0.04f, 1.4f) * frameW),
+                                    height = (act.heightNorm.coerceIn(0.02f, 1.4f) * frameH),
+                                    rotation = act.rotation + frameRot,
+                                    opacity = (act.opacity * (decomposeTargetLayer?.opacity ?: 1f)).coerceIn(0.05f, 1f),
+                                    parentGroupId = decomposeTargetLayer?.parentGroupId,
                                     shapeType = sType,
                                     fillColor = parseHexSafe(act.hexColor, 0xFF2680EB.toInt()),
                                     cornerRadius = act.cornerRadius.coerceIn(0f, 200f)
                                 )
-                                list.add(sl); selId = sl.id
+                                if (decomposeTargetLayer != null) decomposedAdded.add(sl) else list.add(sl)
+                                selId = sl.id
                             }
                             is AiDesignAction.AddText -> {
                                 val align = when (act.alignment.uppercase()) {
@@ -4183,22 +4465,46 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                     "JUSTIFY_ALL" -> TextAlignMode.JUSTIFY_ALL
                                     else -> TextAlignMode.CENTER
                                 }
+                                val (wx, wy) = mapWorldPoint(act.xNorm.coerceIn(0.04f, 0.96f), act.yNorm.coerceIn(0.04f, 0.96f))
+                                val fillCol = parseHexSafe(act.hexColor, 0xFFFFFFFF.toInt())
+                                val gradCfg = act.gradientHexEnd?.let { gEnd ->
+                                    val endCol = parseHexSafe(gEnd, fillCol)
+                                    GradientConfig(
+                                        startColor = fillCol,
+                                        endColor = endCol,
+                                        type = GradientType.LINEAR,
+                                        angleDegrees = 90f
+                                    )
+                                }
+                                val strokeCfg = if (!act.strokeHex.isNullOrBlank() && act.strokeWidth > 0.4f) {
+                                    StrokeConfig(enabled = true, color = parseHexSafe(act.strokeHex, 0xFF000000.toInt()), width = act.strokeWidth.coerceIn(1f, 36f))
+                                } else StrokeConfig()
+                                val matchedFont = matchAiFontKey(act.text, act.fontFamilyHint, act.isBold, act.isItalic)
                                 val draft = TextLayer(
                                     name = act.text.lineSequence().firstOrNull()?.take(20) ?: "AI Text",
-                                    x = act.xNorm.coerceIn(0.05f, 0.95f) * cw,
-                                    y = act.yNorm.coerceIn(0.05f, 0.95f) * ch,
-                                    width = (act.widthNorm.coerceIn(0.2f, 0.96f) * cw),
+                                    x = wx,
+                                    y = wy,
+                                    width = (act.widthNorm.coerceIn(0.16f, 0.96f) * frameW),
                                     height = 160f,
+                                    rotation = act.rotation + frameRot,
+                                    opacity = decomposeTargetLayer?.opacity ?: 1f,
+                                    parentGroupId = decomposeTargetLayer?.parentGroupId,
                                     text = act.text,
-                                    fontSize = act.fontSize.coerceIn(18f, 260f),
-                                    color = parseHexSafe(act.hexColor, 0xFFFFFFFF.toInt()),
+                                    fontKey = matchedFont,
+                                    fontSize = (act.fontSize * (frameH / analysisH.coerceAtLeast(1).toFloat())).coerceIn(14f, 320f),
+                                    color = fillCol,
+                                    gradient = gradCfg,
                                     isBold = act.isBold,
+                                    isItalic = act.isItalic,
+                                    letterSpacing = act.letterSpacing,
                                     alignment = align,
                                     lineSpacing = act.lineSpacing.coerceIn(0.7f, 2.5f),
-                                    shadow = if (act.shadowEnabled) ShadowConfig(enabled = true, blurRadius = 10f, offsetX = 0f, offsetY = 4f, color = 0xAA000000.toInt()) else ShadowConfig()
+                                    stroke = strokeCfg,
+                                    shadow = if (act.shadowEnabled) ShadowConfig(enabled = true, blurRadius = 10f, offsetX = 0f, offsetY = 4f, color = parseHexSafe(act.shadowHex, 0xAA000000.toInt())) else ShadowConfig()
                                 )
                                 val measured = draft.copy(height = CanvasRenderer.measureTextLayerHeight(draft))
-                                list.add(measured); selId = measured.id
+                                if (decomposeTargetLayer != null) decomposedAdded.add(measured) else list.add(measured)
+                                selId = measured.id
                             }
                             is AiDesignAction.UpdateSelectedText -> {
                                 val idx = findTargetIndex(act.targetName, wantText = true)
@@ -4343,35 +4649,71 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                             is AiDesignAction.ExtractPosterBackground -> {
-                                nextBg = CanvasBackground.SolidColor(parseHexSafe(act.fallbackHexColor, 0xFF111827.toInt()))
+                                val bgCol = parseHexSafe(act.fallbackHexColor, 0xFF111827.toInt())
                                 val bgPath = preparedBgPath
-                                if (bgPath != null) {
-                                    val bgLayer = ImageLayer(
-                                        name = "Editable Background",
-                                        x = cw / 2f, y = ch / 2f, width = cw, height = ch, imagePath = bgPath
-                                    )
-                                    list.add(0, bgLayer)
-                                    selId = bgLayer.id
+                                if (decomposeTargetLayer != null) {
+                                    if (bgPath != null) {
+                                        val bgLayer = ImageLayer(
+                                            name = "${decomposeTargetLayer.name} (BG)",
+                                            x = frameCx, y = frameCy, width = frameW, height = frameH,
+                                            rotation = frameRot,
+                                            opacity = decomposeTargetLayer.opacity,
+                                            parentGroupId = decomposeTargetLayer.parentGroupId,
+                                            imagePath = bgPath
+                                        )
+                                        decomposedAdded.add(0, bgLayer)
+                                        selId = bgLayer.id
+                                    } else {
+                                        val bgShape = ShapeLayer(
+                                            name = "${decomposeTargetLayer.name} (BG)",
+                                            x = frameCx, y = frameCy, width = frameW, height = frameH,
+                                            rotation = frameRot,
+                                            opacity = decomposeTargetLayer.opacity,
+                                            parentGroupId = decomposeTargetLayer.parentGroupId,
+                                            shapeType = ShapeType.RECTANGLE,
+                                            fillColor = bgCol
+                                        )
+                                        decomposedAdded.add(0, bgShape)
+                                        selId = bgShape.id
+                                    }
+                                } else {
+                                    nextBg = CanvasBackground.SolidColor(bgCol)
+                                    if (bgPath != null) {
+                                        val bgLayer = ImageLayer(
+                                            name = "Editable Background",
+                                            x = cw / 2f, y = ch / 2f, width = cw, height = ch, imagePath = bgPath
+                                        )
+                                        list.add(0, bgLayer)
+                                        selId = bgLayer.id
+                                    }
                                 }
                             }
                             is AiDesignAction.ExtractPosterRegion -> {
                                 val regPath = preparedRegionPaths[act]
                                 if (regPath != null) {
+                                    val (wx, wy) = mapWorldPoint(act.xNorm.coerceIn(0.02f, 0.98f), act.yNorm.coerceIn(0.02f, 0.98f))
                                     val rl = ImageLayer(
                                         name = act.name.ifBlank { "Subject" },
-                                        x = act.xNorm.coerceIn(0.02f, 0.98f) * cw,
-                                        y = act.yNorm.coerceIn(0.02f, 0.98f) * ch,
-                                        width = (act.widthNorm.coerceIn(0.05f, 1.2f) * cw),
-                                        height = (act.heightNorm.coerceIn(0.05f, 1.2f) * ch),
+                                        x = wx,
+                                        y = wy,
+                                        width = (act.widthNorm.coerceIn(0.05f, 1.2f) * frameW),
+                                        height = (act.heightNorm.coerceIn(0.05f, 1.2f) * frameH),
+                                        rotation = frameRot,
+                                        opacity = decomposeTargetLayer?.opacity ?: 1f,
+                                        parentGroupId = decomposeTargetLayer?.parentGroupId,
                                         imagePath = regPath
                                     )
-                                    list.add(rl)
+                                    if (decomposeTargetLayer != null) decomposedAdded.add(rl) else list.add(rl)
                                     selId = rl.id
                                 }
                             }
                         }
                     }
-                    cur.copy(background = nextBg, layers = list, selectedLayerId = selId)
+                    if (decomposeTargetLayer != null && decomposedAdded.isNotEmpty() && replaceLayerIdx in list.indices) {
+                        list.removeAt(replaceLayerIdx)
+                        list.addAll(replaceLayerIdx, decomposedAdded)
+                    }
+                    cur.copy(canvasWidth = nextCanvasW, canvasHeight = nextCanvasH, background = nextBg, layers = list, selectedLayerId = selId)
                 }
             }
 
@@ -4443,10 +4785,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            appendAiChat(AiChatMessage(isUser = false, text = res.message, steps = listOf(AiChatStep(res.stepSummary, elapsed))))
-            _ui.update { it.copy(aiBusy = false, aiStatusMessage = res.message) }
-            if (needBgRemove) removeSelectedBgWithApi(config)
-            blurRadiusReq?.let { blurSelectedImageForAi(it) }
+                appendAiChat(AiChatMessage(isUser = false, text = res.message, steps = listOf(AiChatStep(res.stepSummary, elapsed))))
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = res.message) }
+                if (needBgRemove) removeSelectedBgWithApi(config)
+                blurRadiusReq?.let { blurSelectedImageForAi(it) }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val errMsg = "AI error: ${t.message ?: "unexpected failure"}"
+                appendAiChat(AiChatMessage(isUser = false, text = errMsg, isError = true))
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, snackbarMessage = errMsg) }
+            }
         }
     }
 

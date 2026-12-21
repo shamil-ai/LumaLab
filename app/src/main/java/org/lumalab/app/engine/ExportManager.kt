@@ -89,25 +89,45 @@ object ExportManager {
         val outW = clampedDims.first
         val outH = clampedDims.second
         val preserveAlpha = format != ExportFormat.JPEG
+        val isCmykMode = options.colorMode.equals("CMYK", ignoreCase = true) || format == ExportFormat.CMYK_PDF
 
         try {
             onProgress("Preparing ${format.label} export...", 0.05f)
             when (format) {
-                ExportFormat.PDF -> {
-                    val pdf = PdfDocument()
-                    try {
-                        pageIndices.forEachIndexed { seqIdx, pageIdx ->
-                            onProgress("Rendering PDF page ${seqIdx + 1}/${pageIndices.size}", 0.1f + 0.7f * ((seqIdx + 1f) / pageIndices.size))
-                            val pageState = state.pageProjectState(pageIdx)
-                            val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, seqIdx + 1).create()
-                            val page = pdf.startPage(pageInfo)
-                            renderVectorPdfPage(page.canvas, pageState, outW, outH)
-                            pdf.finishPage(page)
+                ExportFormat.PDF, ExportFormat.CMYK_PDF -> {
+                    if (isCmykMode) {
+                        val pageBitmaps = ArrayList<Bitmap>(pageIndices.size)
+                        try {
+                            pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                                onProgress("Rendering CMYK PDF page ${seqIdx + 1}/${pageIndices.size}", 0.1f + 0.55f * ((seqIdx + 1f) / pageIndices.size))
+                                val pageState = state.pageProjectState(pageIdx)
+                                pageBitmaps.add(renderScaledBitmap(pageState, outW, outH, preserveAlpha = false))
+                            }
+                            onProgress("Separating /DeviceCMYK PDF (${options.dpi} DPI)...", 0.78f)
+                            val cmykBytes = withContext(Dispatchers.Default) {
+                                CmykPdfWriter.encodeCmykPdf(pageBitmaps, dpi = options.dpi)
+                            }
+                            onProgress("Saving CMYK PDF atomically...", 0.92f)
+                            saveBytesExport(context, cmykBytes, "$baseName.pdf", format, mimeOverride = "application/pdf", isMedia = false)
+                        } finally {
+                            pageBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                         }
-                        onProgress("Saving PDF atomically...", 0.9f)
-                        savePdfDocument(context, pdf, "$baseName.pdf")
-                    } finally {
-                        pdf.close()
+                    } else {
+                        val pdf = PdfDocument()
+                        try {
+                            pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                                onProgress("Rendering PDF page ${seqIdx + 1}/${pageIndices.size}", 0.1f + 0.7f * ((seqIdx + 1f) / pageIndices.size))
+                                val pageState = state.pageProjectState(pageIdx)
+                                val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, seqIdx + 1).create()
+                                val page = pdf.startPage(pageInfo)
+                                renderVectorPdfPage(page.canvas, pageState, outW, outH)
+                                pdf.finishPage(page)
+                            }
+                            onProgress("Saving PDF atomically...", 0.9f)
+                            savePdfDocument(context, pdf, "$baseName.pdf")
+                        } finally {
+                            pdf.close()
+                        }
                     }
                 }
                 ExportFormat.SVG -> {
@@ -242,12 +262,25 @@ object ExportManager {
                     }
                 }
                 ExportFormat.ZIP -> {
-                    onProgress("Rendering layers & manifest...", 0.45f)
-                    val zipBytes = withContext(Dispatchers.Default) {
-                        UniversalExporters.exportProjectToLayerZip(state.pageProjectState(pageIndices.first()), outW, outH)
+                    if (pageIndices.size == 1) {
+                        onProgress("Rendering layers & manifest...", 0.45f)
+                        val zipBytes = withContext(Dispatchers.Default) {
+                            UniversalExporters.exportProjectToLayerZip(state.pageProjectState(pageIndices.first()), outW, outH)
+                        }
+                        onProgress("Saving ZIP atomically...", 0.88f)
+                        saveBytesExport(context, zipBytes, "$baseName.zip", format, isMedia = false)
+                    } else {
+                        var lastRes = ExportResult(true, PixelLabStorage.LUMALAB_ROOT_DIR.absolutePath)
+                        for ((seq, pageIdx) in pageIndices.withIndex()) {
+                            onProgress("Packing ZIP page ${seq + 1}/${pageIndices.size}...", (seq + 1f) / pageIndices.size)
+                            val zipBytes = withContext(Dispatchers.Default) {
+                                UniversalExporters.exportProjectToLayerZip(state.pageProjectState(pageIdx), outW, outH)
+                            }
+                            lastRes = saveBytesExport(context, zipBytes, "${baseName}_Page${pageIdx + 1}.zip", format, isMedia = false)
+                            if (!lastRes.success) return@withContext lastRes
+                        }
+                        lastRes
                     }
-                    onProgress("Saving ZIP atomically...", 0.88f)
-                    saveBytesExport(context, zipBytes, "$baseName.zip", format, isMedia = false)
                 }
                 else -> {
                     if (pageIndices.size == 1) {
@@ -256,7 +289,7 @@ object ExportManager {
                         val bmp = renderScaledBitmap(pageState, outW, outH, preserveAlpha)
                         try {
                             onProgress("Saving ${format.label} atomically...", 0.85f)
-                            exportImageToMediaStore(context, bmp, format, "$baseName.${format.extension}")
+                            exportImageToMediaStore(context, bmp, format, "$baseName.${format.extension}", options)
                         } finally {
                             if (!bmp.isRecycled) bmp.recycle()
                         }
@@ -268,7 +301,7 @@ object ExportManager {
                             val bmp = renderScaledBitmap(pageState, outW, outH, preserveAlpha)
                             try {
                                 val pageFileName = "${baseName}_${pageIdx + 1}.${format.extension}"
-                                lastRes = exportImageToMediaStore(context, bmp, format, pageFileName)
+                                lastRes = exportImageToMediaStore(context, bmp, format, pageFileName, options)
                                 if (!lastRes.success) return@withContext lastRes
                             } finally {
                                 if (!bmp.isRecycled) bmp.recycle()
@@ -313,7 +346,7 @@ object ExportManager {
         context: Context,
         fileName: String,
         format: ExportFormat
-    ): Intent? = withContext(Dispatchers.Default) {
+    ): Intent? = withContext(Dispatchers.IO) {
         try {
             val state = MyProjectsRepository.loadPreset(context, fileName) ?: return@withContext null
             val base = state.projectName.trim().ifBlank { "LumaLab_Project" }
@@ -341,8 +374,9 @@ object ExportManager {
         targetHeight: Int,
         rawFileName: String,
         pageScope: ExportPageScope,
-        customRange: String
-    ): Intent? = withContext(Dispatchers.Default) {
+        customRange: String,
+        options: ExportOptions = ExportOptions()
+    ): Intent? = withContext(Dispatchers.IO) {
         val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val base = rawFileName.trim().ifBlank { "LumaLab_Export" }
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -350,25 +384,39 @@ object ExportManager {
         val allPages = state.resolvedPages()
         val pageIndices = parsePageIndices(allPages.size, state.currentPageIndex, pageScope, customRange)
         val dims = clampDimensions(targetWidth, targetHeight, MAX_EXPORT_DIM)
+        val isCmykMode = options.colorMode.equals("CMYK", ignoreCase = true) || format == ExportFormat.CMYK_PDF
         try {
             var mime = format.mimeType
             val generatedFiles = ArrayList<File>()
 
             when (format) {
-                ExportFormat.PDF -> {
+                ExportFormat.PDF, ExportFormat.CMYK_PDF -> {
                     val outFile = File(exportsDir, "$base.pdf")
-                    val pdf = PdfDocument()
-                    try {
-                        pageIndices.forEachIndexed { seqIdx, pageIdx ->
-                            val info = PdfDocument.PageInfo.Builder(dims.first, dims.second, seqIdx + 1).create()
-                            val page = pdf.startPage(info)
-                            renderVectorPdfPage(page.canvas, state.pageProjectState(pageIdx), dims.first, dims.second)
-                            pdf.finishPage(page)
+                    if (isCmykMode) {
+                        val pageBitmaps = ArrayList<Bitmap>(pageIndices.size)
+                        try {
+                            pageIndices.forEach { pageIdx ->
+                                pageBitmaps.add(renderScaledBitmap(state.pageProjectState(pageIdx), dims.first, dims.second, preserveAlpha = false))
+                            }
+                            outFile.writeBytes(CmykPdfWriter.encodeCmykPdf(pageBitmaps, dpi = options.dpi))
+                        } finally {
+                            pageBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                         }
-                        FileOutputStream(outFile).use { pdf.writeTo(it) }
-                    } finally {
-                        pdf.close()
+                    } else {
+                        val pdf = PdfDocument()
+                        try {
+                            pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                                val info = PdfDocument.PageInfo.Builder(dims.first, dims.second, seqIdx + 1).create()
+                                val page = pdf.startPage(info)
+                                renderVectorPdfPage(page.canvas, state.pageProjectState(pageIdx), dims.first, dims.second)
+                                pdf.finishPage(page)
+                            }
+                            FileOutputStream(outFile).use { pdf.writeTo(it) }
+                        } finally {
+                            pdf.close()
+                        }
                     }
+                    mime = "application/pdf"
                     generatedFiles.add(outFile)
                 }
                 ExportFormat.PLP -> {
@@ -403,9 +451,9 @@ object ExportManager {
                                 outFile.writeBytes(UniversalExporters.exportProjectToLayerZip(pState, dims.first, dims.second))
                             }
                             else -> {
-                                val bmp = renderScaledBitmap(pState, dims.first, dims.second, preserveAlpha = format != ExportFormat.JPEG)
+                                val bmp = renderScaledBitmap(pState, dims.first, dims.second, preserveAlpha = format != ExportFormat.JPEG && !(format == ExportFormat.TIFF && isCmykMode))
                                 try {
-                                    val (bytes, actualMime) = encodeRasterBitmap(bmp, format)
+                                    val (bytes, actualMime) = encodeRasterBitmap(bmp, format, options)
                                     mime = actualMime
                                     outFile.writeBytes(bytes)
                                 } finally {
@@ -668,11 +716,16 @@ object ExportManager {
         return bmp
     }
 
-    private fun encodeRasterBitmap(bitmap: Bitmap, format: ExportFormat): Pair<ByteArray, String> {
+    private fun encodeRasterBitmap(bitmap: Bitmap, format: ExportFormat, options: ExportOptions = ExportOptions()): Pair<ByteArray, String> {
+        val isCmyk = options.colorMode.equals("CMYK", ignoreCase = true)
         return when (format) {
             ExportFormat.BMP -> UniversalExporters.encodeBmp(bitmap) to format.mimeType
             ExportFormat.TGA -> UniversalExporters.encodeTga(bitmap) to format.mimeType
-            ExportFormat.TIFF -> UniversalExporters.encodeTiff(bitmap) to format.mimeType
+            ExportFormat.TIFF -> {
+                val bytes = if (isCmyk) UniversalExporters.encodeCmykTiff(bitmap, options.dpi)
+                else UniversalExporters.encodeTiff(bitmap, options.dpi)
+                bytes to format.mimeType
+            }
             ExportFormat.GIF -> UniversalExporters.encodeGif(bitmap) to format.mimeType
             ExportFormat.ICO -> UniversalExporters.encodeIco(bitmap) to format.mimeType
             ExportFormat.HEIF -> UniversalExporters.encodeHeifOrFallback(bitmap)
@@ -702,9 +755,10 @@ object ExportManager {
         context: Context,
         bitmap: Bitmap,
         format: ExportFormat,
-        fileName: String
+        fileName: String,
+        options: ExportOptions = ExportOptions()
     ): ExportResult {
-        val (bytes, actualMime) = encodeRasterBitmap(bitmap, format)
+        val (bytes, actualMime) = encodeRasterBitmap(bitmap, format, options)
         return saveBytesExport(
             context = context,
             bytes = bytes,

@@ -235,11 +235,7 @@ fun FullScreenEraserEditor(
     }
 
     fun requestBackExit() {
-        if (undoStack.isNotEmpty() || redoStack.isNotEmpty()) {
-            showStopConfirm = true
-        } else {
-            onCancel()
-        }
+        showStopConfirm = true
     }
 
     BackHandler { requestBackExit() }
@@ -1318,68 +1314,18 @@ fun FullScreenEraserEditor(
         }
     }
 
-    // Back Confirmation Dialog: "Stop Editing ?"
     if (showStopConfirm) {
-        Dialog(
-            onDismissRequest = { showStopConfirm = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0x99000000))
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                PixelLabDialogBox {
-                Text(
-                    text = "Stop Editing ?",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
-                )
-                FlatHDivider()
-                Text(
-                    text = "You will lose the edited image.",
-                    color = Color(0xFFCCCCCC),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
-                )
-                FlatHDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable { showStopConfirm = false },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("NO, CONTINUE EDITING", color = Color(0xFFBDBDBD), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                    FlatVDivider()
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable {
-                                showStopConfirm = false
-                                onCancel()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("STOP EDITING", color = matBlue, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+        BackConfirmAlertDialog(
+            title = "Go Back?",
+            message = "Are you sure you want to go back? Unsaved changes in this tool may be lost.",
+            confirmLabel = "Go Back",
+            cancelLabel = "Cancel",
+            onDismissCancel = { showStopConfirm = false },
+            onConfirmBack = {
+                showStopConfirm = false
+                onCancel()
             }
-            }
-        }
+        )
     }
 }
 
@@ -1415,24 +1361,82 @@ private fun MiddleBlueSlider(
 ) {
     val safeStart = if (range.start.isFinite()) range.start else 0f
     val safeEnd = if (range.endInclusive.isFinite() && range.endInclusive > safeStart) range.endInclusive else safeStart + 1f
-    val safeVal = if (value.isFinite()) value.coerceIn(safeStart, safeEnd) else safeStart
+    val safeRaw = if (value.isFinite()) value else safeStart
+    val safeVal = safeRaw.coerceIn(safeStart, safeEnd)
+    val step = if (safeEnd - safeStart <= 10f) 0.5f else 1f
+    var showNumDialog by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(valueText, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 14.sp)
-        Slider(
-            value = safeVal,
-            onValueChange = onValueChange,
-            valueRange = safeStart..safeEnd,
-            colors = SliderDefaults.colors(
-                thumbColor = matBlue,
-                activeTrackColor = matBlue,
-                inactiveTrackColor = Color(0xFF616161)
-            ),
-            modifier = Modifier.fillMaxWidth().height(20.dp)
+        Text(
+            text = valueText,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            lineHeight = 14.sp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color(0xFF1A1A1A))
+                .border(0.8.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
+                .clickable { showNumDialog = true }
+                .padding(horizontal = 6.dp, vertical = 1.dp)
         )
+        Row(
+            modifier = Modifier.fillMaxWidth().height(22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clickable {
+                        val next = if (safeRaw !in safeStart..safeEnd) safeRaw - step else (safeVal - step).coerceIn(safeStart, safeEnd)
+                        onValueChange(next)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("-", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+            Slider(
+                value = safeVal,
+                onValueChange = onValueChange,
+                valueRange = safeStart..safeEnd,
+                colors = SliderDefaults.colors(
+                    thumbColor = matBlue,
+                    activeTrackColor = matBlue,
+                    inactiveTrackColor = Color(0xFF616161)
+                ),
+                modifier = Modifier.weight(1f).height(20.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clickable {
+                        val next = if (safeRaw !in safeStart..safeEnd) safeRaw + step else (safeVal + step).coerceIn(safeStart, safeEnd)
+                        onValueChange(next)
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text("+", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
         Text(label, color = Color(0xFFBDBDBD), fontSize = 10.sp, maxLines = 1)
+    }
+
+    if (showNumDialog) {
+        NumericValueInputDialog(
+            title = label,
+            initialValue = safeRaw,
+            minValue = -1_000_000f,
+            maxValue = 1_000_000f,
+            onDismiss = { showNumDialog = false },
+            onConfirm = { typed ->
+                showNumDialog = false
+                onValueChange(typed)
+            }
+        )
     }
 }
 

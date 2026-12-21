@@ -97,7 +97,7 @@ fun ModernEraseScreen(
     var brushSizePx by remember { mutableFloatStateOf(38f) }
     var showExitConfirm by remember { mutableStateOf(false) }
     BackHandler(enabled = true) {
-        if (undoStack.isNotEmpty()) showExitConfirm = true else onCancel()
+        showExitConfirm = true
     }
     var featherFrac by remember { mutableFloatStateOf(0.35f) }
     var opacityFrac by remember { mutableFloatStateOf(1.0f) }
@@ -739,5 +739,15 @@ fun ModernEraseScreen(
                 PixelLabIcon(R.drawable.pl_done, "Done", lrBlue, Modifier.size(20.dp))
             }
         }
+    }
+
+    if (showExitConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showExitConfirm = false },
+            onConfirmBack = {
+                showExitConfirm = false
+                onCancel()
+            }
+        )
     }
 }

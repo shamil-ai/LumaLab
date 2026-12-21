@@ -49,15 +49,20 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.CanvasRenderer
 import org.lumalab.app.engine.ExportManager
+import org.lumalab.app.engine.GitHubAutoUpdater
+import org.lumalab.app.engine.GitHubReleaseUpdate
 import org.lumalab.app.engine.GpuTextureLimits
 import org.lumalab.app.engine.PixelLabStorage
+import org.lumalab.app.engine.UpdateCheckResult
 import org.lumalab.app.model.*
+import org.lumalab.app.state.BatchToolMode
 import org.lumalab.app.state.ImportTarget
 import org.lumalab.app.state.LumaViewModel
 import org.lumalab.app.state.ToolKey
@@ -234,6 +239,97 @@ fun LumaLabScreen(
         }
     }
 
+    // Auto-update state (GitHub Releases)
+    var availableUpdate by remember { mutableStateOf<GitHubReleaseUpdate?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var updateDialogMode by remember { mutableStateOf<UpdateDialogMode>(UpdateDialogMode.Prompt) }
+    var downloadedApkFile by remember { mutableStateOf<java.io.File?>(null) }
+    var pendingInstallPermission by remember { mutableStateOf(false) }
+    var updateCheckInFlight by remember { mutableStateOf(false) }
+    var autoCheckedThisSession by remember { mutableStateOf(false) }
+    var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+
+    // Back-press confirmation dialog states
+    var showToolBackConfirm by remember { mutableStateOf(false) }
+    var showExitEditorConfirm by remember { mutableStateOf(false) }
+
+    fun runUpdateCheck(manual: Boolean) {
+        if (updateCheckInFlight) return
+        updateCheckInFlight = true
+        scope.launch {
+            try {
+                when (val res = GitHubAutoUpdater.checkForUpdates(context, manualCheck = manual)) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        if (!manual) autoCheckedThisSession = true
+                        availableUpdate = res.update
+                        updateDialogMode = UpdateDialogMode.Prompt
+                        showUpdateDialog = true
+                    }
+                    UpdateCheckResult.UpToDate -> {
+                        if (!manual) autoCheckedThisSession = true
+                        if (manual) vm.showMessage("You're on the latest version (v${BuildConfig.VERSION_NAME})")
+                    }
+                    is UpdateCheckResult.Error -> {
+                        if (manual) vm.showMessage(res.message)
+                    }
+                }
+            } finally {
+                updateCheckInFlight = false
+            }
+        }
+    }
+
+    fun startUpdateDownload(update: GitHubReleaseUpdate) {
+        updateDownloadJob?.cancel()
+        updateDialogMode = UpdateDialogMode.Downloading(org.lumalab.app.engine.ApkDownloadProgress(0L, update.assetSizeBytes))
+        updateDownloadJob = scope.launch {
+            val res = GitHubAutoUpdater.downloadUpdateApk(context, update) { progress ->
+                scope.launch(Dispatchers.Main) {
+                    if (updateDialogMode is UpdateDialogMode.Downloading) {
+                        updateDialogMode = UpdateDialogMode.Downloading(progress)
+                    }
+                }
+            }
+            res.onSuccess { apkFile ->
+                downloadedApkFile = apkFile
+                GitHubAutoUpdater.markPendingInstall(context, update)
+                if (GitHubAutoUpdater.canRequestPackageInstalls(context)) {
+                    showUpdateDialog = false
+                    if (!GitHubAutoUpdater.launchApkInstaller(context, apkFile)) {
+                        updateDialogMode = UpdateDialogMode.Error("Could not open package installer")
+                        showUpdateDialog = true
+                    }
+                } else {
+                    pendingInstallPermission = true
+                    updateDialogMode = UpdateDialogMode.NeedsInstallPermission
+                }
+            }.onFailure { err ->
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    updateDialogMode = UpdateDialogMode.Error(err.message ?: "Download failed")
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (GitHubAutoUpdater.isNetworkAvailable(context)) {
+            runUpdateCheck(manual = false)
+        }
+    }
+
+    DisposableEffect(context) {
+        val cb = GitHubAutoUpdater.registerNetworkAvailableCallback(context) {
+            if (!autoCheckedThisSession) {
+                scope.launch(Dispatchers.Main) {
+                    if (!autoCheckedThisSession) {
+                        runUpdateCheck(manual = false)
+                    }
+                }
+            }
+        }
+        onDispose { GitHubAutoUpdater.unregisterNetworkCallback(context, cb) }
+    }
+
     // Auto-refresh libraries & phone fonts whenever user returns from Settings/Storage Access
     val lifecycleOwner = context as? androidx.lifecycle.LifecycleOwner
     DisposableEffect(lifecycleOwner) {
@@ -243,6 +339,12 @@ fun LumaLabScreen(
                     PixelLabStorage.ensureLumaLabDirs(context)
                 }
                 vm.refreshLibraries()
+                val apk = downloadedApkFile
+                if (pendingInstallPermission && apk != null && GitHubAutoUpdater.canRequestPackageInstalls(context)) {
+                    pendingInstallPermission = false
+                    showUpdateDialog = false
+                    GitHubAutoUpdater.launchApkInstaller(context, apk)
+                }
             }
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
@@ -371,7 +473,8 @@ fun LumaLabScreen(
                         onRecoverAutosave = { vm.recoverAutosave() },
                         onOpenStorageImporter = { ensurePixelLabAccessThen { vm.setDialogFlags(showStorageImportDialog = true) } },
                         onOpenAbout = { vm.setDialogFlags(showAboutDialog = true) },
-                        onExitApp = { (context as? Activity)?.finish() },
+                        onCheckForUpdates = { runUpdateCheck(manual = true) },
+                        onExitApp = { showExitEditorConfirm = true },
                         onQuickCopy = { project.selectedLayerId?.let { vm.duplicateLayer(it) } },
                         onQuickToFront = { project.selectedLayerId?.let { vm.bringToFront(it) } },
                         onQuickToBack = { project.selectedLayerId?.let { vm.sendToBack(it) } },
@@ -498,6 +601,9 @@ fun LumaLabScreen(
                         onUpdateTextBox = { w, fs -> vm.updateSelectedTextBox(w, fs, recordHistory = false) },
                         onCommitTextCornerResize = { x, y, ratio -> vm.commitTextCornerResize(x, y, ratio) },
                         onCommitDrawStroke = { vm.commitDrawStroke(it) },
+                        isEraseLoupeActive = ui.isEraseLoupeActive,
+                        onConfirmEraseLoupe = { picked -> vm.applyEraseLoupeColor(ui.eraseLoupeRuleIndex, picked) },
+                        onCancelEraseLoupe = { vm.closeEraseColorLoupe() },
                         liveTransform = liveTransform,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -576,9 +682,12 @@ fun LumaLabScreen(
                     }
 
                     SlideOutLayerDrawer(
-                        visible = ui.isLayerDrawerOpen && !ui.isFullscreenMode,
+                        visible = ui.isLayerDrawerOpen && !ui.isFullscreenMode && ui.batchToolMode == BatchToolMode.NONE,
                         layers = project.layers,
                         selectedLayerId = project.selectedLayerId,
+                        multiSelectedIds = ui.multiSelectedIds,
+                        onUpdateMultiSelectedIds = { vm.setMultiSelectedLayerIds(it) },
+                        onOpenBatchTool = { vm.openBatchTool(it) },
                         onSelectLayer = { vm.selectLayer(it) },
                         onToggleVisibility = { vm.toggleLayerVisibility(it) },
                         onToggleLock = { vm.toggleLayerLock(it) },
@@ -601,12 +710,16 @@ fun LumaLabScreen(
                         onReorderLayerWithParent = { lid, toIdx, pid -> vm.reorderLayerWithParent(lid, toIdx, pid) },
                         onMergeLayers = { ids -> vm.mergeLayers(ids) },
                         onBatchDelete = { ids -> vm.batchDeleteLayers(ids) },
-                        onBatchMove = { ids, dx, dy -> vm.batchMoveLayers(ids, dx, dy) },
-                        onBatchScale = { ids, f -> vm.batchScaleLayers(ids, f) },
-                        onBatchRotate = { ids, deg -> vm.batchRotateLayers(ids, deg) },
+                        onBatchMove = { ids, dx, dy, rec -> vm.batchMoveLayers(ids, dx, dy, rec) },
+                        onBatchScale = { ids, f, rec -> vm.batchScaleLayers(ids, f, rec) },
+                        onBatchRotate = { ids, deg, rec -> vm.batchRotateLayers(ids, deg, rec) },
                         onBatchAlignRelative = { ids, h, v -> vm.batchAlignRelative(ids, h, v) },
                         onBatchToggleVisibility = { ids -> vm.batchToggleVisibility(ids) },
                         onBatchToggleLock = { ids -> vm.batchToggleLock(ids) },
+                        onBatchDuplicate = { ids -> vm.batchDuplicateLayers(ids) },
+                        onBatchOpacity = { ids, op, rec -> vm.batchUpdateOpacity(ids, op, rec) },
+                        onBeginGesture = { vm.beginGestureBatch() },
+                        onEndGesture = { vm.endGestureBatch() },
                         onCreateGroup = { ids -> vm.createGroup(ids) },
                         onToggleGroupExpanded = { gid -> vm.toggleGroupExpanded(gid) },
                         onUngroupLayer = { gid -> vm.ungroupLayer(gid) },
@@ -635,13 +748,49 @@ fun LumaLabScreen(
                     )
                 }
 
-                // Prevent accidental system Back exit while editing Mask (must tap OK/Done)
-                androidx.activity.compose.BackHandler(enabled = ui.isMaskEditMode) {
-                    // Intentionally locked until user confirms/closes Mask panel
+                // Back press safety: Fullscreen -> exit fullscreen; any active tool / loupe / batch / mask / draw -> confirm "Go Back?"; Main canvas -> confirm "Exit Editor?"
+                androidx.activity.compose.BackHandler(enabled = ui.isFullscreenMode) {
+                    vm.toggleFullscreen()
+                }
+                val hasActiveEditorTool = !ui.isFullscreenMode && (
+                    ui.isEraseLoupeActive ||
+                        ui.batchToolMode != BatchToolMode.NONE ||
+                        ui.isMaskEditMode ||
+                        ui.isDrawMode ||
+                        ui.activeTool != ToolKey.NONE
+                    )
+                androidx.activity.compose.BackHandler(enabled = hasActiveEditorTool) {
+                    showToolBackConfirm = true
+                }
+                androidx.activity.compose.BackHandler(
+                    enabled = !ui.isFullscreenMode && !hasActiveEditorTool
+                ) {
+                    if (ui.isLayerDrawerOpen) {
+                        vm.toggleLayerDrawer()
+                    } else if (ui.isPageRailExpanded) {
+                        vm.togglePageRail()
+                    } else {
+                        showExitEditorConfirm = true
+                    }
                 }
 
-                // 4. BOTTOM 5-TAB FLAT DOCK (strict fixed 126dp + 16dp bottom lift, topmost above canvas)
-                if (!ui.isFullscreenMode) {
+                // 4. PIXELLAB NON-BLOCKING LIVE BATCH BAR OR BOTTOM 5-TAB LIQUID GLASS DOCK
+                if (!ui.isFullscreenMode && ui.batchToolMode != BatchToolMode.NONE) {
+                    PixelLabBatchBottomBar(
+                        mode = ui.batchToolMode,
+                        layers = project.layers,
+                        selectedIds = ui.multiSelectedIds,
+                        onSwitchMode = { vm.switchBatchTool(it) },
+                        onMove = { dx, dy -> vm.batchMoveLayers(ui.multiSelectedIds, dx, dy, recordHistory = false) },
+                        onScale = { factor -> vm.batchScaleLayers(ui.multiSelectedIds, factor, recordHistory = false) },
+                        onRotate = { deg -> vm.batchRotateLayers(ui.multiSelectedIds, deg, recordHistory = false) },
+                        onAlignRelative = { h, v -> vm.batchAlignRelative(ui.multiSelectedIds, h, v, recordHistory = false) },
+                        onOpacity = { op -> vm.batchUpdateOpacity(ui.multiSelectedIds, op, recordHistory = false) },
+                        onConfirm = { vm.commitBatchTool() },
+                        onCancel = { vm.cancelBatchTool() },
+                        modifier = Modifier.zIndex(25f)
+                    )
+                } else if (!ui.isFullscreenMode) {
                     BottomGlassDock(
                         modifier = Modifier.zIndex(20f),
                         project = project,
@@ -667,6 +816,7 @@ fun LumaLabScreen(
                         onOpenMaskMode = { isBezier ->
                             vm.setDialogFlags(isMaskEditMode = true, maskEditMode = if (isBezier) 1 else 0)
                         },
+                        onOpenEraseColorLoupe = { ruleIdx -> vm.openEraseColorLoupe(ruleIdx) },
                         onCloseMaskMode = { vm.setDialogFlags(isMaskEditMode = false) },
                         onSelectMaskTab = { tab -> vm.setDialogFlags(maskEditMode = tab) },
                         onUpdateShapeMask = { mask, rec -> applyMaskShapeToSelected(mask, rec) },
@@ -727,8 +877,8 @@ fun LumaLabScreen(
                         onUpdateArrowLayer = { record, fn -> vm.updateSelectedArrow(record, fn) },
                         onUpdateVectorLayer = { record, fn -> vm.updateSelectedVector(record, fn) },
                         onOpenImageTrace = { isColor -> vm.openImageTrace(isColor) },
-                        onUpdateVectorizeParams = { m, c, s, rb, thr, inv, desp, gs, sg ->
-                            vm.updateVectorizeParams(m, c, s, rb, thr, inv, desp, gs, sg)
+                        onUpdateVectorizeParams = { m, c, s, rb, thr, inv, desp, gs, sg, cf ->
+                            vm.updateVectorizeParams(m, c, s, rb, thr, inv, desp, gs, sg, cf)
                         },
                         onApplyVectorize = { vm.applyVectorizeToCanvas() },
                         onSaveVectorSvg = { fmt -> vm.saveVectorizeAsSvg(fmt) },
@@ -1196,6 +1346,10 @@ fun LumaLabScreen(
     if (ui.showRecoverSessionDialog) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { vm.dismissRecoverSessionDialog(discardAutosave = false) },
+            properties = androidx.compose.ui.window.DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            ),
             containerColor = androidx.compose.ui.graphics.Color(0xFF1A1A1E),
             title = {
                 androidx.compose.material3.Text(
@@ -1231,7 +1385,7 @@ fun LumaLabScreen(
             hasSelectedImage = project.selectedLayer is ImageLayer,
                         selectedLayer = project.selectedLayer,
             onDismiss = { vm.setDialogFlags(showAiStudioDialog = false) },
-            onRunDesignPrompt = { p, cfg, img -> vm.runAiDesignCommand(p, cfg, img) },
+            onRunDesignPrompt = { p, cfg, img, fromSel -> vm.runAiDesignCommand(p, cfg, img, fromSel) },
             onGenerateImage = { p, cfg -> vm.generateAiImageLayer(p, cfg) },
             onRemoveBgApi = { cfg -> vm.removeSelectedBgWithApi(cfg) },
             onApplyBlur = { r -> vm.blurSelectedImageForAi(r) },
@@ -1241,7 +1395,68 @@ fun LumaLabScreen(
         )
     }
     if (ui.showAboutDialog) {
-        AboutLumaLabDialog { vm.setDialogFlags(showAboutDialog = false) }
+        AboutLumaLabDialog(
+            onCheckForUpdates = { runUpdateCheck(manual = true) },
+            onDismiss = { vm.setDialogFlags(showAboutDialog = false) }
+        )
+    }
+
+    if (showToolBackConfirm) {
+        BackConfirmAlertDialog(
+            title = "Go Back?",
+            message = "Are you sure you want to go back? Unsaved changes in this tool may be lost.",
+            confirmLabel = "Go Back",
+            onDismissCancel = { showToolBackConfirm = false },
+            onConfirmBack = {
+                showToolBackConfirm = false
+                when {
+                    ui.isEraseLoupeActive -> vm.closeEraseColorLoupe()
+                    ui.batchToolMode != BatchToolMode.NONE -> vm.cancelBatchTool()
+                    ui.isMaskEditMode -> vm.setDialogFlags(isMaskEditMode = false)
+                    ui.isDrawMode -> vm.exitDrawMode(commit = false)
+                    ui.activeTool != ToolKey.NONE -> vm.cancelToolDrawer()
+                }
+            }
+        )
+    }
+
+    if (showExitEditorConfirm) {
+        BackConfirmAlertDialog(
+            title = "Exit Editor?",
+            message = "Are you sure you want to exit LumaLab? Make sure your project is saved.",
+            confirmLabel = "Exit",
+            onDismissCancel = { showExitEditorConfirm = false },
+            onConfirmBack = {
+                showExitEditorConfirm = false
+                (context as? Activity)?.finish()
+            }
+        )
+    }
+
+    val curUpdate = availableUpdate
+    if (showUpdateDialog && curUpdate != null) {
+        UpdateDialog(
+            update = curUpdate,
+            mode = updateDialogMode,
+            onUpdateNow = { startUpdateDownload(curUpdate) },
+            onLater = {
+                GitHubAutoUpdater.snoozeUpdateForLater(context, curUpdate)
+                showUpdateDialog = false
+                pendingInstallPermission = false
+            },
+            onCancelDownload = {
+                updateDownloadJob?.cancel()
+                updateDownloadJob = null
+                updateDialogMode = UpdateDialogMode.Prompt
+            },
+            onOpenInstallPermissionSettings = {
+                runCatching {
+                    context.startActivity(GitHubAutoUpdater.buildManageUnknownSourcesIntent(context))
+                }.onFailure {
+                    vm.showMessage("Please allow Unknown App Installs in Android Settings")
+                }
+            }
+        )
     }
 
     if (ui.showSaveProjectDialog) {
@@ -1309,10 +1524,20 @@ fun LumaLabScreen(
             pageCount = project.resolvedPages().size,
             isBusy = ui.isBusy,
             onDismiss = { vm.setDialogFlags(showExportSheet = false) },
-            onShare = { fmt, w, h, name, scopeMode, range, _, _ ->
+            onShare = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode ->
                 vm.setDialogFlags(showExportSheet = false)
                 scope.launch {
-                    val intent = ExportManager.shareExportedProject(context, project, fmt, w, h, name, scopeMode, range)
+                    val intent = ExportManager.shareExportedProject(
+                        context = context,
+                        state = project,
+                        format = fmt,
+                        targetWidth = w,
+                        targetHeight = h,
+                        rawFileName = name,
+                        pageScope = scopeMode,
+                        customRange = range,
+                        options = org.lumalab.app.engine.ExportOptions(dpi = dpi, outlineText = outlineText, colorMode = colorMode)
+                    )
                     if (intent != null) {
                         context.startActivity(Intent.createChooser(intent, "Share via"))
                     } else {
@@ -1320,8 +1545,8 @@ fun LumaLabScreen(
                     }
                 }
             },
-            onExport = { fmt, w, h, name, scopeMode, range, outlineText, dpi ->
-                vm.exportProject(fmt, w, h, name, scopeMode, range, outlineText = outlineText, dpi = dpi)
+            onExport = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode ->
+                vm.exportProject(fmt, w, h, name, scopeMode, range, outlineText = outlineText, dpi = dpi, colorMode = colorMode)
             }
         )
     }

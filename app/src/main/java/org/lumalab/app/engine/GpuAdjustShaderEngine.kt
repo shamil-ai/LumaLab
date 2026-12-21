@@ -53,9 +53,9 @@ object GpuAdjustShaderEngine {
                 rgb = (rgb - 0.5) * (1.0 + uDehaze * 0.35) + 0.5 - uDehaze * 0.06;
             }
 
-            rgb.r += uTemp * 0.18 + uTint * 0.08;
-            rgb.g -= uTint * 0.12;
-            rgb.b -= uTemp * 0.18 - uTint * 0.08;
+            rgb.r += uTemp * 0.18 - uTint * 0.08;
+            rgb.g += uTint * 0.12;
+            rgb.b -= uTemp * 0.18 + uTint * 0.08;
 
             if (abs(uHueRad) > 0.001) {
                 float cosA = cos(uHueRad);
@@ -71,7 +71,7 @@ object GpuAdjustShaderEngine {
                 float maxC = max(rgb.r, max(rgb.g, rgb.b));
                 float minC = min(rgb.r, min(rgb.g, rgb.b));
                 float curSat = maxC - minC;
-                float effSat = max(0.0, uSat + uVib * (1.0 - curSat));
+                float effSat = max(0.0, uSat * (1.0 + uVib * (1.0 - curSat)));
                 rgb = mix(float3(l2), rgb, effSat);
             }
 
@@ -80,8 +80,7 @@ object GpuAdjustShaderEngine {
         }
     """
 
-    @Volatile
-    private var cachedAgslShader: Any? = null
+    private val threadAgslShader = ThreadLocal<Any?>()
 
     /** True when native ColorMatrixColorFilter can render adjustments in <0.5ms with ZERO Bitmap allocation. */
     fun canUseInstantMatrix(adj: ProAdjustments): Boolean {
@@ -95,7 +94,8 @@ object GpuAdjustShaderEngine {
             && adj.sharpening == 0f
             && adj.noiseReduction == 0f
             && !adj.removeChromaticAberration
-            && (!adj.enableLensCorrections || adj.lensDistortion == 0f)
+            && (!adj.enableLensCorrections || (adj.lensDistortion == 0f && adj.lensVignette == 0f))
+            && (adj.profileId == "none" || adj.profileAmount == 0f)
             && adj.toneCurve.isIdentity()
             && adj.hslMix.values.none { !it.isIdentity() }
             && adj.colorGrading.isIdentity()
@@ -113,7 +113,8 @@ object GpuAdjustShaderEngine {
             && adj.sharpening == 0f
             && adj.noiseReduction == 0f
             && !adj.removeChromaticAberration
-            && (!adj.enableLensCorrections || adj.lensDistortion == 0f)
+            && (!adj.enableLensCorrections || (adj.lensDistortion == 0f && adj.lensVignette == 0f))
+            && (adj.profileId == "none" || adj.profileAmount == 0f)
             && adj.toneCurve.isIdentity()
             && adj.hslMix.values.none { !it.isIdentity() }
             && adj.colorGrading.isIdentity()
@@ -159,9 +160,9 @@ object GpuAdjustShaderEngine {
         val tempNorm = adj.temperature / 100f
         val tintNorm = adj.tint / 100f
         if (kotlin.math.abs(tempNorm) > 0.001f || kotlin.math.abs(tintNorm) > 0.001f) {
-            val dr = tempNorm * 42f + tintNorm * 18f
-            val dg = -tintNorm * 28f
-            val db = -tempNorm * 42f + tintNorm * 18f
+            val dr = tempNorm * 42f - tintNorm * 18f
+            val dg = tintNorm * 28f
+            val db = -tempNorm * 42f - tintNorm * 18f
             cm.postConcat(ColorMatrix(floatArrayOf(
                 1f, 0f, 0f, 0f, dr,
                 0f, 1f, 0f, 0f, dg,
@@ -220,8 +221,8 @@ object GpuAdjustShaderEngine {
         adj: ProAdjustments
     ): Boolean {
         return runCatching {
-            val shader = (cachedAgslShader as? RuntimeShader)
-                ?: RuntimeShader(AGSL_ADJUST_SRC).also { cachedAgslShader = it }
+            val shader = (threadAgslShader.get() as? RuntimeShader)
+                ?: RuntimeShader(AGSL_ADJUST_SRC).also { threadAgslShader.set(it) }
             val bmpShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             val m = Matrix()
             val sw = src.width().coerceAtLeast(1).toFloat()

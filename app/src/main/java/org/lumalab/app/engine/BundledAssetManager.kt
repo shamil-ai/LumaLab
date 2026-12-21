@@ -325,28 +325,29 @@ object BundledAssetManager {
         val _cR = cropObj.optDouble("cropInfoPorRight", 100000.0)
         val _cB = cropObj.optDouble("cropInfoPorBottom", 100000.0)
         val _cCirc = cropObj.optBoolean("cropInfCirc", false)
-        val _cRot = cropObj.optDouble("cropInfoRot", 0.0)
-        if (!_cCirc && kotlin.math.abs(_cRot) < 0.1 && _cL <= 100.0 && _cT <= 100.0 && _cR >= 99900.0 && _cB >= 99900.0) {
+        val _cRot = cropObj.optDouble("cropInfRot", cropObj.optDouble("cropInfoRot", 0.0))
+        val _cFlipH = cropObj.optBoolean("cropInfFlipH", cropObj.optBoolean("mHbGHc", false))
+        val _cFlipV = cropObj.optBoolean("cropInfFlipV", cropObj.optBoolean("n7gV4v", false))
+        if (!_cCirc && !_cFlipH && !_cFlipV && kotlin.math.abs(_cRot) < 0.1 && _cL <= 100.0 && _cT <= 100.0 && _cR >= 99900.0 && _cB >= 99900.0) {
             return srcPath
         }
 
-        if (cropObj == null) return srcPath
         val cLeft = (cropObj.optDouble("cropInfoPorLeft", 0.0) / 100000.0).toFloat().coerceIn(0f, 0.98f)
         val cTop = (cropObj.optDouble("cropInfoPorTop", 0.0) / 100000.0).toFloat().coerceIn(0f, 0.98f)
         val cRight = (cropObj.optDouble("cropInfoPorRight", 100000.0) / 100000.0).toFloat().coerceIn(cLeft + 0.01f, 1f)
         val cBottom = (cropObj.optDouble("cropInfoPorBottom", 100000.0) / 100000.0).toFloat().coerceIn(cTop + 0.01f, 1f)
-        val rot = cropObj.optDouble("cropInfRot", 0.0).toFloat()
-        val flipH = cropObj.optBoolean("cropInfFlipH", false)
-        val flipV = cropObj.optBoolean("cropInfFlipV", false)
+        val rot = _cRot.toFloat()
+        val flipH = _cFlipH
+        val flipV = _cFlipV
 
         val needsTransform = cLeft > 0.005f || cTop > 0.005f || cRight < 0.995f || cBottom < 0.995f ||
-            abs(rot) > 0.5f || flipH || flipV
+            abs(rot) > 0.5f || flipH || flipV || _cCirc
         if (!needsTransform) return srcPath
 
         return runCatching {
-            val sig = "${srcPath}|${cLeft}_${cTop}_${cRight}_${cBottom}_${rot}_${flipH}_${flipV}".hashCode().toUInt().toString(16)
+            val sig = "${srcPath}|${cLeft}_${cTop}_${cRight}_${cBottom}_${rot}_${flipH}_${flipV}_${_cCirc}".hashCode().toUInt().toString(16)
             val imagesDir = File(context.filesDir, "images").apply { mkdirs() }
-            val outFile = File(imagesDir, "plp_crop_$sig.png")
+            val outFile = File(imagesDir, "plp_crop_$sig.webp")
             if (outFile.exists() && outFile.length() > 128L) return@runCatching outFile.absolutePath
 
             val rawBmp: Bitmap? = if (srcPath.startsWith(BitmapUtils.ASSET_PREFIX)) {
@@ -382,11 +383,28 @@ object BundledAssetManager {
 
             val cropped = Bitmap.createBitmap(rawBmp, sx, sy, sw, sh, m, true)
             if (cropped !== rawBmp && !rawBmp.isRecycled) rawBmp.recycle()
+            val finalBmp = if (_cCirc) {
+                val cw = cropped.width.coerceAtLeast(1)
+                val ch = cropped.height.coerceAtLeast(1)
+                val circ = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                val cc = Canvas(circ)
+                val circlePath = android.graphics.Path().apply {
+                    addOval(android.graphics.RectF(0f, 0f, cw.toFloat(), ch.toFloat()), android.graphics.Path.Direction.CW)
+                }
+                cc.clipPath(circlePath)
+                cc.drawBitmap(cropped, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                if (!cropped.isRecycled) cropped.recycle()
+                circ
+            } else cropped
             FileOutputStream(outFile).use {
-            val fmt = if (android.os.Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
-            cropped.compress(fmt, 94, it)
-        }
-            if (!cropped.isRecycled) cropped.recycle()
+                val fmt = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    if (_cCirc) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+                }
+                finalBmp.compress(fmt, 94, it)
+            }
+            if (!finalBmp.isRecycled) finalBmp.recycle()
             outFile.absolutePath
         }.getOrDefault(srcPath)
     }
@@ -869,9 +887,10 @@ object BundledAssetManager {
                         val padBgT = obj.optDouble("textBgPaddingTop", 0.0).toFloat() * sy
                         val padBgB = obj.optDouble("textBgPaddingBottom", 0.0).toFloat() * sy
 
+                        val textTexEnabled = if (obj.has("textTextureEnabled")) obj.optBoolean("textTextureEnabled", true) else true
                         val texObj = obj.optJSONObject("textTextureImageSrc")
                         val texCropObj = obj.optJSONObject("textTextureImageCropInfo")
-                        val texRawPath = texObj?.optString("imgSrcPath", "") ?: ""
+                        val texRawPath = if (textTexEnabled) (texObj?.optString("imgSrcPath", "") ?: "") else ""
                         val texType = texObj?.optString("imgSrcSourceType", "") ?: ""
                         val resolvedTextTexRaw = if (texRawPath.isNotBlank() && texRawPath != "misc/empty") {
                             when {
@@ -881,7 +900,11 @@ object BundledAssetManager {
                         } else null
                         val resolvedTextTex = resolvedTextTexRaw?.let { applyPlabCropToPermanentFile(context, it, texCropObj) }
                         val rawTxtTexScale = obj.optDouble("textTextureScale", 10.0).toFloat()
-                        val texScale = (if (rawTxtTexScale > 20f) rawTxtTexScale / 100f else rawTxtTexScale / 10f).coerceIn(0.2f, 4f)
+                        val texScale = if (obj.has("lumalabTextureScale")) {
+                            obj.optDouble("lumalabTextureScale", 1.0).toFloat().coerceIn(0.2f, 4f)
+                        } else {
+                            (if (rawTxtTexScale > 20f) rawTxtTexScale / 100f else rawTxtTexScale / 10f).coerceIn(0.2f, 4f)
+                        }
                         val texMaintainRatio = obj.optBoolean("textTextureMaintainAspect", false)
 
                         val textColorSpans = parsePlabColorIntervals(obj.optJSONObject("textTextColor"))
@@ -1064,12 +1087,18 @@ object BundledAssetManager {
                         val resolvedShapeTex = resolvedShapeTexBase?.let {
                             applyPlabCropToPermanentFile(context, it, shapeTexCropObj)
                         }
-                        val rawShapeTexScale = when {
-                            obj.has("M3XGT") -> obj.optDouble("M3XGT", 10.0).toFloat()
-                            obj.has("shapeTextureScale") -> obj.optDouble("shapeTextureScale", 100.0).toFloat()
-                            else -> 10f
+                        val shapeTexScale = when {
+                            obj.has("lumalabTextureScale") -> obj.optDouble("lumalabTextureScale", 1.0).toFloat().coerceIn(0.2f, 4f)
+                            obj.has("M3XGT") -> {
+                                val mVal = obj.optDouble("M3XGT", 10.0).toFloat()
+                                (if (mVal > 20f) mVal / 100f else mVal / 10f).coerceIn(0.2f, 4f)
+                            }
+                            obj.has("shapeTextureScale") -> {
+                                val sVal = obj.optDouble("shapeTextureScale", 100.0).toFloat()
+                                (if (sVal > 20f) sVal / 100f else sVal / 10f).coerceIn(0.2f, 4f)
+                            }
+                            else -> 1f
                         }
-                        val shapeTexScale = (if (rawShapeTexScale > 20f) rawShapeTexScale / 100f else rawShapeTexScale / 10f).coerceIn(0.2f, 4f)
                         val shapeTexMaintain = if (obj.has("5cAUm")) obj.optBoolean("5cAUm", false)
                         else obj.optBoolean("shapeTextureMaintainAspect", false)
 
@@ -1454,7 +1483,7 @@ object BundledAssetManager {
 
     private fun parsePlabColorIntervals(obj: JSONObject?): List<TextColorSpan> {
         val sorted = sortedIntervalObjects(obj)
-        if (sorted.size <= 1) return emptyList()
+        if (sorted.isEmpty()) return emptyList()
         val out = ArrayList<TextColorSpan>()
         for (sub in sorted) {
             val s = sub.optInt("textsIntervalsStart", -1)
@@ -1463,7 +1492,7 @@ object BundledAssetManager {
                 out.add(TextColorSpan(start = s, end = e, color = sub.optInt("textsIntervalsColor")))
             }
         }
-        return if (out.size > 1) out else emptyList()
+        return out
     }
 
     private fun parsePlabFontIntervals(
@@ -1472,7 +1501,7 @@ object BundledAssetManager {
         presetRootDir: File?
     ): List<TextFontSpan> {
         val sorted = sortedIntervalObjects(obj)
-        if (sorted.size <= 1) return emptyList()
+        if (sorted.isEmpty()) return emptyList()
         val out = ArrayList<TextFontSpan>()
         for (sub in sorted) {
             val s = sub.optInt("textsIntervalsStart", -1)
@@ -1483,7 +1512,7 @@ object BundledAssetManager {
                 out.add(TextFontSpan(start = s, end = e, fontKey = resolved))
             }
         }
-        return if (out.size > 1) out else emptyList()
+        return out
     }
 
     private fun resolveFontRef(context: Context, rel: String?, presetRootDir: File?): String? {

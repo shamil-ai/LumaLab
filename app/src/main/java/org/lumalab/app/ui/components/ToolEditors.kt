@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import org.lumalab.app.R
 import org.lumalab.app.model.GradientConfig
 import org.lumalab.app.model.GradientStop
@@ -126,7 +127,7 @@ fun PixelLabSlider(
     nudgeStep: Float = 1f,
     resetValue: Float? = null,
     trackColors: List<Color>? = null,
-    allowUnboundedInput: Boolean = false,
+    allowUnboundedInput: Boolean = true,
     onValueChangeFinished: () -> Unit = {},
     onValueChange: (Float) -> Unit
 ) {
@@ -150,11 +151,7 @@ fun PixelLabSlider(
         Row(
             modifier = Modifier
                 .padding(start = 2.dp)
-                .pointerInput(safeVal) {
-                    detectTapGestures(onDoubleTap = {
-                        showNumberDialog = true
-                    })
-                },
+                .clickable { showNumberDialog = true },
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -170,7 +167,9 @@ fun PixelLabSlider(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .background(Color(0xFF1A1A1A))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                    .border(0.8.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
+                    .clickable { showNumberDialog = true }
+                    .padding(horizontal = 6.dp, vertical = 1.5.dp)
             )
         }
 
@@ -184,7 +183,9 @@ fun PixelLabSlider(
                 modifier = Modifier
                     .size(28.dp)
                     .clickable {
-                        onValueChange((clamped - nudgeStep).coerceIn(valueRange.start, valueRange.endInclusive))
+                        val next = if (allowUnboundedInput && safeVal !in valueRange) safeVal - nudgeStep
+                        else (clamped - nudgeStep).coerceIn(valueRange.start, valueRange.endInclusive)
+                        onValueChange(next)
                         onValueChangeFinished()
                     },
                 contentAlignment = Alignment.Center
@@ -273,7 +274,9 @@ fun PixelLabSlider(
                 modifier = Modifier
                     .size(28.dp)
                     .clickable {
-                        onValueChange((clamped + nudgeStep).coerceIn(valueRange.start, valueRange.endInclusive))
+                        val next = if (allowUnboundedInput && safeVal !in valueRange) safeVal + nudgeStep
+                        else (clamped + nudgeStep).coerceIn(valueRange.start, valueRange.endInclusive)
+                        onValueChange(next)
                         onValueChangeFinished()
                     },
                 contentAlignment = Alignment.Center
@@ -287,8 +290,8 @@ fun PixelLabSlider(
         NumericValueInputDialog(
             title = label,
             initialValue = safeVal,
-            minValue = valueRange.start,
-            maxValue = if (allowUnboundedInput) Float.MAX_VALUE else valueRange.endInclusive,
+            minValue = if (allowUnboundedInput) -1_000_000f else valueRange.start,
+            maxValue = if (allowUnboundedInput) 1_000_000f else valueRange.endInclusive,
             onDismiss = { showNumberDialog = false },
             onConfirm = { typed ->
                 showNumberDialog = false
@@ -314,6 +317,7 @@ fun NumericValueInputDialog(
         String.format(java.util.Locale.US, "%.1f", initialValue)
     }
     var textVal by remember { mutableStateOf(initText) }
+    var showBackConfirm by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -326,7 +330,10 @@ fun NumericValueInputDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = { showBackConfirm = true },
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -394,6 +401,16 @@ fun NumericValueInputDialog(
                 )
             }
         }
+    }
+
+    if (showBackConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showBackConfirm = false },
+            onConfirmBack = {
+                showBackConfirm = false
+                onDismiss()
+            }
+        )
     }
 }
 

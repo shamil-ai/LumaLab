@@ -220,7 +220,7 @@ object CanonicalFileEngine {
                 when (format) {
                     ExportFormat.PSD -> ascii.startsWith("8BPS") && head.size >= 6 && head[4] == 0.toByte() && head[5] == 1.toByte()
                     ExportFormat.PSB -> ascii.startsWith("8BPS") && head.size >= 6 && head[4] == 0.toByte() && head[5] == 2.toByte()
-                    ExportFormat.PDF, ExportFormat.AI -> {
+                    ExportFormat.PDF, ExportFormat.CMYK_PDF, ExportFormat.AI -> {
                         if (!ascii.startsWith("%PDF-")) return@use false
                         val tailLen = minOf(256L, raf.length()).toInt()
                         raf.seek(raf.length() - tailLen)

@@ -14,6 +14,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -29,6 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -56,11 +59,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -96,6 +99,7 @@ import org.lumalab.app.state.LiveTransformPreview
 import org.lumalab.app.state.LumaUiState
 import org.lumalab.app.state.ToolKey
 import org.lumalab.app.engine.MaskRenderer
+import org.lumalab.app.engine.MetalGlass3DEngine
 import org.lumalab.app.ui.icons.LumaLabIcons
 import org.lumalab.app.ui.icons.ProStudioIcons
 import org.lumalab.app.ui.icons.PixelLabIcon
@@ -124,6 +128,7 @@ fun BottomGlassDock(
     onOpenEraseEditor: () -> Unit,
     onOpenModernErase: () -> Unit,
     onOpenMaskMode: (Boolean) -> Unit,
+    onOpenEraseColorLoupe: (ruleIndex: Int) -> Unit = {},
     onCloseMaskMode: () -> Unit,
     onSelectMaskTab: (Int) -> Unit = {},
     onUpdateShapeMask: (ShapeMaskConfig, Boolean) -> Unit,
@@ -168,7 +173,7 @@ fun BottomGlassDock(
     onUpdateArrowLayer: (recordHistory: Boolean, (ArrowLayer) -> ArrowLayer) -> Unit,
     onUpdateVectorLayer: (recordHistory: Boolean, (VectorLayer) -> VectorLayer) -> Unit = { _, _ -> },
     onOpenImageTrace: (isColor: Boolean) -> Unit = {},
-    onUpdateVectorizeParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onUpdateVectorizeParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?, Float?) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onApplyVectorize: () -> Unit = {},
     onSaveVectorSvg: (ExportFormat) -> Unit = {},
     onEnterDrawMode: () -> Unit,
@@ -200,36 +205,39 @@ fun BottomGlassDock(
     modifier: Modifier = Modifier
 ) {
     val selectedLayer = project.selectedLayer
+    val currentProject by rememberUpdatedState(project)
 
-    val renderEyedropperBitmap: () -> Bitmap? = remember(project) {
+    val renderEyedropperBitmap: () -> Bitmap? = remember {
         {
+            val proj = currentProject
             runCatching {
-                val maxSide = maxOf(project.canvasWidth, project.canvasHeight).coerceAtLeast(1)
+                val maxSide = maxOf(proj.canvasWidth, proj.canvasHeight).coerceAtLeast(1)
                 val s = (640f / maxSide).coerceAtMost(1f)
-                val w = (project.canvasWidth * s).roundToInt().coerceAtLeast(32)
-                val h = (project.canvasHeight * s).roundToInt().coerceAtLeast(32)
+                val w = (proj.canvasWidth * s).roundToInt().coerceAtLeast(32)
+                val h = (proj.canvasHeight * s).roundToInt().coerceAtLeast(32)
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 val c = AndroidCanvas(bmp)
-                c.scale(w.toFloat() / project.canvasWidth, h.toFloat() / project.canvasHeight)
-                CanvasRenderer.renderProject(c, project, 640)
+                c.scale(w.toFloat() / proj.canvasWidth, h.toFloat() / proj.canvasHeight)
+                CanvasRenderer.renderProject(c, proj, 640)
                 bmp
             }.getOrNull()
         }
     }
 
-    val buildEyedropperSources: () -> List<EyedropperSource> = remember(project) {
+    val buildEyedropperSources: () -> List<EyedropperSource> = remember {
         {
+            val proj = currentProject
             buildList {
                 add(
                     EyedropperSource("bg", "BG") {
-                        runCatching { CanvasRenderer.renderBackgroundBitmap(project, 720) }.getOrNull()
+                        runCatching { CanvasRenderer.renderBackgroundBitmap(proj, 720) }.getOrNull()
                     }
                 )
-                project.layers.forEach { layer ->
+                proj.layers.forEach { layer ->
                     add(
                         EyedropperSource(layer.id, layer.name) {
                             runCatching {
-                                CanvasRenderer.renderLayerToBitmap(layer, project.canvasWidth, project.canvasHeight, 720)
+                                CanvasRenderer.renderLayerToBitmap(layer, proj.canvasWidth, proj.canvasHeight, 720)
                             }.getOrNull()
                         }
                     )
@@ -246,7 +254,6 @@ fun BottomGlassDock(
             .fillMaxWidth()
             .background(LumaColors.PureBlack)
             .padding(bottom = if (isLightroomDockAdjust) 0.dp else 4.dp)
-            .animateContentSize(animationSpec = tween(220))
     ) {
         FlatHDivider()
         when {
@@ -421,6 +428,7 @@ fun BottomGlassDock(
                                 onSaveTextStyle = onSaveTextStyle,
                                 onApplyToolDrawer = onApplyToolDrawer,
                                 onSwitchTool = onToggleTool,
+                                onOpenEraseColorLoupe = onOpenEraseColorLoupe,
                                 onToggleFilterBrush = onToggleFilterBrush,
                                 onUpdateFilterBrush = onUpdateFilterBrush,
                                 onClearFilterBrush = onClearFilterBrush,
@@ -764,7 +772,6 @@ private fun DrawerWithConfirmColumn(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = fixedHeight, max = maxHeight)
-            .animateContentSize(animationSpec = tween(220))
             .background(LumaColors.PureBlack),
         content = {
             Box(modifier = Modifier.fillMaxWidth()) { leftContent() }
@@ -1147,6 +1154,11 @@ private fun BottomTabItem(
     }
 }
 
+private val ToolStripIconBoxShape = RoundedCornerShape(8.dp)
+private val ToolStripTileBg = Color(0xFF141414)
+private val ToolStripTileActiveBg = Color(0xFF1D2A3D)
+private val ToolStripLabelColor = Color(0xFFD6DAE2)
+
 @Composable
 private fun ToolStripButton(
     label: String,
@@ -1166,12 +1178,12 @@ private fun ToolStripButton(
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (active) Color(0xFF1D2A3D) else Color(0xFF141414))
+                .clip(ToolStripIconBoxShape)
+                .background(if (active) ToolStripTileActiveBg else ToolStripTileBg)
                 .border(
                     width = if (active) 1.dp else 0.dp,
                     color = if (active) LumaColors.AccentBlue else Color.Transparent,
-                    shape = RoundedCornerShape(6.dp)
+                    shape = ToolStripIconBoxShape
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -1185,7 +1197,7 @@ private fun ToolStripButton(
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            color = if (active) LumaColors.AccentBlue else Color(0xFFD6DAE2),
+            color = if (active) LumaColors.AccentBlue else ToolStripLabelColor,
             fontSize = 9.5.sp,
             lineHeight = 10.5.sp,
             maxLines = 1
@@ -1194,29 +1206,257 @@ private fun ToolStripButton(
 }
 
 
+private enum class ElementTileKind {
+    STICKERS, IMPORT, DRAW, SHAPES, BEZIER, ARROW
+}
+
 @Composable
-private fun rememberStickerPlusIcon(): ImageVector = remember {
-    val parser = PathParser()
-    val starNodes = parser.parsePathString(
-        "M12 2.4L14.95 8.38L21.55 9.34L16.77 14.0L17.9 20.57L12 17.47L6.1 20.57L7.23 14.0L2.45 9.34L9.05 8.38Z"
-    ).toNodes()
-    val badgeNodes = parser.parsePathString(
-        "M18.2 13.8A4.4 4.4 0 1 0 18.2 22.6A4.4 4.4 0 1 0 18.2 13.8Z"
-    ).toNodes()
-    val plusNodes = parser.parsePathString(
-        "M17.45 15.8V17.45H15.8V18.95H17.45V20.6H18.95V18.95H20.6V17.45H18.95V15.8Z"
-    ).toNodes()
-    ImageVector.Builder(
-        name = "StickerPlus",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f
-    ).apply {
-        addPath(pathData = starNodes, fill = androidx.compose.ui.graphics.SolidColor(Color.White))
-        addPath(pathData = badgeNodes, fill = androidx.compose.ui.graphics.SolidColor(Color(0xFF141414)))
-        addPath(pathData = plusNodes, fill = androidx.compose.ui.graphics.SolidColor(Color.White))
-    }.build()
+private fun ElementTileButton(
+    label: String,
+    kind: ElementTileKind,
+    active: Boolean = false,
+    onClick: () -> Unit
+) {
+    val bgColor = if (active) ToolStripTileActiveBg else ToolStripTileBg
+    val fgColor = if (active) LumaColors.AccentBlue else Color.White
+    val tilePath = remember(kind) { Path() }
+
+    Column(
+        modifier = Modifier
+            .widthIn(min = 52.dp)
+            .fillMaxHeight()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 3.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(ToolStripIconBoxShape)
+                .background(bgColor)
+                .border(
+                    width = if (active) 1.dp else 0.dp,
+                    color = if (active) LumaColors.AccentBlue else Color.Transparent,
+                    shape = ToolStripIconBoxShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(24.dp)) {
+                val s = size.minDimension / 24f
+                when (kind) {
+                    ElementTileKind.STICKERS -> {
+                        val starCx = 10.5f * s
+                        val starCy = 11.2f * s
+                        val outerR = 9.2f * s
+                        val innerR = 4.3f * s
+                        tilePath.reset()
+                        for (i in 0 until 10) {
+                            val r = if (i % 2 == 0) outerR else innerR
+                            val deg = -90.0 + i * 36.0
+                            val rad = Math.toRadians(deg)
+                            val px = starCx + (r * kotlin.math.cos(rad)).toFloat()
+                            val py = starCy + (r * kotlin.math.sin(rad)).toFloat()
+                            if (i == 0) tilePath.moveTo(px, py) else tilePath.lineTo(px, py)
+                        }
+                        tilePath.close()
+                        drawPath(tilePath, color = fgColor)
+
+                        val badgeCenter = Offset(17.6f * s, 17.6f * s)
+                        drawCircle(color = bgColor, radius = 5.4f * s, center = badgeCenter)
+                        drawCircle(color = fgColor, radius = 4.2f * s, center = badgeCenter)
+                        val arm = 2.1f * s
+                        val plusStroke = 1.5f * s
+                        drawLine(
+                            color = bgColor,
+                            start = Offset(badgeCenter.x - arm, badgeCenter.y),
+                            end = Offset(badgeCenter.x + arm, badgeCenter.y),
+                            strokeWidth = plusStroke,
+                            cap = StrokeCap.Butt
+                        )
+                        drawLine(
+                            color = bgColor,
+                            start = Offset(badgeCenter.x, badgeCenter.y - arm),
+                            end = Offset(badgeCenter.x, badgeCenter.y + arm),
+                            strokeWidth = plusStroke,
+                            cap = StrokeCap.Butt
+                        )
+                    }
+                    ElementTileKind.IMPORT -> {
+                        // Back tilted photo card protruding below & right
+                        rotate(14f, pivot = Offset(12.2f * s, 12.2f * s)) {
+                            drawRoundRect(
+                                color = fgColor,
+                                topLeft = Offset(7.2f * s, 5.2f * s),
+                                size = Size(13.8f * s, 13.0f * s),
+                                cornerRadius = CornerRadius(2.2f * s, 2.2f * s),
+                                style = Stroke(width = 1.6f * s)
+                            )
+                        }
+                        // Crisp dark separation gap + front rounded card
+                        drawRoundRect(
+                            color = bgColor,
+                            topLeft = Offset(2.2f * s, 2.6f * s),
+                            size = Size(16.4f * s, 15.2f * s),
+                            cornerRadius = CornerRadius(2.9f * s, 2.9f * s)
+                        )
+                        drawRoundRect(
+                            color = fgColor,
+                            topLeft = Offset(3.2f * s, 3.6f * s),
+                            size = Size(14.4f * s, 13.2f * s),
+                            cornerRadius = CornerRadius(2.4f * s, 2.4f * s)
+                        )
+                        // Sharp 2-peak mountain silhouette cutout inside front card
+                        val mountains = Path().apply {
+                            moveTo(4.6f * s, 15.2f * s)
+                            lineTo(7.4f * s, 11.4f * s)
+                            lineTo(9.8f * s, 14.0f * s)
+                            lineTo(13.2f * s, 9.4f * s)
+                            lineTo(16.2f * s, 15.2f * s)
+                            close()
+                        }
+                        drawPath(mountains, color = bgColor)
+                    }
+                    ElementTileKind.DRAW -> {
+                        // Diagonal rounded brush handle
+                        drawLine(
+                            color = fgColor,
+                            start = Offset(20.2f * s, 3.8f * s),
+                            end = Offset(10.6f * s, 13.4f * s),
+                            strokeWidth = 3.4f * s,
+                            cap = StrokeCap.Round
+                        )
+                        // Clean ferrule divider gap between handle & brush bristles
+                        drawLine(
+                            color = bgColor,
+                            start = Offset(8.8f * s, 11.6f * s),
+                            end = Offset(12.2f * s, 15.0f * s),
+                            strokeWidth = 1.35f * s,
+                            cap = StrokeCap.Butt
+                        )
+                        // Curved teardrop/flame brush tip pointing bottom-left
+                        val tipPath = Path().apply {
+                            moveTo(10.0f * s, 14.0f * s)
+                            cubicTo(
+                                11.2f * s, 16.5f * s,
+                                9.4f * s, 20.6f * s,
+                                3.4f * s, 19.6f * s
+                            )
+                            cubicTo(
+                                5.8f * s, 18.6f * s,
+                                6.2f * s, 14.6f * s,
+                                9.1f * s, 13.3f * s
+                            )
+                            close()
+                        }
+                        drawPath(tipPath, color = fgColor)
+                    }
+                    ElementTileKind.SHAPES -> {
+                        val sw = 1.9f * s
+                        // 1. Back top-left sharp square
+                        drawRect(
+                            color = fgColor,
+                            topLeft = Offset(2.8f * s, 2.6f * s),
+                            size = Size(9.2f * s, 9.2f * s),
+                            style = Stroke(width = sw)
+                        )
+                        // 2. Middle rounded square with clean occlusion fill
+                        drawRoundRect(
+                            color = bgColor,
+                            topLeft = Offset(6.6f * s, 6.6f * s),
+                            size = Size(9.6f * s, 9.6f * s),
+                            cornerRadius = CornerRadius(2.6f * s, 2.6f * s)
+                        )
+                        drawRoundRect(
+                            color = fgColor,
+                            topLeft = Offset(6.6f * s, 6.6f * s),
+                            size = Size(9.6f * s, 9.6f * s),
+                            cornerRadius = CornerRadius(2.6f * s, 2.6f * s),
+                            style = Stroke(width = sw)
+                        )
+                        // 3. Front bottom-right circle with clean occlusion fill
+                        val circleCenter = Offset(15.8f * s, 15.8f * s)
+                        drawCircle(color = bgColor, radius = 5.4f * s, center = circleCenter)
+                        drawCircle(
+                            color = fgColor,
+                            radius = 5.4f * s,
+                            center = circleCenter,
+                            style = Stroke(width = sw)
+                        )
+                    }
+                    ElementTileKind.BEZIER -> {
+                        // Horizontal tangent handlebar line + knobs
+                        drawLine(
+                            color = fgColor,
+                            start = Offset(4.6f * s, 6.2f * s),
+                            end = Offset(19.4f * s, 6.2f * s),
+                            strokeWidth = 1.6f * s,
+                            cap = StrokeCap.Round
+                        )
+                        drawCircle(color = fgColor, radius = 1.55f * s, center = Offset(4.4f * s, 6.2f * s))
+                        drawCircle(color = fgColor, radius = 1.55f * s, center = Offset(19.6f * s, 6.2f * s))
+
+                        // Symmetrical smooth cubic Bezier arch
+                        val archPath = Path().apply {
+                            moveTo(6.2f * s, 17.2f * s)
+                            cubicTo(
+                                6.4f * s, 10.2f * s,
+                                8.6f * s, 6.2f * s,
+                                12.0f * s, 6.2f * s
+                            )
+                            cubicTo(
+                                15.4f * s, 6.2f * s,
+                                17.6f * s, 10.2f * s,
+                                17.8f * s, 17.2f * s
+                            )
+                        }
+                        drawPath(archPath, color = fgColor, style = Stroke(width = 2.1f * s, cap = StrokeCap.Round))
+
+                        // 3 solid square anchor nodes (top center + bottom left/right)
+                        val nodeSize = 3.6f * s
+                        val halfN = nodeSize * 0.5f
+                        drawRect(
+                            color = bgColor,
+                            topLeft = Offset(12.0f * s - halfN - 0.8f * s, 6.2f * s - halfN - 0.8f * s),
+                            size = Size(nodeSize + 1.6f * s, nodeSize + 1.6f * s)
+                        )
+                        listOf(
+                            Offset(12.0f * s, 6.2f * s),
+                            Offset(6.2f * s, 17.8f * s),
+                            Offset(17.8f * s, 17.8f * s)
+                        ).forEach { pt ->
+                            drawRect(
+                                color = fgColor,
+                                topLeft = Offset(pt.x - halfN, pt.y - halfN),
+                                size = Size(nodeSize, nodeSize)
+                            )
+                        }
+                    }
+                    ElementTileKind.ARROW -> {
+                        val arrowPath = Path().apply {
+                            moveTo(12.0f * s, 3.0f * s)
+                            lineTo(18.0f * s, 11.4f * s)
+                            lineTo(14.2f * s, 11.4f * s)
+                            lineTo(14.2f * s, 21.0f * s)
+                            lineTo(9.8f * s, 21.0f * s)
+                            lineTo(9.8f * s, 11.4f * s)
+                            lineTo(6.0f * s, 11.4f * s)
+                            close()
+                        }
+                        drawPath(arrowPath, color = fgColor)
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = if (active) LumaColors.AccentBlue else Color(0xFFD6DAE2),
+            fontSize = 9.5.sp,
+            lineHeight = 10.5.sp,
+            maxLines = 1
+        )
+    }
 }
 
 @Composable
@@ -1238,12 +1478,12 @@ private fun ToolStripVectorButton(
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (active) Color(0xFF1D2A3D) else Color(0xFF141414))
+                .clip(ToolStripIconBoxShape)
+                .background(if (active) ToolStripTileActiveBg else ToolStripTileBg)
                 .border(
                     width = if (active) 1.dp else 0.dp,
                     color = if (active) LumaColors.AccentBlue else Color.Transparent,
-                    shape = RoundedCornerShape(6.dp)
+                    shape = ToolStripIconBoxShape
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -1257,7 +1497,7 @@ private fun ToolStripVectorButton(
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            color = if (active) LumaColors.AccentBlue else Color(0xFFD6DAE2),
+            color = if (active) LumaColors.AccentBlue else ToolStripLabelColor,
             fontSize = 9.5.sp,
             lineHeight = 10.5.sp,
             maxLines = 1
@@ -1508,17 +1748,42 @@ private fun ElementToolsStrip(
     ) {
         if (!isElementSelected) {
             // Exact Tab 3 unselected order: stickers, import, draw, shapes, bezier, arrow
-            ToolStripVectorButton(
+            ElementTileButton(
                 label = "stickers",
-                icon = rememberStickerPlusIcon(),
+                kind = ElementTileKind.STICKERS,
                 active = activeTool == ToolKey.STICKER_PICKER,
                 onClick = onOpenStickers
             )
-            ToolStripButton("import", R.drawable.pl_controls_gallery, onClick = onImportImage)
-            ToolStripButton("draw", R.drawable.pl_controls_draw, onClick = onEnterDrawMode)
-            ToolStripButton("shapes", R.drawable.pl_controls_shape_add, activeTool == ToolKey.SHAPE_PICKER) { onToggleTool(ToolKey.SHAPE_PICKER) }
-            ToolStripButton("bezier", R.drawable.pl_controls_bezier, activeTool == ToolKey.BEZIER_EDITOR, onClick = onOpenBezierCreator)
-            ToolStripButton("arrow", R.drawable.ic_arrow_up, activeTool == ToolKey.ARROW_EDITOR, onClick = onOpenArrowCreator)
+            ElementTileButton(
+                label = "import",
+                kind = ElementTileKind.IMPORT,
+                active = false,
+                onClick = onImportImage
+            )
+            ElementTileButton(
+                label = "draw",
+                kind = ElementTileKind.DRAW,
+                active = false,
+                onClick = onEnterDrawMode
+            )
+            ElementTileButton(
+                label = "shapes",
+                kind = ElementTileKind.SHAPES,
+                active = activeTool == ToolKey.SHAPE_PICKER,
+                onClick = { onToggleTool(ToolKey.SHAPE_PICKER) }
+            )
+            ElementTileButton(
+                label = "bezier",
+                kind = ElementTileKind.BEZIER,
+                active = activeTool == ToolKey.BEZIER_EDITOR,
+                onClick = onOpenBezierCreator
+            )
+            ElementTileButton(
+                label = "arrow",
+                kind = ElementTileKind.ARROW,
+                active = activeTool == ToolKey.ARROW_EDITOR,
+                onClick = onOpenArrowCreator
+            )
         } else {
             when (selectedLayer) {
                 is ImageLayer -> ToolStripButton("reselect", R.drawable.pl_controls_reselect, onClick = onReselectImage)
@@ -1842,7 +2107,7 @@ private fun ToolParameterContent(
     onUpdateBezierLayer: (Boolean, (BezierLayer) -> BezierLayer) -> Unit,
     onUpdateArrowLayer: (Boolean, (ArrowLayer) -> ArrowLayer) -> Unit,
     onUpdateVectorLayer: (Boolean, (VectorLayer) -> VectorLayer) -> Unit,
-    onUpdateVectorizeParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onUpdateVectorizeParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?, Float?) -> Unit,
     onApplyVectorize: () -> Unit,
     onSaveVectorSvg: (ExportFormat) -> Unit,
     onSetBezierEditMode: (Int) -> Unit,
@@ -1866,6 +2131,7 @@ private fun ToolParameterContent(
     onSaveTextStyle: () -> Unit,
     onApplyToolDrawer: () -> Unit,
     onSwitchTool: (ToolKey) -> Unit = {},
+    onOpenEraseColorLoupe: (Int) -> Unit = {},
     onToggleFilterBrush: (isGlobal: Boolean) -> Unit = {},
     onUpdateFilterBrush: (size: Float?, eraser: Boolean?) -> Unit = { _, _ -> },
     onClearFilterBrush: (isGlobal: Boolean) -> Unit = {},
@@ -1876,29 +2142,57 @@ private fun ToolParameterContent(
 
     when (tool) {
         ToolKey.TEXT_STYLES -> if (textLayer != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PixelLabFlatButton(
-                    text = "Browse",
-                    active = false,
-                    modifier = Modifier.weight(1f),
-                    iconRes = R.drawable.pl_controls_text_styles
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    onApplyToolDrawer()
-                    onOpenTextStylesBrowser()
+                    PixelLabFlatButton(
+                        text = "Browse",
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        iconRes = R.drawable.pl_controls_text_styles
+                    ) {
+                        onApplyToolDrawer()
+                        onOpenTextStylesBrowser()
+                    }
+                    PixelLabFlatButton(
+                        text = "Save",
+                        active = false,
+                        modifier = Modifier.weight(1f),
+                        iconRes = R.drawable.pl_action_save
+                    ) {
+                        onSaveTextStyle()
+                        onApplyToolDrawer()
+                    }
                 }
-                PixelLabFlatButton(
-                    text = "Save",
-                    active = false,
-                    modifier = Modifier.weight(1f),
-                    iconRes = R.drawable.pl_action_save
-                ) {
-                    onSaveTextStyle()
-                    onApplyToolDrawer()
-                }
+                QuickMetalGlassPresetBar(
+                    activeType = textLayer.psFilter.activeEditEntry()?.filterType,
+                    activeMaterial = textLayer.psFilter.material3d.takeIf { it.enabled }?.material,
+                    onSelectMaterial = { mat ->
+                        onBeginGesture()
+                        onUpdateText(false) { l -> l.copy(psFilter = l.psFilter.withMaterial3D(mat)) }
+                        onEndGesture()
+                    },
+                    onApplyPreset = { fType ->
+                        onBeginGesture()
+                        onUpdateText(false) { l ->
+                            if (fType == null) {
+                                l.copy(psFilter = PhotoshopFilterConfig())
+                            } else {
+                                l.copy(
+                                    psFilter = PhotoshopFilterConfig().toggleEffect(fType),
+                                    color = if (fType.name.startsWith("GOLD_")) 0xFFFFD760.toInt()
+                                    else if (fType.name.startsWith("CHROME_") || fType.name.startsWith("SILVER_")) 0xFFE2E8F0.toInt()
+                                    else l.color,
+                                    shadow = if (!l.shadow.enabled) l.shadow.copy(enabled = true, blurRadius = 10f, offsetY = 5f, color = 0xAA000000.toInt()) else l.shadow
+                                )
+                            }
+                        }
+                        onEndGesture()
+                    }
+                )
             }
         }
         ToolKey.TEXT_SIZE -> if (textLayer != null) {
@@ -1982,7 +2276,37 @@ private fun ToolParameterContent(
             )
         }
         ToolKey.TEXT_ALIGN -> if (textLayer != null) {
-            // Complete Paragraph Panel: Horizontal & Vertical orientation, all 7 Align/Justify modes (always active), Indents, Spacing, Hyphenate
+            // PixelLab 2x3 Alignment Grid FIRST: Top Row (Left | Center | Right) + Bottom Row (Top | Middle | Bottom)
+            Text("Align (Horizontal & Vertical)", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                FormatIconBtn(LumaLabIcons.AlignLeft, "Left", textLayer.alignment == TextAlignMode.LEFT, Modifier.weight(1f)) {
+                    onUpdateText(true) { it.copy(alignment = TextAlignMode.LEFT) }
+                }
+                FormatIconBtn(LumaLabIcons.AlignCenter, "Center", textLayer.alignment == TextAlignMode.CENTER, Modifier.weight(1f)) {
+                    onUpdateText(true) { it.copy(alignment = TextAlignMode.CENTER) }
+                }
+                FormatIconBtn(LumaLabIcons.AlignRight, "Right", textLayer.alignment == TextAlignMode.RIGHT, Modifier.weight(1f)) {
+                    onUpdateText(true) { it.copy(alignment = TextAlignMode.RIGHT) }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                PixelLabFlatButton("Top", textLayer.verticalAlignment == TextVerticalAlign.TOP, Modifier.weight(1f)) {
+                    onUpdateText(true) { it.copy(verticalAlignment = TextVerticalAlign.TOP) }
+                }
+                PixelLabFlatButton("Middle", textLayer.verticalAlignment == TextVerticalAlign.MIDDLE, Modifier.weight(1f)) {
+                    onUpdateText(true) { it.copy(verticalAlignment = TextVerticalAlign.MIDDLE) }
+                }
+                PixelLabFlatButton("Bottom", textLayer.verticalAlignment == TextVerticalAlign.BOTTOM, Modifier.weight(1f)) {
+                    onUpdateText(true) { it.copy(verticalAlignment = TextVerticalAlign.BOTTOM) }
+                }
+            }
+            // Text Direction & Advanced Paragraph Controls below
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2000,36 +2324,6 @@ private fun ToolParameterContent(
                         val updated = it.copy(isVerticalText = true)
                         updated.copy(height = CanvasRenderer.measureTextLayerHeight(updated))
                     }
-                }
-            }
-            Text("Horizontal Align", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                FormatIconBtn(LumaLabIcons.AlignLeft, "Left", textLayer.alignment == TextAlignMode.LEFT, Modifier.weight(1f)) {
-                    onUpdateText(true) { it.copy(alignment = TextAlignMode.LEFT) }
-                }
-                FormatIconBtn(LumaLabIcons.AlignCenter, "Center", textLayer.alignment == TextAlignMode.CENTER, Modifier.weight(1f)) {
-                    onUpdateText(true) { it.copy(alignment = TextAlignMode.CENTER) }
-                }
-                FormatIconBtn(LumaLabIcons.AlignRight, "Right", textLayer.alignment == TextAlignMode.RIGHT, Modifier.weight(1f)) {
-                    onUpdateText(true) { it.copy(alignment = TextAlignMode.RIGHT) }
-                }
-            }
-            Text("Vertical Align", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                PixelLabFlatButton("Top", textLayer.verticalAlignment == TextVerticalAlign.TOP, Modifier.weight(1f)) {
-                    onUpdateText(true) { it.copy(verticalAlignment = TextVerticalAlign.TOP) }
-                }
-                PixelLabFlatButton("Middle", textLayer.verticalAlignment == TextVerticalAlign.MIDDLE, Modifier.weight(1f)) {
-                    onUpdateText(true) { it.copy(verticalAlignment = TextVerticalAlign.MIDDLE) }
-                }
-                PixelLabFlatButton("Bottom", textLayer.verticalAlignment == TextVerticalAlign.BOTTOM, Modifier.weight(1f)) {
-                    onUpdateText(true) { it.copy(verticalAlignment = TextVerticalAlign.BOTTOM) }
                 }
             }
             if (textLayer.isVerticalText) {
@@ -2118,19 +2412,19 @@ private fun ToolParameterContent(
                     onSelectSolid = { c -> onUpdateText(false) { it.copy(textBgColor = c, textBgGradient = null) } },
                     onSelectGradient = { g -> onUpdateText(false) { it.copy(textBgColor = null, textBgGradient = g) } }
                 )
-                PixelLabSlider("Left Padding", textLayer.paddingLeft.coerceIn(-500f, 500f), -500f..500f, "${textLayer.paddingLeft.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Left Padding", textLayer.paddingLeft, -500f..500f, "${textLayer.paddingLeft.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(paddingLeft = it) }
                 }
-                PixelLabSlider("Right Padding", textLayer.paddingRight.coerceIn(-500f, 500f), -500f..500f, "${textLayer.paddingRight.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Right Padding", textLayer.paddingRight, -500f..500f, "${textLayer.paddingRight.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(paddingRight = it) }
                 }
-                PixelLabSlider("Top Padding", textLayer.paddingTop.coerceIn(-500f, 500f), -500f..500f, "${textLayer.paddingTop.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Top Padding", textLayer.paddingTop, -500f..500f, "${textLayer.paddingTop.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(paddingTop = it) }
                 }
-                PixelLabSlider("Bottom Padding", textLayer.paddingBottom.coerceIn(-500f, 500f), -500f..500f, "${textLayer.paddingBottom.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Bottom Padding", textLayer.paddingBottom, -500f..500f, "${textLayer.paddingBottom.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(paddingBottom = it) }
                 }
-                PixelLabSlider("Radius", textLayer.textBgRadius.coerceIn(0f, 100f), 0f..100f, "${textLayer.textBgRadius.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Radius", textLayer.textBgRadius, 0f..100f, "${textLayer.textBgRadius.roundToInt()}", resetValue = 0f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(textBgRadius = it.coerceAtLeast(0f)) }
                 }
             }
@@ -2376,6 +2670,7 @@ private fun ToolParameterContent(
             val scopeLocal = rememberCoroutineScope()
             PhotoshopFilterDrawerContent(
                 config = curFilter,
+                isImageLayer = selected is ImageLayer,
                 brushActive = ui.filterBrushActive && curFilter.brushMaskEnabled,
                 brushSize = ui.filterBrushSize,
                 brushEraser = ui.filterBrushEraser,
@@ -2968,6 +3263,33 @@ private fun ToolParameterContent(
                         )
                     }
                 }
+
+                FlatHDivider()
+                QuickMetalGlassPresetBar(
+                    activeType = shp.psFilter.activeEditEntry()?.filterType,
+                    activeMaterial = shp.psFilter.material3d.takeIf { it.enabled }?.material,
+                    onSelectMaterial = { mat ->
+                        onBeginGesture()
+                        onUpdateShape(false) { it.copy(psFilter = it.psFilter.withMaterial3D(mat)) }
+                        onEndGesture()
+                    },
+                    onApplyPreset = { fType ->
+                        onBeginGesture()
+                        onUpdateShape(false) {
+                            if (fType == null) {
+                                it.copy(psFilter = PhotoshopFilterConfig())
+                            } else {
+                                it.copy(
+                                    psFilter = PhotoshopFilterConfig().toggleEffect(fType),
+                                    fillColor = if (fType.name.startsWith("GOLD_")) 0xFFFFD760.toInt()
+                                    else if (fType.name.startsWith("CHROME_") || fType.name.startsWith("SILVER_")) 0xFFE2E8F0.toInt()
+                                    else it.fillColor
+                                )
+                            }
+                        }
+                        onEndGesture()
+                    }
+                )
             }
         }
         ToolKey.LAYER_COLOR -> when (selected) {
@@ -3028,6 +3350,7 @@ private fun ToolParameterContent(
             EraseColorDrawerContent(
                 layer = selected,
                 buildEyedropperSources = buildEyedropperSources,
+                onOpenCanvasLoupe = onOpenEraseColorLoupe,
                 onUpdateImage = onUpdateImage
             )
         }
@@ -3696,6 +4019,7 @@ private fun ArrowEditorDrawerContent(
 private fun EraseColorDrawerContent(
     layer: ImageLayer,
     buildEyedropperSources: () -> List<EyedropperSource>,
+    onOpenCanvasLoupe: (Int) -> Unit,
     onUpdateImage: (Boolean, (ImageLayer) -> ImageLayer) -> Unit
 ) {
     val rules = layer.eraseColorRules.ifEmpty { listOf(EraseColorRule()) }
@@ -3754,7 +4078,7 @@ private fun EraseColorDrawerContent(
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color(0xFF162B4D))
                     .border(1.dp, Color(0xFF2680EB), RoundedCornerShape(6.dp))
-                    .clickable { showEyedropper = true },
+                    .clickable { onOpenCanvasLoupe(safeIdx) },
                 contentAlignment = Alignment.Center
             ) {
                 PixelLabIcon(R.drawable.ic_pipette, "Pick Color", Color.White, Modifier.size(18.dp))
@@ -4873,15 +5197,17 @@ private fun PhotoshopAlignPanelContent(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        // Align Objects (6 crisp Adobe vector icons in 1 row)
-        Text("Align Objects:", color = Color(0xFF94A3B8), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            AlignVectorTile(LumaLabIcons.AlignObjLeft, "Align Left Edges", Modifier.weight(1f)) { onAlignRelative(0f, null, alignToMode) }
-            AlignVectorTile(LumaLabIcons.AlignObjHCenter, "Align Horizontal Centers", Modifier.weight(1f)) { onAlignRelative(0.5f, null, alignToMode) }
-            AlignVectorTile(LumaLabIcons.AlignObjRight, "Align Right Edges", Modifier.weight(1f)) { onAlignRelative(1f, null, alignToMode) }
-            AlignVectorTile(LumaLabIcons.AlignObjTop, "Align Top Edges", Modifier.weight(1f)) { onAlignRelative(null, 0f, alignToMode) }
-            AlignVectorTile(LumaLabIcons.AlignObjVCenter, "Align Vertical Centers", Modifier.weight(1f)) { onAlignRelative(null, 0.5f, alignToMode) }
-            AlignVectorTile(LumaLabIcons.AlignObjBottom, "Align Bottom Edges", Modifier.weight(1f)) { onAlignRelative(null, 1f, alignToMode) }
+        // PixelLab 2x3 Relative Position Grid FIRST (3-top + 3-bottom)
+        Text("Relative Position:", color = Color(0xFF94A3B8), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AlignVectorTile(LumaLabIcons.AlignObjLeft, "Align Left", Modifier.weight(1f)) { onAlignRelative(0f, null, alignToMode) }
+            AlignVectorTile(LumaLabIcons.AlignObjHCenter, "Align Horizontal Center", Modifier.weight(1f)) { onAlignRelative(0.5f, null, alignToMode) }
+            AlignVectorTile(LumaLabIcons.AlignObjRight, "Align Right", Modifier.weight(1f)) { onAlignRelative(1f, null, alignToMode) }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AlignVectorTile(LumaLabIcons.AlignObjTop, "Align Top", Modifier.weight(1f)) { onAlignRelative(null, 0f, alignToMode) }
+            AlignVectorTile(LumaLabIcons.AlignObjVCenter, "Align Vertical Center", Modifier.weight(1f)) { onAlignRelative(null, 0.5f, alignToMode) }
+            AlignVectorTile(LumaLabIcons.AlignObjBottom, "Align Bottom", Modifier.weight(1f)) { onAlignRelative(null, 1f, alignToMode) }
         }
 
         // Distribute Objects (6 crisp Adobe vector icons in 1 row: Vertical Top/Center/Bottom + Horizontal Left/Center/Right)
@@ -5330,7 +5656,7 @@ private fun EraseCtrlBox(icon: ImageVector, desc: String, onClick: () -> Unit) {
 @Composable
 private fun ImageToVectorDrawerContent(
     ui: LumaUiState,
-    onUpdateParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?) -> Unit,
+    onUpdateParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?, Float?) -> Unit,
     onApplyToCanvas: () -> Unit,
     onSaveSvg: (ExportFormat) -> Unit
 ) {
@@ -5356,7 +5682,9 @@ private fun ImageToVectorDrawerContent(
                     fontWeight = FontWeight.Bold
                 )
             }
-            if (ui.vectorizePathCount > 0) {
+            if (ui.isVectorizing) {
+                Text("Tracing paths...", color = Color(0xFFFBBF24), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            } else if (ui.vectorizePathCount > 0) {
                 Text("${ui.vectorizePathCount} paths (live preview)", color = Color(0xFF38BDF8), fontSize = 10.5.sp)
             }
         }
@@ -5373,8 +5701,11 @@ private fun ImageToVectorDrawerContent(
                     VectorizeMode.LINE_ART -> LumaLabIcons.VecLineArt
                 }
                 PixelLabFlatButton(mode.label, ui.vectorizeMode == mode, icon = icon) {
-                    onUpdateParams(mode, null, null, null, null, null, null, null, null)
+                    onUpdateParams(mode, null, null, null, null, null, null, null, null, null)
                 }
+            }
+            PixelLabFlatButton("Sketch", false, icon = LumaLabIcons.VecLineArt) {
+                onUpdateParams(VectorizeMode.LINE_ART, null, 35f, false, 108f, false, 20f, null, null, 75f)
             }
         }
 
@@ -5386,11 +5717,11 @@ private fun ImageToVectorDrawerContent(
             ) {
                 listOf(3 to "3 Colors", 6 to "6 Colors", 16 to "16 Colors", 24 to "High Fidelity").forEach { (c, lbl) ->
                     PixelLabFlatButton(lbl, !ui.vectorizeGrayscale && ui.vectorizeColors == c) {
-                        onUpdateParams(null, c, null, null, null, null, null, false, null)
+                        onUpdateParams(null, c, null, null, null, null, null, false, null, null)
                     }
                 }
                 PixelLabFlatButton("Grayscale", ui.vectorizeGrayscale) {
-                    onUpdateParams(null, null, null, null, null, null, null, !ui.vectorizeGrayscale, null)
+                    onUpdateParams(null, null, null, null, null, null, null, !ui.vectorizeGrayscale, null, null)
                 }
             }
             PixelLabSlider(
@@ -5401,7 +5732,7 @@ private fun ImageToVectorDrawerContent(
                 nudgeStep = 1f,
                 resetValue = 8f
             ) { v ->
-                onUpdateParams(null, v.roundToInt(), null, null, null, null, null, null, null)
+                onUpdateParams(null, v.roundToInt(), null, null, null, null, null, null, null, null)
             }
         } else {
             PixelLabSlider(
@@ -5412,7 +5743,7 @@ private fun ImageToVectorDrawerContent(
                 nudgeStep = 5f,
                 resetValue = 128f
             ) { v ->
-                onUpdateParams(null, null, null, null, v, null, null, null, null)
+                onUpdateParams(null, null, null, null, v, null, null, null, null, null)
             }
         }
 
@@ -5424,7 +5755,18 @@ private fun ImageToVectorDrawerContent(
             nudgeStep = 2f,
             resetValue = 45f
         ) { v ->
-            onUpdateParams(null, null, v, null, null, null, null, null, null)
+            onUpdateParams(null, null, v, null, null, null, null, null, null, null)
+        }
+
+        PixelLabSlider(
+            label = "Corner Fidelity",
+            value = ui.vectorizeCornerFidelity,
+            valueRange = 0f..100f,
+            displayValue = "${ui.vectorizeCornerFidelity.roundToInt()}%",
+            nudgeStep = 5f,
+            resetValue = 60f
+        ) { v ->
+            onUpdateParams(null, null, null, null, null, null, null, null, null, v)
         }
 
         PixelLabSlider(
@@ -5435,7 +5777,7 @@ private fun ImageToVectorDrawerContent(
             nudgeStep = 5f,
             resetValue = 15f
         ) { v ->
-            onUpdateParams(null, null, null, null, null, null, v, null, null)
+            onUpdateParams(null, null, null, null, null, null, v, null, null, null)
         }
 
         Row(
@@ -5443,15 +5785,15 @@ private fun ImageToVectorDrawerContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             PixelLabFlatButton("Ignore White", ui.vectorizeRemoveBg) {
-                onUpdateParams(null, null, null, !ui.vectorizeRemoveBg, null, null, null, null, null)
+                onUpdateParams(null, null, null, !ui.vectorizeRemoveBg, null, null, null, null, null, null)
             }
             if (!isColorMode) {
                 PixelLabFlatButton("Invert", ui.vectorizeInvert) {
-                    onUpdateParams(null, null, null, null, null, !ui.vectorizeInvert, null, null, null)
+                    onUpdateParams(null, null, null, null, null, !ui.vectorizeInvert, null, null, null, null)
                 }
             } else {
                 PixelLabFlatButton("Split to Color Group", ui.vectorizeSplitGroups) {
-                    onUpdateParams(null, null, null, null, null, null, null, null, !ui.vectorizeSplitGroups)
+                    onUpdateParams(null, null, null, null, null, null, null, null, !ui.vectorizeSplitGroups, null)
                 }
             }
         }
@@ -5525,6 +5867,7 @@ private fun GlobalFilterBrushBar(
 @Composable
 private fun PhotoshopFilterDrawerContent(
     config: PhotoshopFilterConfig,
+    isImageLayer: Boolean = false,
     brushActive: Boolean = false,
     brushSize: Float = 48f,
     brushEraser: Boolean = false,
@@ -5538,7 +5881,10 @@ private fun PhotoshopFilterDrawerContent(
     var filterMaskInvert by remember { mutableStateOf(false) }
     val visibleCategories = remember { FilterCategory.entries.toList() }
     var selectedCategory by remember {
-        mutableStateOf(config.activeEditEntry()?.filterType?.category ?: FilterCategory.GLASS_LIQUID)
+        mutableStateOf(
+            if (config.material3d.enabled) FilterCategory.METAL_GLASS_3D
+            else config.activeEditEntry()?.filterType?.category ?: FilterCategory.METAL_GLASS_3D
+        )
     }
     val stack = config.resolvedStack()
     val activeEntry = config.activeEditEntry()
@@ -5546,7 +5892,8 @@ private fun PhotoshopFilterDrawerContent(
     val subFilters = remember(selectedCategory) {
         PhotoshopFilterType.entries.filter {
             it.category == selectedCategory &&
-                it != PhotoshopFilterType.CHROMATIC_ABERRATION
+                it != PhotoshopFilterType.CHROMATIC_ABERRATION &&
+                it != PhotoshopFilterType.MATERIAL_3D
         }
     }
 
@@ -5564,12 +5911,17 @@ private fun PhotoshopFilterDrawerContent(
             ) {
                 Icon(LumaLabIcons.SparkleFilter, null, tint = Color(0xFF2680EB), modifier = Modifier.size(15.dp))
                 Text(
-                    text = activeEntry?.let { "${it.filterType.category.label} • ${it.filterType.label}" }
-                        ?: "Photoshop Filter Suite",
+                    text = if (config.material3d.enabled && selectedCategory == FilterCategory.METAL_GLASS_3D) {
+                        "3D Material • ${config.material3d.material.label}"
+                    } else {
+                        activeEntry?.let { "${it.filterType.category.label} • ${it.filterType.label}" }
+                            ?: "Photoshop Filter & 3D Studio"
+                    },
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -5587,14 +5939,39 @@ private fun PhotoshopFilterDrawerContent(
             }
         }
 
-        // Active Multi-Effect Stack Bar (tap chip to adjust, tap again / ✕ to toggle OFF)
-        if (stack.isNotEmpty()) {
+        // Active Multi-Effect Stack Bar (includes 3D Material chip + stacked filters)
+        if (stack.isNotEmpty() || config.material3d.enabled) {
+            val totalCount = stack.size + if (config.material3d.enabled) 1 else 0
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Active (${stack.size}):", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text("Active ($totalCount):", color = Color(0xFF94A3B8), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                if (config.material3d.enabled) {
+                    val isEditingMat = selectedCategory == FilterCategory.METAL_GLASS_3D
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isEditingMat) Color(0xFF2680EB) else Color(0xFF1F2937))
+                            .border(1.dp, if (isEditingMat) Color(0xFF60A5FA) else Color(0xFF334155), RoundedCornerShape(6.dp))
+                            .clickable { selectedCategory = FilterCategory.METAL_GLASS_3D }
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text("3D: ${config.material3d.material.label}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "✕",
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                onUpdateConfig(config.withMaterial3D(null))
+                            }
+                        )
+                    }
+                }
                 stack.forEach { entry ->
                     val isEditing = activeEntry?.filterType == entry.filterType
                     Row(
@@ -5711,7 +6088,8 @@ private fun PhotoshopFilterDrawerContent(
         ) {
             visibleCategories.forEach { cat ->
                 val activeCat = selectedCategory == cat
-                val hasActiveChild = stack.any { it.filterType.category == cat }
+                val hasActiveChild = (cat == FilterCategory.METAL_GLASS_3D && config.material3d.enabled) ||
+                    stack.any { it.filterType.category == cat }
                 PixelLabFlatButton(
                     text = cat.label,
                     active = activeCat || hasActiveChild,
@@ -5722,28 +6100,37 @@ private fun PhotoshopFilterDrawerContent(
             }
         }
 
-        // Level 2: Sub-Filters for Selected Category (Tap to toggle ON, tap active again to toggle OFF)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            subFilters.forEach { fType ->
-                val active = config.isEffectActive(fType)
-                PixelLabFlatButton(
-                    text = fType.label,
-                    active = active,
-                    icon = LumaLabIcons.filterTypeIcon(fType)
-                ) {
-                    onUpdateConfig(config.toggleEffect(fType))
+        // Level 2: When 3D Materials is selected, show Visual 71-Material Studio Browser + Sliders; otherwise classic strip
+        if (selectedCategory == FilterCategory.METAL_GLASS_3D) {
+            Material3DStudioSection(
+                matConfig = config.material3d,
+                isImageLayer = isImageLayer,
+                onSelectMaterial = { mat -> onUpdateConfig(config.withMaterial3D(mat)) },
+                onUpdateMaterialConfig = { nextMat -> onUpdateConfig(config.copy(material3d = nextMat)) }
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                subFilters.forEach { fType ->
+                    val active = config.isEffectActive(fType)
+                    PixelLabFlatButton(
+                        text = fType.label,
+                        active = active,
+                        icon = LumaLabIcons.filterTypeIcon(fType)
+                    ) {
+                        onUpdateConfig(config.toggleEffect(fType))
+                    }
                 }
             }
         }
 
-        // Live Parameter Sliders for currently edited effect in the stack
+        // Live Parameter Sliders for currently edited effect in the stack (skip duplicate controls when browsing 3D Materials)
         val activeFilter = activeEntry?.filterType
-        if (activeEntry != null && activeFilter != null) {
+        if (activeEntry != null && activeFilter != null && selectedCategory != FilterCategory.METAL_GLASS_3D) {
             if (activeFilter.category == FilterCategory.LIQUIFY) {
                 Text(
                     text = "Drag directly on the canvas to warp (${activeFilter.label}). Ops: ${config.liquifyOps.size}",
@@ -5810,6 +6197,49 @@ private fun PhotoshopFilterDrawerContent(
                 }
                 PixelLabSlider("Angle", activeEntry.angleDeg, 0f..360f, "${activeEntry.angleDeg.roundToInt()}°", nudgeStep = 5f, resetValue = 0f) { v ->
                     onUpdateConfig(config.updateActiveEntry { it.copy(angleDeg = v) })
+                }
+            } else if (activeFilter.category == FilterCategory.METAL_GLASS_3D) {
+                val isGlass3d = activeFilter.name.startsWith("GLASS_3D_")
+                PixelLabSlider(
+                    "Depth / Bevel",
+                    activeEntry.param1, 0f..100f, "${activeEntry.param1.roundToInt()}%", resetValue = activeFilter.defaultP1
+                ) { v ->
+                    onUpdateConfig(config.updateActiveEntry { it.copy(param1 = v) })
+                }
+                PixelLabSlider(
+                    "Shine / Gloss",
+                    activeEntry.param2, 0f..100f, "${activeEntry.param2.roundToInt()}%", resetValue = activeFilter.defaultP2
+                ) { v ->
+                    onUpdateConfig(config.updateActiveEntry { it.copy(param2 = v) })
+                }
+                PixelLabSlider(
+                    "Reflection Contrast",
+                    activeEntry.param3, 0f..100f, "${activeEntry.param3.roundToInt()}%", resetValue = 68f
+                ) { v ->
+                    onUpdateConfig(config.updateActiveEntry { it.copy(param3 = v) })
+                }
+                PixelLabSlider(
+                    if (isGlass3d) "Dispersion / Prism" else "Surface / Tint",
+                    activeEntry.param4, 0f..100f, "${activeEntry.param4.roundToInt()}%", resetValue = if (activeFilter == PhotoshopFilterType.GLASS_3D_HOLO_PRISM) 75f else 32f
+                ) { v ->
+                    onUpdateConfig(config.updateActiveEntry { it.copy(param4 = v) })
+                }
+                PixelLabSlider(
+                    "Light Angle",
+                    activeEntry.angleDeg, 0f..360f, "${activeEntry.angleDeg.roundToInt()}°", nudgeStep = 5f, resetValue = 45f
+                ) { v ->
+                    onUpdateConfig(config.updateActiveEntry { it.copy(angleDeg = v) })
+                }
+                if (isGlass3d) {
+                    GlassTintSwatchRow(activeEntry.tintColor) { c ->
+                        onUpdateConfig(config.updateActiveEntry { it.copy(tintColor = c) })
+                    }
+                    PixelLabSlider(
+                        "Tint / Opacity",
+                        activeEntry.tintOpacity, 0f..100f, "${activeEntry.tintOpacity.roundToInt()}%", resetValue = 28f
+                    ) { v ->
+                        onUpdateConfig(config.updateActiveEntry { it.copy(tintOpacity = v) })
+                    }
                 }
             } else {
                 activeFilter.param1Label?.let { lbl ->
@@ -5932,6 +6362,407 @@ private val GlassTintPresets = listOf(
 )
 
 @Composable
+private fun Material3DSwatchCard(
+    material: Material3DType,
+    selected: Boolean,
+    swatchRev: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val thumb = remember(material, swatchRev) {
+        MetalGlass3DEngine.getOrRequestSwatchThumb(material)
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) Color(0xFF1D3557) else Color(0xFF181A20))
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) Color(0xFF38BDF8) else Color(0xFF2D313C),
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF0E1015)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = material.label,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(46.dp)
+                )
+            } else {
+                Text("Aa", color = Color(0xFF64748B), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Text(
+            text = material.label,
+            color = if (selected) Color.White else Color(0xFFCBD5E1),
+            fontSize = 9.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun Material3DBrowserDialog(
+    selectedMaterial: Material3DType?,
+    onSelect: (Material3DType?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedCat by remember { mutableStateOf<Material3DCategory?>(selectedMaterial?.category) }
+    var query by remember { mutableStateOf("") }
+    val swatchRev by MetalGlass3DEngine.swatchRevision.collectAsState()
+
+    val filtered = remember(selectedCat, query) {
+        val q = query.trim().lowercase(Locale.US)
+        Material3DType.entries.filter { m ->
+            (selectedCat == null || m.category == selectedCat) &&
+                (q.isEmpty() || m.label.lowercase(Locale.US).contains(q) || m.category.label.lowercase(Locale.US).contains(q))
+        }
+    }
+
+    RootFullScreenOverlay(
+        onBack = onDismiss,
+        confirmOnBack = true,
+        confirmTitle = "Close 3D Material Studio?",
+        confirmMessage = "Return to the editor dock?"
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.72f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF141519))
+                    .border(1.dp, Color(0xFF2D313B), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("3D Material & Texture Studio", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("${filtered.size} Procedural 3D Materials (Text • Shapes • Images)", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (selectedMaterial != null) {
+                        PixelLabFlatButton("Off", false, iconRes = R.drawable.pl_reset_24) {
+                            onSelect(null)
+                            onDismiss()
+                        }
+                    }
+                    PixelLabFlatButton("Done", true) { onDismiss() }
+                }
+            }
+
+            // Search input
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF1E2028))
+                    .border(1.dp, Color(0xFF333744), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(LumaLabIcons.SparkleFilter, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text("Search 70+ 3D materials (gold, wood, leaf, lava, balloon, cloud, fur...)", color = Color(0xFF64748B), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 12.5.sp),
+                        cursorBrush = SolidColor(Color(0xFF38BDF8)),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Text(
+                        "✕",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 13.sp,
+                        modifier = Modifier.clickable { query = "" }
+                    )
+                }
+            }
+
+            // Category Pills
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PixelLabFlatButton("All (${Material3DType.entries.size})", selectedCat == null) { selectedCat = null }
+                Material3DCategory.entries.forEach { cat ->
+                    PixelLabFlatButton(cat.label, selectedCat == cat) { selectedCat = cat }
+                }
+            }
+
+            // 3-Column Visual Preview Grid
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filtered, key = { it.name }) { mat ->
+                    Material3DSwatchCard(
+                        material = mat,
+                        selected = selectedMaterial == mat,
+                        swatchRev = swatchRev,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            onSelect(if (selectedMaterial == mat) null else mat)
+                        }
+                    )
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun Material3DStudioSection(
+    matConfig: Material3DConfig,
+    isImageLayer: Boolean,
+    onSelectMaterial: (Material3DType?) -> Unit,
+    onUpdateMaterialConfig: (Material3DConfig) -> Unit
+) {
+    var selectedCat by remember { mutableStateOf<Material3DCategory?>(if (matConfig.enabled) matConfig.material.category else null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showFullGrid by remember { mutableStateOf(false) }
+    val swatchRev by MetalGlass3DEngine.swatchRevision.collectAsState()
+
+    val materials = remember(selectedCat, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        Material3DType.entries.filter { m ->
+            (selectedCat == null || m.category == selectedCat) &&
+                (q.isEmpty() || m.label.lowercase(Locale.US).contains(q) || m.category.label.lowercase(Locale.US).contains(q))
+        }
+    }
+
+    if (showFullGrid) {
+        Material3DBrowserDialog(
+            selectedMaterial = if (matConfig.enabled) matConfig.material else null,
+            onSelect = onSelectMaterial,
+            onDismiss = { showFullGrid = false }
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Search + Expand 3-Col Grid + Off controls
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF1B1D24))
+                    .border(1.dp, Color(0xFF2E323E), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text("Search 70+ 3D materials...", color = Color(0xFF64748B), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 11.5.sp),
+                        cursorBrush = SolidColor(Color(0xFF38BDF8)),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Text("✕", color = Color(0xFF94A3B8), fontSize = 11.sp, modifier = Modifier.clickable { searchQuery = "" })
+                }
+            }
+            PixelLabFlatButton("3-Col Grid", false, icon = LumaLabIcons.SparkleFilter) {
+                showFullGrid = true
+            }
+            if (matConfig.enabled) {
+                PixelLabFlatButton("Off", false) { onSelectMaterial(null) }
+            }
+        }
+
+        // Category pills
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            PixelLabFlatButton("All", selectedCat == null) { selectedCat = null }
+            Material3DCategory.entries.forEach { cat ->
+                PixelLabFlatButton(cat.label, selectedCat == cat) { selectedCat = cat }
+            }
+        }
+
+        // Smooth Cached Procedural Swatch Cards
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            lazyRowItems(materials, key = { it.name }) { mat ->
+                val isSel = matConfig.enabled && matConfig.material == mat
+                Material3DSwatchCard(
+                    material = mat,
+                    selected = isSel,
+                    swatchRev = swatchRev,
+                    modifier = Modifier.width(78.dp),
+                    onClick = { onSelectMaterial(if (isSel) null else mat) }
+                )
+            }
+        }
+
+        // Unbounded Parameter Sliders for active 3D material
+        if (matConfig.enabled) {
+            PixelLabSlider("Bevel Depth", matConfig.bevelDepth, 0f..100f, "${matConfig.bevelDepth.roundToInt()}%", resetValue = matConfig.material.defaultBevel) { v ->
+                onUpdateMaterialConfig(matConfig.copy(bevelDepth = v))
+            }
+            PixelLabSlider("3D Extrusion", matConfig.extrusionDepth, 0f..100f, "${matConfig.extrusionDepth.roundToInt()}%", resetValue = matConfig.material.defaultExtrusion) { v ->
+                onUpdateMaterialConfig(matConfig.copy(extrusionDepth = v))
+            }
+            PixelLabSlider("Gloss Shine", matConfig.glossShine, 0f..100f, "${matConfig.glossShine.roundToInt()}%", resetValue = matConfig.material.defaultGloss) { v ->
+                onUpdateMaterialConfig(matConfig.copy(glossShine = v))
+            }
+            PixelLabSlider("Texture Scale", matConfig.textureScale, 10f..300f, "${matConfig.textureScale.roundToInt()}%", nudgeStep = 5f, resetValue = matConfig.material.defaultScale) { v ->
+                onUpdateMaterialConfig(matConfig.copy(textureScale = v))
+            }
+            PixelLabSlider("Roughness", matConfig.surfaceRoughness, 0f..100f, "${matConfig.surfaceRoughness.roundToInt()}%", resetValue = matConfig.material.defaultRoughness) { v ->
+                onUpdateMaterialConfig(matConfig.copy(surfaceRoughness = v))
+            }
+            PixelLabSlider("Light Angle", matConfig.lightAngle, 0f..360f, "${matConfig.lightAngle.roundToInt()}°", nudgeStep = 5f, resetValue = 45f) { v ->
+                onUpdateMaterialConfig(matConfig.copy(lightAngle = v))
+            }
+            PixelLabSlider("Hue / Tint Shift", matConfig.tintHueShift, -180f..180f, "${matConfig.tintHueShift.roundToInt()}°", nudgeStep = 5f, resetValue = 0f) { v ->
+                onUpdateMaterialConfig(matConfig.copy(tintHueShift = v))
+            }
+            if (isImageLayer) {
+                PixelLabSlider("Image Detail", matConfig.preserveImageDetail, 0f..100f, "${matConfig.preserveImageDetail.roundToInt()}%", resetValue = 35f) { v ->
+                    onUpdateMaterialConfig(matConfig.copy(preserveImageDetail = v))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickMetalGlassPresetBar(
+    activeType: PhotoshopFilterType?,
+    activeMaterial: Material3DType? = null,
+    onSelectMaterial: ((Material3DType?) -> Unit)? = null,
+    onApplyPreset: (PhotoshopFilterType?) -> Unit
+) {
+    var showStudioBrowser by remember { mutableStateOf(false) }
+    if (showStudioBrowser && onSelectMaterial != null) {
+        Material3DBrowserDialog(
+            selectedMaterial = activeMaterial ?: activeType?.toMaterial3DType(),
+            onSelect = { mat -> onSelectMaterial(mat) },
+            onDismiss = { showStudioBrowser = false }
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("1-Tap 3D Material Studio", color = Color(0xFF94A3B8), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            if (onSelectMaterial != null) {
+                PixelLabFlatButton("Browse All 70+ 3D", activeMaterial != null, icon = LumaLabIcons.SparkleFilter) {
+                    showStudioBrowser = true
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PixelLabFlatButton("Off", activeType == null && activeMaterial == null) {
+                onSelectMaterial?.invoke(null) ?: onApplyPreset(null)
+            }
+            if (onSelectMaterial != null) {
+                listOf(
+                    Material3DType.GOLD_24K to "24K Gold",
+                    Material3DType.CHROME_MIRROR to "Chrome",
+                    Material3DType.WOOD_NATURAL_OAK to "Oak Wood",
+                    Material3DType.LEAF_TROPICAL_GREEN to "Leaf",
+                    Material3DType.VOLCANIC_MAGMA_LAVA to "Lava",
+                    Material3DType.MARBLE_BLACK_GOLD to "Black Marble",
+                    Material3DType.BALLOON_FOIL_PINK to "Foil Balloon",
+                    Material3DType.FLUFFY_SKY_CLOUD to "Sky Cloud",
+                    Material3DType.PLUSH_PURPLE_FUR to "Plush Fur",
+                    Material3DType.NEON_CHROME_PINK_CYAN to "Neon Chrome",
+                    Material3DType.GLASS_3D_PRISM to "Holo Glass"
+                ).forEach { (mat, lbl) ->
+                    PixelLabFlatButton(
+                        text = lbl,
+                        active = activeMaterial == mat,
+                        icon = LumaLabIcons.SparkleFilter
+                    ) {
+                        onSelectMaterial(if (activeMaterial == mat) null else mat)
+                    }
+                }
+            } else {
+                listOf(
+                    PhotoshopFilterType.GOLD_24K_LUXURY to "24K Gold",
+                    PhotoshopFilterType.GOLD_LIQUID_MOLTEN to "Molten Gold",
+                    PhotoshopFilterType.GOLD_ROSE to "Rose Gold",
+                    PhotoshopFilterType.CHROME_MIRROR to "Mirror Chrome",
+                    PhotoshopFilterType.SILVER_BRUSHED_STEEL to "Brushed Steel",
+                    PhotoshopFilterType.GLASS_3D_CRYSTAL to "3D Crystal Glass",
+                    PhotoshopFilterType.GLASS_3D_HOLO_PRISM to "Holo Prism",
+                    PhotoshopFilterType.GLASS_3D_FROSTED_ICE to "Frosted Ice"
+                ).forEach { (preset, lbl) ->
+                    PixelLabFlatButton(
+                        text = lbl,
+                        active = activeType == preset,
+                        icon = LumaLabIcons.filterTypeIcon(preset)
+                    ) {
+                        onApplyPreset(if (activeType == preset) null else preset)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun GlassTintSwatchRow(
     selectedColor: Int,
     onPick: (Int) -> Unit
@@ -5997,7 +6828,6 @@ private fun LightroomAdjustDockPanel(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 285.dp, max = 385.dp)
-            .animateContentSize(animationSpec = tween(220))
             .background(lrDrawerBg)
     ) {
         // 1. Top Quick Actions Row (HDR mode, Curve, B&W, Reset, Full)

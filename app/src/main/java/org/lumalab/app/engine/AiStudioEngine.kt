@@ -338,8 +338,9 @@ object LocalAiManager {
                             var cursor = rangeStart
                             while (cursor <= rangeEnd && attempt < 3) {
                                 attempt++
+                                var conn: HttpURLConnection? = null
                                 try {
-                                    val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
+                                    conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
                                         instanceFollowRedirects = true
                                         connectTimeout = 20000
                                         readTimeout = 45000
@@ -347,8 +348,8 @@ object LocalAiManager {
                                         setRequestProperty("Range", "bytes=$cursor-$rangeEnd")
                                     }
                                     val code = conn.responseCode
-                                    if (code !in listOf(200, 206)) {
-                                        conn.disconnect()
+                                    val validRange = code == 206 || (code == 200 && cursor == 0L)
+                                    if (!validRange) {
                                         error("Chunk HTTP $code")
                                     }
                                     RandomAccessFile(tmp, "rw").use { raf ->
@@ -367,9 +368,11 @@ object LocalAiManager {
                                             }
                                         }
                                     }
-                                    conn.disconnect()
                                 } catch (e: Throwable) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
                                     if (attempt >= 3) throw e
+                                } finally {
+                                    conn?.disconnect()
                                 }
                             }
                         }
@@ -464,7 +467,15 @@ sealed interface AiDesignAction {
     data class AddText(
         val text: String, val xNorm: Float, val yNorm: Float, val widthNorm: Float,
         val fontSize: Float, val hexColor: String, val isBold: Boolean = true,
-        val alignment: String = "CENTER", val lineSpacing: Float = 1.15f, val shadowEnabled: Boolean = false
+        val alignment: String = "CENTER", val lineSpacing: Float = 1.15f, val shadowEnabled: Boolean = false,
+        val isItalic: Boolean = false,
+        val letterSpacing: Float = 0f,
+        val rotation: Float = 0f,
+        val fontFamilyHint: String? = null,
+        val gradientHexEnd: String? = null,
+        val strokeHex: String? = null,
+        val strokeWidth: Float = 0f,
+        val shadowHex: String = "#AA000000"
     ) : AiDesignAction
     data class AddShape(
         val shapeType: String, val xNorm: Float, val yNorm: Float, val widthNorm: Float, val heightNorm: Float,
@@ -1134,10 +1145,11 @@ Your job: Decompose the attached poster image into 100% SEPARATE, SELECTABLE, ED
    {"type": "extract_poster_region", "name": "Subject / Portrait / Logo", "x": 0.28, "y": 0.65, "w": 0.48, "h": 0.56, "removeBg": true}
    (Set removeBg=true for people/products/cutouts; set removeBg=false for rectangular embedded photos!)
 5. EVERY SINGLE TEXT BLOCK in the poster (preserve EXACT Malayalam, English, Arabic, Hindi, or Tamil Unicode text verbatim — NEVER translate or skip lines!):
-   {"type": "add_text", "text": "exact text here", "x": 0.65, "y": 0.25, "w": 0.55, "fontSize": 56, "color": "#HEX", "bold": true, "align": "LEFT|CENTER|RIGHT", "lineSpacing": 1.15, "shadow": true}
+   {"type": "add_text", "text": "exact text here", "x": 0.65, "y": 0.25, "w": 0.55, "fontSize": 56, "color": "#HEX", "gradientEnd": "#OPTIONAL_HEX", "bold": true, "italic": false, "fontStyle": "sans-bold|serif|script|condensed|malayalam|arabic", "align": "LEFT|CENTER|RIGHT", "lineSpacing": 1.15, "letterSpacing": 0.0, "rotation": 0.0, "strokeColor": "#OPTIONAL", "strokeWidth": 0, "shadow": true, "shadowColor": "#AA000000"}
 
 CRITICAL RULES:
 - Measure every x, y, w, h carefully from the image so every shape, subject cutout, and text lands in its EXACT original spot!
+- Sample exact fill colors (and gradientEnd if text uses a gradient), stroke outline, italic slant, rotation angle, and shadow!
 - Estimate fontSize proportional to canvas height (${canvasH}px): large headline ~80-130, subheading ~48-72, body ~30-46.
 - Respond ONLY with valid JSON: {"stepSummary": "Full Editable Layers Ready", "message": "Short helpful reply in user's language listing extracted layers", "actions": [...]}
 """.trimIndent()
@@ -1241,7 +1253,9 @@ CRITICAL RULES:
                     }
                 }
                 else -> {
-                    try {
+                    if (!GitHubAutoUpdater.isNetworkAvailable(context)) {
+                        lastError = "No internet connection"
+                    } else try {
                         val stepCfg = config.copy(
                             provider = step.provider,
                             model = step.model,
@@ -1256,6 +1270,8 @@ CRITICAL RULES:
                         val parsed = parseDesignJson(rawReply)
                         val tag = if (idx > 0) "Switched → ${step.label}" else "${step.label} • ${parsed.stepSummary}"
                         return@withContext parsed.copy(stepSummary = tag)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
                     } catch (t: Throwable) {
                         lastError = "${step.label}: ${t.message ?: "failed"}"
                     }
@@ -1944,15 +1960,33 @@ CRITICAL RULES:
             when (a.optString("type").lowercase()) {
                 "clear_canvas" -> actions.add(AiDesignAction.ClearCanvas(true))
                 "set_bg_color" -> actions.add(AiDesignAction.SetBackgroundColor(a.optString("color", "#111827")))
-                "add_text" -> actions.add(
-                    AiDesignAction.AddText(
-                        text = a.optString("text", "Text"), xNorm = a.optDouble("x", 0.5).toFloat(),
-                        yNorm = a.optDouble("y", 0.5).toFloat(), widthNorm = a.optDouble("w", 0.8).toFloat(),
-                        fontSize = a.optDouble("fontSize", 72.0).toFloat(), hexColor = a.optString("color", "#FFFFFF"),
-                        isBold = a.optBoolean("bold", true), alignment = a.optString("align", "CENTER"),
-                        lineSpacing = a.optDouble("lineSpacing", 1.15).toFloat(), shadowEnabled = a.optBoolean("shadow", false)
+                "add_text" -> {
+                    val rotRaw = a.optDouble("rotation", 0.0).toFloat()
+                    val letSpRaw = a.optDouble("letterSpacing", 0.0).toFloat()
+                    val stWRaw = a.optDouble("strokeWidth", 0.0).toFloat()
+                    actions.add(
+                        AiDesignAction.AddText(
+                            text = a.optString("text", "Text"),
+                            xNorm = a.optDouble("x", 0.5).toFloat().takeIf { it.isFinite() } ?: 0.5f,
+                            yNorm = a.optDouble("y", 0.5).toFloat().takeIf { it.isFinite() } ?: 0.5f,
+                            widthNorm = a.optDouble("w", 0.8).toFloat().takeIf { it.isFinite() } ?: 0.8f,
+                            fontSize = a.optDouble("fontSize", 72.0).toFloat().takeIf { it.isFinite() } ?: 72f,
+                            hexColor = a.optString("color", "#FFFFFF"),
+                            isBold = a.optBoolean("bold", true),
+                            alignment = a.optString("align", "CENTER"),
+                            lineSpacing = a.optDouble("lineSpacing", 1.15).toFloat().takeIf { it.isFinite() } ?: 1.15f,
+                            shadowEnabled = a.optBoolean("shadow", false),
+                            isItalic = a.optBoolean("italic", false),
+                            letterSpacing = if (letSpRaw.isFinite()) letSpRaw.coerceIn(-0.15f, 0.8f) else 0f,
+                            rotation = if (rotRaw.isFinite()) rotRaw else 0f,
+                            fontFamilyHint = a.optString("fontStyle", "").takeIf { it.isNotBlank() },
+                            gradientHexEnd = a.optString("gradientEnd", "").takeIf { it.startsWith("#") },
+                            strokeHex = a.optString("strokeColor", "").takeIf { it.startsWith("#") },
+                            strokeWidth = if (stWRaw.isFinite()) stWRaw.coerceIn(0f, 36f) else 0f,
+                            shadowHex = a.optString("shadowColor", "#AA000000").ifBlank { "#AA000000" }
+                        )
                     )
-                )
+                }
                 "add_shape" -> actions.add(
                     AiDesignAction.AddShape(
                         shapeType = a.optString("shape", "RECTANGLE"), xNorm = a.optDouble("x", 0.5).toFloat(),
@@ -2002,6 +2036,22 @@ CRITICAL RULES:
                 "circle_mask" -> actions.add(AiDesignAction.SetSelectedCircleMask(a.optBoolean("enabled", true)))
                 "duplicate_selected" -> actions.add(AiDesignAction.DuplicateSelected)
                 "reorder_selected" -> actions.add(AiDesignAction.ReorderSelected(a.optBoolean("toFront", true)))
+                "extract_poster_bg" -> actions.add(
+                    AiDesignAction.ExtractPosterBackground(
+                        fallbackHexColor = a.optString("color", "#111827"),
+                        useGeminiClean = a.optBoolean("useGeminiClean", true)
+                    )
+                )
+                "extract_poster_region" -> actions.add(
+                    AiDesignAction.ExtractPosterRegion(
+                        name = a.optString("name", "Subject"),
+                        xNorm = a.optDouble("x", 0.5).toFloat().takeIf { it.isFinite() } ?: 0.5f,
+                        yNorm = a.optDouble("y", 0.5).toFloat().takeIf { it.isFinite() } ?: 0.5f,
+                        widthNorm = a.optDouble("w", 0.6).toFloat().takeIf { it.isFinite() } ?: 0.6f,
+                        heightNorm = a.optDouble("h", 0.6).toFloat().takeIf { it.isFinite() } ?: 0.6f,
+                        removeBg = a.optBoolean("removeBg", true)
+                    )
+                )
                 "remove_bg_api" -> actions.add(AiDesignAction.RemoveSelectedBgApi)
                 "delete_selected" -> actions.add(AiDesignAction.DeleteSelected)
             }

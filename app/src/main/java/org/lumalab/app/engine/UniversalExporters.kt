@@ -152,12 +152,13 @@ object UniversalExporters {
         writeTag(338, 3, 1, 2)                  // ExtraSamples = Unassociated Alpha
         buf.putInt(0) // Next IFD offset = 0
 
+        val safeDpi = dpi.coerceIn(72, 1200)
         // BitsPerSample: 4 x short(8)
         repeat(4) { buf.putShort(8) }
         // XResolution rational (dpi / 1)
-        buf.putInt(dpi); buf.putInt(1)
+        buf.putInt(safeDpi); buf.putInt(1)
         // YResolution rational (dpi / 1)
-        buf.putInt(dpi); buf.putInt(1)
+        buf.putInt(safeDpi); buf.putInt(1)
 
         // RGBA pixel bytes
         for (p in pixels) {
@@ -165,6 +166,72 @@ object UniversalExporters {
             buf.put(((p ushr 8) and 0xFF).toByte())  // G
             buf.put((p and 0xFF).toByte())         // B
             buf.put(((p ushr 24) and 0xFF).toByte()) // A
+        }
+        return buf.array()
+    }
+
+    /**
+     * Uncompressed Print-Ready CMYK TIFF (PhotometricInterpretation = 5 Separated CMYK, 4x8-bit channels).
+     */
+    fun encodeCmykTiff(bitmap: Bitmap, dpi: Int = 300): ByteArray {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val stripBytes = w * h * 4
+        val numTags = 12
+        val ifdOffset = 8
+        val ifdSize = 2 + numTags * 12 + 4
+        val extraDataOffset = ifdOffset + ifdSize
+        val pixelOffset = extraDataOffset + 24
+
+        val buf = ByteBuffer.allocate(pixelOffset + stripBytes).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put('I'.code.toByte())
+        buf.put('I'.code.toByte())
+        buf.putShort(42)
+        buf.putInt(ifdOffset)
+
+        buf.putShort(numTags.toShort())
+        fun writeTag(tag: Int, type: Int, count: Int, valueOrOffset: Int) {
+            buf.putShort(tag.toShort())
+            buf.putShort(type.toShort())
+            buf.putInt(count)
+            buf.putInt(valueOrOffset)
+        }
+        writeTag(256, 4, 1, w)
+        writeTag(257, 4, 1, h)
+        writeTag(258, 3, 4, extraDataOffset)
+        writeTag(259, 3, 1, 1)
+        writeTag(262, 3, 1, 5) // PhotometricInterpretation = Separated (CMYK)
+        writeTag(273, 4, 1, pixelOffset)
+        writeTag(277, 3, 1, 4) // SamplesPerPixel = 4 (C, M, Y, K)
+        writeTag(278, 4, 1, h)
+        writeTag(279, 4, 1, stripBytes)
+        writeTag(282, 5, 1, extraDataOffset + 8)
+        writeTag(283, 5, 1, extraDataOffset + 16)
+        writeTag(296, 3, 1, 2)
+        buf.putInt(0)
+
+        repeat(4) { buf.putShort(8) }
+        val safeDpi = dpi.coerceIn(72, 1200)
+        buf.putInt(safeDpi); buf.putInt(1)
+        buf.putInt(safeDpi); buf.putInt(1)
+
+        for (p in pixels) {
+            val a = ((p ushr 24) and 0xFF) / 255f
+            val r = (((p ushr 16) and 0xFF) * a + 255f * (1f - a)) / 255f
+            val g = (((p ushr 8) and 0xFF) * a + 255f * (1f - a)) / 255f
+            val b = ((p and 0xFF) * a + 255f * (1f - a)) / 255f
+            val k = 1f - maxOf(r, maxOf(g, b))
+            val denom = (1f - k).coerceAtLeast(0.0001f)
+            val cVal = if (k >= 0.999f) 0f else ((1f - r - k) / denom).coerceIn(0f, 1f)
+            val mVal = if (k >= 0.999f) 0f else ((1f - g - k) / denom).coerceIn(0f, 1f)
+            val yVal = if (k >= 0.999f) 0f else ((1f - b - k) / denom).coerceIn(0f, 1f)
+            buf.put((cVal * 255f).toInt().coerceIn(0, 255).toByte())
+            buf.put((mVal * 255f).toInt().coerceIn(0, 255).toByte())
+            buf.put((yVal * 255f).toInt().coerceIn(0, 255).toByte())
+            buf.put((k * 255f).toInt().coerceIn(0, 255).toByte())
         }
         return buf.array()
     }
@@ -332,7 +399,7 @@ object UniversalExporters {
                     emitCode(prefix)
                     if (nextCode < maxTableSize) {
                         table[key] = nextCode++
-                        if (nextCode > (1 shl codeSize) && codeSize < 12) {
+                        if (nextCode >= (1 shl codeSize) && codeSize < 12) {
                             codeSize++
                         }
                     } else {

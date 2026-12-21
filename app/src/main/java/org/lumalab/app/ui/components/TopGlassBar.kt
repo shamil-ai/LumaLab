@@ -65,6 +65,7 @@ fun TopGlassBar(
     onRecoverAutosave: () -> Unit,
     onOpenStorageImporter: () -> Unit,
     onOpenAbout: () -> Unit,
+    onCheckForUpdates: () -> Unit = {},
     onExitApp: () -> Unit,
     onQuickCopy: () -> Unit,
     onQuickToFront: () -> Unit,
@@ -219,6 +220,10 @@ fun TopGlassBar(
                         trailingCheck = autoResetZoomOnOff
                     ) {
                         showMoreMenu = false; onToggleAutoResetZoom()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow("Check for Updates", resId = R.drawable.pl_reset_24) {
+                        showMoreMenu = false; onCheckForUpdates()
                     }
                     FlatHDivider()
                     CompactOverflowRow("About", vectorIcon = LumaLabIcons.Info) {

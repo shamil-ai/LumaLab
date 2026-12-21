@@ -194,7 +194,7 @@ fun TextEditDialog(
     var value by remember(initialText) { mutableStateOf(initialText) }
     var isUpper by remember { mutableStateOf(false) }
 
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -475,6 +475,7 @@ fun FontPickerDialog(
 
     LumaFullScreenScaffoldOverlay(
         onBack = onDismiss,
+        confirmOnBack = true,
         containerColor = LumaColors.PureBlack,
         topBar = {
             Column(
@@ -1573,17 +1574,18 @@ fun StickerEmojiBrowserDialog(
         label = "sticker_sheet_fraction"
     )
     val isFullScreen = sheetFraction >= 0.92f
+    var showBackConfirm by remember { mutableStateOf(false) }
 
     RootFullScreenOverlay(
         onBack = {
-            if (isFullScreen) targetFraction = 0.62f else onDismiss()
+            if (isFullScreen) targetFraction = 0.62f else showBackConfirm = true
         }
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0x99000000))
-                .clickable(onClick = onDismiss)
+                .clickable(onClick = { showBackConfirm = true })
                 .windowInsetsPadding(WindowInsets.safeDrawing),
             contentAlignment = Alignment.BottomCenter
         ) {
@@ -1668,6 +1670,15 @@ fun StickerEmojiBrowserDialog(
             }
         }
     }
+    if (showBackConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showBackConfirm = false },
+            onConfirmBack = {
+                showBackConfirm = false
+                onDismiss()
+            }
+        )
+    }
 }
 
 @Composable
@@ -1687,7 +1698,7 @@ fun BackgroundGalleryDialog(
         else backgrounds.filter { it.category.equals(selectedCategory, ignoreCase = true) }
     }
 
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1776,7 +1787,7 @@ fun TextStylesBrowserDialog(
     var activeTab by remember { mutableIntStateOf(if (userStyles.isNotEmpty()) 0 else 1) }
     val shownList = if (activeTab == 0) userStyles else styles
 
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1946,6 +1957,7 @@ fun StorageFilePickerDialog(
 
     LumaFullScreenScaffoldOverlay(
         onBack = onDismiss,
+        confirmOnBack = true,
         containerColor = LumaColors.PureBlack,
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack)) {
@@ -2144,7 +2156,7 @@ fun GridSettingsDialog(
     var hText by remember(initialH) { mutableStateOf(initialH.toString()) }
     var vText by remember(initialV) { mutableStateOf(initialV.toString()) }
 
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2241,6 +2253,7 @@ fun QuotesPickerDialog(
 
     LumaFullScreenScaffoldOverlay(
         onBack = onDismiss,
+        confirmOnBack = true,
         containerColor = LumaColors.PureBlack,
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack)) {
@@ -2402,9 +2415,12 @@ fun QuotesPickerDialog(
 }
 
 @Composable
-fun AboutLumaLabDialog(onDismiss: () -> Unit) {
+fun AboutLumaLabDialog(
+    onCheckForUpdates: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2524,7 +2540,27 @@ fun AboutLumaLabDialog(onDismiss: () -> Unit) {
                     )
                 }
                 FlatHDivider()
-                Row(modifier = Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.End) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onCheckForUpdates != null) {
+                        Text(
+                            text = "Check for Updates",
+                            color = Color(0xFF60A5FA),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clickable {
+                                    onDismiss()
+                                    onCheckForUpdates()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
                     Row(
                         modifier = Modifier.clickable(onClick = onDismiss).padding(horizontal = 14.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2552,7 +2588,7 @@ fun SaveProjectDialog(
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
 
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2663,6 +2699,7 @@ fun ImageSizeDialog(
 
     LumaFullScreenScaffoldOverlay(
         onBack = onDismiss,
+        confirmOnBack = true,
         containerColor = LumaColors.PureBlack,
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack)) {
@@ -2960,9 +2997,10 @@ fun ImageCropDialog(
     }
 
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var showBackConfirm by remember { mutableStateOf(false) }
 
     LumaFullScreenScaffoldOverlay(
-        onBack = onDismiss,
+        onBack = { showBackConfirm = true },
         containerColor = Color.Black,
         topBar = {
             // Pure black PixelLab-style top bar with centered minimalist Zoom button
@@ -3395,6 +3433,16 @@ fun ImageCropDialog(
             }
         }
     }
+
+    if (showBackConfirm) {
+        BackConfirmAlertDialog(
+            onDismissCancel = { showBackConfirm = false },
+            onConfirmBack = {
+                showBackConfirm = false
+                onDismiss()
+            }
+        )
+    }
 }
 
 @Composable
@@ -3403,7 +3451,7 @@ fun PixelLabStoragePermissionDialog(
     onUseSystemPicker: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    RootFullScreenOverlay(onBack = onDismiss) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -3470,7 +3518,7 @@ fun ProjectImportTwoStepDialog(
     onCancel: () -> Unit
 ) {
     if (step != 1 && step != 2) return
-    RootFullScreenOverlay(onBack = onCancel) {
+    RootFullScreenOverlay(onBack = onCancel, confirmOnBack = true) {
         Box(
             modifier = Modifier
                 .fillMaxSize()

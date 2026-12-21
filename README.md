@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `21 Dec 2026, 05:59 PM IST` | **Version:** `v1.0.1` | **APK Size:** `128.5 MB` | **SHA-256:** `3d9400a653da…`
+> **Last Updated:** `21 Dec 2026, 11:06 PM IST` | **Version:** `v1.0.2` | **APK Size:** `128.6 MB` | **SHA-256:** `c09e4e2d71f9…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -38,7 +38,7 @@
 </div>
 
 > [!TIP]
-> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.1.apk` and verify it against `checksums.sha256`.
+> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.2.apk` and verify it against `checksums.sha256`.
 
 ---
 
@@ -46,8 +46,8 @@
 
 Most mobile design apps lock pro-grade typography, vector paths, and layered exports behind subscriptions, cloud-only processing, or intrusive watermarks. **LumaLab** is built for creators who demand desktop-class precision directly on Android:
 
-- **100% Offline-First Studio:** Multi-layer canvas rendering, OpenCV adjustments, ML Kit segmentation, SVG vectorization, and Tesseract OCR run locally on your device—no mandatory internet connection and zero forced cloud uploads.
-- **Zero Watermarks & Zero Paywalls:** Export high-resolution `PNG`, `JPEG`, `WEBP`, `PDF` (including `DeviceCMYK`), `SVG`, `EPS`, `AI`, `PSD`, `PSB`, and `.plp` / `.lb` projects completely clean.
+- **100% Offline-First Studio:** Multi-layer canvas rendering, OpenCV adjustments, ML Kit segmentation, SVG/EPS/AI cubic-Bezier vectorization, 3D Metallic/Glass material shaders, and Tesseract OCR run locally on your device—no mandatory internet connection and zero forced cloud uploads.
+- **Zero Watermarks & Zero Paywalls:** Export high-resolution `PNG`, `JPEG`, `WEBP`, `PDF` (both vector RGB and `DeviceCMYK` 300/600 DPI print), `TIFF` (RGB & CMYK separated), `SVG`, `EPS`, `AI`, `PSD`, `PSB`, and `.plp` / `.lb` projects completely clean.
 - **Script-Respectful Typography:** Purpose-built line breaking and shaping for **Malayalam**, **Arabic (RTL)**, **Indic**, and **Latin** scripts—no broken conjuncts or detached ligatures.
 
 ---
@@ -55,11 +55,15 @@ Most mobile design apps lock pro-grade typography, vector paths, and layered exp
 <a name="features"></a>
 ## Key Features
 
-- **Multi-Format Project Browser:** Unified workspace browser supporting `.lb`, `.plp`, `.psd`, `.psb`, `.ai`, `.eps`, and `.svg` files with format filter tabs and fast `RGB_565` thumbnail caching.
-- **Shape & 3-State Bezier Pen Tool:** Parametric Shape Editor with independent fill/stroke opacity, hollow shapes, gradients, blur/glow, and an interactive Bezier Pen Tool featuring a **3-state node cycle** (**Sharp Corner → Smooth Symmetric Curve → Independent/Broken Corner**) via Convert Point tap or Direct Select double-tap.
-- **Typography & Magazine Text Wrap:** Custom font library (`★` Favorites, `MY FONTS`, `RECENT`), Indic/Malayalam grapheme-cluster-safe and RTL Arabic-safe line breaking, curved text, 3D extrusion, and live object-aware Magazine Text Wrap around images and shapes.
-- **Hybrid Alpha PNG Hit-Testing:** Pixel/alpha-aware touch selection paired with tight local bounding boxes so tapping transparent regions passes seamlessly through to underlying layers.
-- **Offline AI & Computer Vision:** On-device background removal (ML Kit Selfie Segmentation & OpenCV `4.10.0`) with OOM safeguards, raster-to-SVG path vectorization, Tesseract OCR (`tessdata`), and off-main-thread file/image I/O.
+- **Liquid Glass Dock & Exact PixelLab Elements Toolbar:** Smooth sliding Liquid Glass tab bubble paired with `#141414` rounded-square tool tiles, exact 6-element vector icons (`stickers`, `import`, `draw`, `shapes`, `bezier`, `arrow`), and PixelLab-first **3-top + 3-bottom Relative Position Align Grid**.
+- **Universal Unbounded Sliders & Back Safety:** Every tool slider features `-` / `+` nudges and a tappable numeric pill opening an **unbounded numeric input dialog** (supporting custom values beyond slider rails with safe draw-time bounds), plus English Back-Press confirmation alerts across tools and the main editor.
+- **Bulletproof GitHub In-App Self-Updater (`GitHubAutoUpdater`):** Automatic background check on app launch and network restore comparing installed APK SHA-256 against GitHub Releases (including same-tag APK replacements), with a `"New Update Available"` (`Update Now` / `Later`) dialog, SHA-256 download verification, and one-tap Android installer launch.
+- **Multi-Layer Batch Combo Edit & 60–120 FPS Gestures:** Focal-stabilized pinch/pan gestures without multi-touch jump or zoom jitter, plus PixelLab-style multi-layer batch Move, Rotate around shared collective bounding-box center, Uniform Group Scale, Batch Align, Duplicate, Opacity, and single-step atomic Undo/Redo.
+- **Direct On-Canvas Erase Color Magnifying Loupe & Ultra-Fast My Projects:** Draggable `4.5x` circular magnifying loupe with pixel crosshair, sampled color ring, and floating `✕` / `✓` controls for multi-rule Erase Color, paired with keyed asynchronous thumbnail caching for smooth scrolling across large `.lb` / `.plp` / `.psd` / `.ai` / `.svg` project libraries.
+- **Full `.plp` Texture Engine & Upgraded Cubic-Bezier Image Trace:** PixelLab `.plp` texture import/export with aspect-ratio lock (`maintainRatio`), scale, and alignment fidelity; upgraded OpenCV K-means color merging, noise despeckling, corner-fidelity preservation, cubic Bezier curve fitting (`SVG` / `EPS` / `AI`), and 1-tap `Sketch` / multi-color presets.
+- **Full CMYK Support & 60+ Procedural 3D Material Studio (`MetalGlass3DEngine`):** Dedicated `CMYK Print` mode in `CustomColorPickerDialog` with `C/M/Y/K` sliders, print-gamut preview, and total ink coverage gauge; `CMYK PDF` (`DeviceCMYK`) and separated `CMYK TIFF` export in `ExportBottomSheet`; plus **71 procedural 3D Material & Texture styles** across 10 categories (Gold & Metal, Wood & Bark, Leaf & Nature, Stone & Marble, Lava/Fire/Rust, Glass/Ice/Gems, Balloon/Bubble/Clay, Cloud/Fur/Fabric, Neon & Cyber, Paper & Plaster) for Text, Shapes & Image layers with 3-column cached `"Aa"` preview cards and unbounded 3D Bevel, Extrusion, Gloss, Scale, Roughness, Light Angle, Hue Shift, and Image Detail sliders.
+- **Canva-Style AI Image-to-Editable Design:** Works on both canvas **Background images** and **any selected `ImageLayer`** (mapping extracted elements accurately into the selected layer's world position, rotation, bounds, and z-order)—extracting text (Malayalam, Arabic, English) with matched installed fonts, colors/gradients, strokes & shadows, foreground cutouts, and OpenCV/Gemini clean backgrounds.
+- **Shape, 3-State Bezier Pen & Typography Studio:** Parametric Shape Editor with independent fill/stroke opacity, interactive **3-state Bezier node cycle**, custom font library (`★` Favorites, `MY FONTS`, `RECENT`), Indic/Arabic-safe shaping, Magazine Text Wrap, and hybrid alpha PNG hit-testing.
 
 ---
 

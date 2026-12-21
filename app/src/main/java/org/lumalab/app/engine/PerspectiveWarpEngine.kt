@@ -71,24 +71,32 @@ object PerspectiveWarpEngine {
     }
 
     /** Evaluates either poly-to-poly corners or the 4x4 spline mesh at normalized (u, v). */
+    private inline fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
+
     fun evalNormalizedPoint(p: PerspectiveConfig, u: Float, v: Float): PointF {
+        val su = u.finiteOr(0f)
+        val sv = v.finiteOr(0f)
         if (p.mode == PerspectiveMode.FREE_WARP && p.meshPoints.size == 32) {
-            return evalMeshPoint(p.meshPoints, u, v)
+            return evalMeshPoint(p.meshPoints, su, sv)
         }
+        val tlX = p.tlX.finiteOr(0f); val tlY = p.tlY.finiteOr(0f)
+        val trX = p.trX.finiteOr(1f); val trY = p.trY.finiteOr(0f)
+        val brX = p.brX.finiteOr(1f); val brY = p.brY.finiteOr(1f)
+        val blX = p.blX.finiteOr(0f); val blY = p.blY.finiteOr(1f)
         val m = Matrix()
         val src = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
-        val dst = floatArrayOf(p.tlX, p.tlY, p.trX, p.trY, p.brX, p.brY, p.blX, p.blY)
+        val dst = floatArrayOf(tlX, tlY, trX, trY, brX, brY, blX, blY)
         if (m.setPolyToPoly(src, 0, dst, 0, 4)) {
-            val pt = floatArrayOf(u, v)
+            val pt = floatArrayOf(su, sv)
             m.mapPoints(pt)
-            return PointF(pt[0], pt[1])
+            return PointF(pt[0].finiteOr(su), pt[1].finiteOr(sv))
         }
         // Bilinear fallback
-        val topX = p.tlX + (p.trX - p.tlX) * u
-        val topY = p.tlY + (p.trY - p.tlY) * u
-        val botX = p.blX + (p.brX - p.blX) * u
-        val botY = p.blY + (p.brY - p.blY) * u
-        return PointF(topX + (botX - topX) * v, topY + (botY - topY) * v)
+        val topX = tlX + (trX - tlX) * su
+        val topY = tlY + (trY - tlY) * su
+        val botX = blX + (brX - blX) * su
+        val botY = blY + (brY - blY) * su
+        return PointF(topX + (botX - topX) * sv, topY + (botY - topY) * sv)
     }
 
     /**
@@ -108,8 +116,12 @@ object PerspectiveWarpEngine {
         if (localBmp.isRecycled || localBmp.width <= 0 || localBmp.height <= 0) return
         val bw = localBmp.width.toFloat()
         val bh = localBmp.height.toFloat()
-        val totalW = (boxW * scaleX).let { if (abs(it) < 1f) 1f else it }
-        val totalH = (boxH * scaleY).let { if (abs(it) < 1f) 1f else it }
+        val sBoxW = boxW.finiteOr(bw)
+        val sBoxH = boxH.finiteOr(bh)
+        val sSX = scaleX.finiteOr(1f)
+        val sSY = scaleY.finiteOr(1f)
+        val totalW = (sBoxW * sSX).let { if (abs(it) < 1f) if (it < 0f) -1f else 1f else it }
+        val totalH = (sBoxH * sSY).let { if (abs(it) < 1f) if (it < 0f) -1f else 1f else it }
 
         if (perspective.mode == PerspectiveMode.FREE_WARP && perspective.meshPoints.size == 32) {
             val count = MESH_SUBDIV
@@ -120,8 +132,8 @@ object PerspectiveWarpEngine {
                 for (c in 0..count) {
                     val u = c.toFloat() / count
                     val pt = evalMeshPoint(perspective.meshPoints, u, v)
-                    verts[idx++] = (pt.x - 0.5f) * totalW
-                    verts[idx++] = (pt.y - 0.5f) * totalH
+                    verts[idx++] = (pt.x.finiteOr(u) - 0.5f) * totalW
+                    verts[idx++] = (pt.y.finiteOr(v) - 0.5f) * totalH
                 }
             }
             canvas.drawBitmapMesh(localBmp, count, count, verts, 0, null, 0, paint)
@@ -131,16 +143,20 @@ object PerspectiveWarpEngine {
         val pMatrix = Matrix()
         val src = floatArrayOf(0f, 0f, bw, 0f, bw, bh, 0f, bh)
         val dst = floatArrayOf(
-            (perspective.tlX - 0.5f) * totalW, (perspective.tlY - 0.5f) * totalH,
-            (perspective.trX - 0.5f) * totalW, (perspective.trY - 0.5f) * totalH,
-            (perspective.brX - 0.5f) * totalW, (perspective.brY - 0.5f) * totalH,
-            (perspective.blX - 0.5f) * totalW, (perspective.blY - 0.5f) * totalH
+            (perspective.tlX.finiteOr(0f) - 0.5f) * totalW, (perspective.tlY.finiteOr(0f) - 0.5f) * totalH,
+            (perspective.trX.finiteOr(1f) - 0.5f) * totalW, (perspective.trY.finiteOr(0f) - 0.5f) * totalH,
+            (perspective.brX.finiteOr(1f) - 0.5f) * totalW, (perspective.brY.finiteOr(1f) - 0.5f) * totalH,
+            (perspective.blX.finiteOr(0f) - 0.5f) * totalW, (perspective.blY.finiteOr(1f) - 0.5f) * totalH
         )
         if (pMatrix.setPolyToPoly(src, 0, dst, 0, 4)) {
             canvas.drawBitmap(localBmp, pMatrix, paint)
         } else {
-            val rect = RectF(-totalW / 2f, -totalH / 2f, totalW / 2f, totalH / 2f)
-            canvas.drawBitmap(localBmp, null, rect, paint)
+            val halfW = abs(totalW) / 2f
+            val halfH = abs(totalH) / 2f
+            canvas.save()
+            canvas.scale(if (totalW < 0f) -1f else 1f, if (totalH < 0f) -1f else 1f)
+            canvas.drawBitmap(localBmp, null, RectF(-halfW, -halfH, halfW, halfH), paint)
+            canvas.restore()
         }
     }
 
@@ -149,18 +165,22 @@ object PerspectiveWarpEngine {
      * ensuring hit-testing and group boxes cover outward-dragged handles without clipping.
      */
     fun computeExpandedCanvasBounds(layer: CanvasLayer, measuredH: Float? = null): RectF {
-        val lw = layer.width * abs(layer.scaleX)
-        val lh = (measuredH ?: layer.height) * abs(layer.scaleY)
-        val rad = Math.toRadians(layer.rotation.toDouble())
+        val sx = abs(layer.scaleX.finiteOr(1f))
+        val sy = abs(layer.scaleY.finiteOr(1f))
+        val lw = layer.width.finiteOr(100f) * sx
+        val lh = (measuredH ?: layer.height).finiteOr(100f) * sy
+        val lx0 = layer.x.finiteOr(0f)
+        val ly0 = layer.y.finiteOr(0f)
+        val rad = Math.toRadians(layer.rotation.finiteOr(0f).toDouble())
         val cosR = cos(rad).toFloat()
         val sinR = sin(rad).toFloat()
 
         fun localToCanvas(nx: Float, ny: Float): PointF {
-            val lx = (nx - 0.5f) * lw
-            val ly = (ny - 0.5f) * lh
+            val lx = (nx.finiteOr(0.5f) - 0.5f) * lw
+            val ly = (ny.finiteOr(0.5f) - 0.5f) * lh
             return PointF(
-                layer.x + lx * cosR - ly * sinR,
-                layer.y + lx * sinR + ly * cosR
+                lx0 + lx * cosR - ly * sinR,
+                ly0 + lx * sinR + ly * cosR
             )
         }
 
@@ -182,13 +202,18 @@ object PerspectiveWarpEngine {
                 rect.union(c.x, c.y)
             }
         }
-        return if (rect.left.isFinite()) rect else RectF(layer.x - lw / 2f, layer.y - lh / 2f, layer.x + lw / 2f, layer.y + lh / 2f)
+        return if (rect.left.isFinite() && rect.right.isFinite() && rect.top.isFinite() && rect.bottom.isFinite()) {
+            rect
+        } else {
+            RectF(lx0 - lw / 2f, ly0 - lh / 2f, lx0 + lw / 2f, ly0 + lh / 2f)
+        }
     }
 
     /** Guard against degenerate self-intersecting / zero-area 4-corner quads during Free Distort / Perspective. */
     fun isValidQuad(p: PerspectiveConfig): Boolean {
+        val values = floatArrayOf(p.tlX, p.tlY, p.trX, p.trY, p.brX, p.brY, p.blX, p.blY)
+        if (values.any { !it.isFinite() }) return false
         val src = floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f)
-        val dst = floatArrayOf(p.tlX, p.tlY, p.trX, p.trY, p.brX, p.brY, p.blX, p.blY)
         val area2 = abs(
             (p.tlX * p.trY - p.trX * p.tlY) +
                 (p.trX * p.brY - p.brX * p.trY) +
@@ -196,7 +221,7 @@ object PerspectiveWarpEngine {
                 (p.blX * p.tlY - p.tlX * p.blY)
         )
         if (area2 < 0.01f) return false
-        return Matrix().setPolyToPoly(src, 0, dst, 0, 4)
+        return Matrix().setPolyToPoly(src, 0, values, 0, 4)
     }
 
     /** Updates symmetrical 4-corner perspective when dragging any corner in PERSPECTIVE mode. */
