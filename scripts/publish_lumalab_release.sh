@@ -248,7 +248,7 @@ done
 shopt -u nullglob
 gh release upload "$TAG" "${UPLOAD_LIST[@]}" --repo "$REPO" --clobber
 
-cat > "$NOTES_FILE" <<EOF
+cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
 ### മലയാളം
 - **സ്മാർട്ട് ഡെൽറ്റാ അപ്‌ഡേറ്റ് (`LPD1`):** ചെറിയ അപ്‌ഡേറ്റുകൾക്കായി മുഴുവൻ APK-ക്ക് പകരം മാറിയ ഭാഗങ്ങൾ മാത്രം ഡൗൺലോഡ് ചെയ്യുന്നു (75–95% വരെ ഡാറ്റ ലാഭം; ആവശ്യമെങ്കിൽ പൂർണ്ണ APK ഫാൾബാക്ക്).
@@ -280,9 +280,23 @@ cat > "$NOTES_FILE" <<EOF
 - **टॉप-बार कॉपी और पेस्ट:** एक या अनेक लेयर्स को किसी भी पेज या दूसरे प्रोजेक्ट में आसानी से कॉपी-पेस्ट करें।
 
 ---
-**Release Info:** \`${APK_NAME}\` · \`${NEW_MB} MB\` · Updated \`${IST_TIME}\` · SHA-256: \`${NEW_SHORT12}…\`
+**Release Info:** `__APK_NAME__` · `__NEW_MB__ MB` · Updated `__IST_TIME__` · SHA-256: `__NEW_SHORT12__…`
 **Need a new feature or update?** Contact: **+91 6238986403** • [WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403)
 EOF
+python3 - "$NOTES_FILE" "$APK_NAME" "$NEW_MB" "$IST_TIME" "$NEW_SHORT12" <<'PYEOF'
+import sys
+path, apk_name, new_mb, ist_time, short12 = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    text = f.read()
+text = (
+    text.replace("__APK_NAME__", apk_name)
+    .replace("__NEW_MB__", new_mb)
+    .replace("__IST_TIME__", ist_time)
+    .replace("__NEW_SHORT12__", short12)
+)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(text)
+PYEOF
 
 gh release edit "$TAG" --repo "$REPO" \
     --title "LumaLab ${TAG} — Smart Delta Patch, 8K Export, Dual Align & Top-Bar Copy/Paste" \
