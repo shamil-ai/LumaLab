@@ -35,6 +35,8 @@ import org.lumalab.app.ui.theme.LumaColors
 @Composable
 fun TopGlassBar(
     hasSelection: Boolean,
+    multiSelectCount: Int = 0,
+    clipboardCount: Int = 0,
     canUndo: Boolean,
     canRedo: Boolean,
     isZoomMode: Boolean,
@@ -68,6 +70,11 @@ fun TopGlassBar(
     onCheckForUpdates: () -> Unit = {},
     onExitApp: () -> Unit,
     onQuickCopy: () -> Unit,
+    onCopyToClipboard: () -> Unit = {},
+    onPasteFromClipboard: () -> Unit = {},
+    onPasteInPlace: () -> Unit = {},
+    onPasteCentered: () -> Unit = {},
+    onClearClipboard: () -> Unit = {},
     onQuickToFront: () -> Unit,
     onQuickToBack: () -> Unit,
     onQuickEditText: () -> Unit,
@@ -90,23 +97,28 @@ fun TopGlassBar(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showQuickEditMenu by remember { mutableStateOf(false) }
     var showRulerUnitPopup by remember { mutableStateOf(false) }
+    var showPasteMenu by remember { mutableStateOf(false) }
+    var showClearClipConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(Color.Black)
     ) {
-        // ROW 1 (48dp, #000000): 5 evenly spaced 22dp white vector icons
+        // ROW 1 (48dp, #000000): +, Save, Copy, Paste(badge), Share, ✦ AI, ⋮
+        val canCopyNow = hasSelection || multiSelectCount > 0
+        val hasClipboard = clipboardCount > 0
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .background(Color.Black),
+                .background(Color.Black)
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             Box {
-                TopFlatIconBtn(R.drawable.pl_ic_add, "Add", showAddMenu, iconSize = 22) { showAddMenu = true }
+                TopFlatIconBtn(R.drawable.pl_ic_add, "Add", showAddMenu, iconSize = 21) { showAddMenu = true }
                 DropdownMenu(
                     expanded = showAddMenu,
                     onDismissRequest = { showAddMenu = false },
@@ -118,11 +130,13 @@ fun TopGlassBar(
                     FlatMenuRow("Shapes", R.drawable.pl_shapes) { showAddMenu = false; onAddShape() }
                     FlatMenuRow("From Gallery", R.drawable.pl_controls_gallery) { showAddMenu = false; onAddImage() }
                     FlatMenuRow("Draw", R.drawable.pl_controls_draw) { showAddMenu = false; onAddDraw() }
+                    FlatHDivider()
+                    FlatMenuRow("Quotes", R.drawable.pl_controls_quote) { showAddMenu = false; onOpenQuotes() }
                 }
             }
 
             Box {
-                TopFlatIconBtn(R.drawable.pl_action_save, "Save", showSaveMenu, iconSize = 22) { showSaveMenu = true }
+                TopFlatIconBtn(R.drawable.pl_action_save, "Save", showSaveMenu, iconSize = 21) { showSaveMenu = true }
                 DropdownMenu(
                     expanded = showSaveMenu,
                     onDismissRequest = { showSaveMenu = false },
@@ -157,24 +171,117 @@ fun TopGlassBar(
                 }
             }
 
-            TopFlatIconBtn(R.drawable.pl_ic_share, "Share", false, iconSize = 22, onClick = onShare)
-            TopFlatIconBtn(R.drawable.pl_controls_quote, "Quotes", false, iconSize = 22, onClick = onOpenQuotes)
+            // Global Cross-Canvas/Project Copy
+            Box(
+                modifier = Modifier
+                    .size(width = 30.dp, height = 32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (canCopyNow) Color(0xFF1A1B20) else Color.Transparent)
+                    .border(0.8.dp, if (canCopyNow) Color(0xFF333642) else Color.Transparent, RoundedCornerShape(6.dp))
+                    .alpha(if (canCopyNow) 1f else 0.42f)
+                    .clickable(onClick = onCopyToClipboard),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = LumaLabIcons.Copy,
+                    contentDescription = "Copy",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            // Global Cross-Canvas/Project Paste with live count badge
+            Box {
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .widthIn(min = 32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (hasClipboard) Color(0xFF162B4D) else Color.Transparent)
+                        .border(
+                            width = if (hasClipboard) 1.dp else 0.8.dp,
+                            color = if (hasClipboard) Color(0xFF2680EB) else Color(0xFF2A2A30),
+                            shape = RoundedCornerShape(6.dp)
+                        )
+                        .alpha(if (hasClipboard) 1f else 0.42f)
+                        .combinedClickable(
+                            onClick = onPasteFromClipboard,
+                            onLongClick = { if (hasClipboard) showPasteMenu = true }
+                        )
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = LumaLabIcons.Paste,
+                            contentDescription = "Paste",
+                            tint = if (hasClipboard) Color(0xFF93C5FD) else Color.White,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        if (hasClipboard) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF2680EB))
+                                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "$clipboardCount",
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    lineHeight = 10.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showPasteMenu,
+                    onDismissRequest = { showPasteMenu = false },
+                    containerColor = Color(0xFF222222)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Paste Here", color = Color.White, fontSize = 13.sp) },
+                        leadingIcon = { Icon(LumaLabIcons.Paste, null, tint = Color(0xFF60A5FA), modifier = Modifier.size(16.dp)) },
+                        onClick = { showPasteMenu = false; onPasteInPlace() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Paste Centered", color = Color.White, fontSize = 13.sp) },
+                        leadingIcon = { Icon(LumaLabIcons.Paste, null, tint = Color.White, modifier = Modifier.size(16.dp)) },
+                        onClick = { showPasteMenu = false; onPasteCentered() }
+                    )
+                    FlatHDivider()
+                    DropdownMenuItem(
+                        text = { Text("Clear Clipboard", color = Color(0xFFF87171), fontSize = 13.sp) },
+                        leadingIcon = { Icon(LumaLabIcons.Delete, null, tint = Color(0xFFF87171), modifier = Modifier.size(16.dp)) },
+                        onClick = { showPasteMenu = false; showClearClipConfirm = true }
+                    )
+                }
+            }
+
+            TopFlatIconBtn(R.drawable.pl_ic_share, "Share", false, iconSize = 21, onClick = onShare)
 
             Box(
                 modifier = Modifier
-                    .height(28.dp)
+                    .height(27.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xFF1D4ED8))
                     .border(1.dp, Color(0xFF60A5FA), RoundedCornerShape(14.dp))
                     .clickable(onClick = onOpenAiStudio)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("✦ AI", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text("✦ AI", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
             }
 
             Box {
-                TopFlatIconBtn(R.drawable.pl_action_menu, "More", showMoreMenu, iconSize = 22) { showMoreMenu = true }
+                TopFlatIconBtn(R.drawable.pl_action_menu, "More", showMoreMenu, iconSize = 21) { showMoreMenu = true }
                 DropdownMenu(
                     expanded = showMoreMenu,
                     onDismissRequest = { showMoreMenu = false },
@@ -187,6 +294,10 @@ fun TopGlassBar(
                     FlatHDivider()
                     CompactOverflowRow("Fullscreen", vectorIcon = LumaLabIcons.Fullscreen) {
                         showMoreMenu = false; onToggleFullscreen()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow("Quotes", resId = R.drawable.pl_controls_quote) {
+                        showMoreMenu = false; onOpenQuotes()
                     }
                     FlatHDivider()
                     CompactOverflowRow("Use Image From Camera", resId = R.drawable.pl_controls_camera) {
@@ -290,12 +401,12 @@ fun TopGlassBar(
 
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(30.dp)
                         .alpha(if (hasSelection) 1f else 0.35f)
                         .clickable(enabled = hasSelection, onClick = onDeleteSelected),
                     contentAlignment = Alignment.Center
                 ) {
-                    PixelLabIcon(R.drawable.pl_quick_delete, "Delete", LumaColors.AccentBlue, Modifier.size(18.dp))
+                    PixelLabIcon(R.drawable.pl_quick_delete, "Delete", LumaColors.AccentBlue, Modifier.size(17.dp))
                 }
             }
 
@@ -305,11 +416,11 @@ fun TopGlassBar(
             // Right: Undo, Redo, Zoom+%, Grid, Scale/Ruler, Layers
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(27.dp)
                         .alpha(if (canUndo) 1f else 0.35f)
                         .clickable(enabled = canUndo, onClick = onUndo),
                     contentAlignment = Alignment.Center
@@ -318,13 +429,13 @@ fun TopGlassBar(
                         imageVector = LumaLabIcons.Undo,
                         contentDescription = "Undo",
                         tint = if (canUndo) Color.White else LumaColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(27.dp)
                         .alpha(if (canRedo) 1f else 0.35f)
                         .clickable(enabled = canRedo, onClick = onRedo),
                     contentAlignment = Alignment.Center
@@ -333,7 +444,7 @@ fun TopGlassBar(
                         imageVector = LumaLabIcons.Redo,
                         contentDescription = "Redo",
                         tint = if (canRedo) Color.White else LumaColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
 
@@ -351,7 +462,7 @@ fun TopGlassBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(27.dp)
                             .combinedClickable(
                                 onClick = onToggleZoom,
                                 onLongClick = onResetZoom
@@ -362,30 +473,30 @@ fun TopGlassBar(
                             R.drawable.pl_action_zoom,
                             "Zoom",
                             if (isZoomMode) Color(0xFF2680EB) else Color.White,
-                            Modifier.size(18.dp)
+                            Modifier.size(17.dp)
                         )
                     }
                     if (isZoomMode || zoomPercent != 100) {
                         Text(
                             text = "$zoomPercent%",
                             color = Color(0xFF2680EB),
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             modifier = Modifier
                                 .clickable(onClick = onResetZoom)
-                                .padding(end = 5.dp, top = 5.dp, bottom = 5.dp)
+                                .padding(end = 4.dp, top = 5.dp, bottom = 5.dp)
                         )
                     }
                 }
 
-                TopFlatIconBtn(R.drawable.pl_grid24, "Grid", isGridEnabled, iconSize = 19, onClick = onToggleGrid)
+                TopFlatIconBtn(R.drawable.pl_grid24, "Grid", isGridEnabled, iconSize = 18, onClick = onToggleGrid)
 
                 // Scale / Ruler icon right beside Grid: short tap toggles rulers, long press opens unit menu
                 Box {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(29.dp)
                             .clip(RoundedCornerShape(5.dp))
                             .background(if (isRulerEnabled) Color(0xFF162B4D) else Color.Transparent)
                             .combinedClickable(
@@ -398,7 +509,7 @@ fun TopGlassBar(
                             imageVector = LumaLabIcons.Ruler,
                             contentDescription = "Scale / Ruler",
                             tint = if (isRulerEnabled) Color(0xFF2680EB) else Color.White,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
@@ -452,6 +563,20 @@ fun TopGlassBar(
 
         FlatHDivider()
     }
+
+    if (showClearClipConfirm) {
+        BackConfirmAlertDialog(
+            title = "Confirmation :",
+            message = "Clear copied layers from the clipboard?",
+            confirmLabel = "CLEAR",
+            cancelLabel = "CANCEL",
+            onDismissCancel = { showClearClipConfirm = false },
+            onConfirmBack = {
+                showClearClipConfirm = false
+                onClearClipboard()
+            }
+        )
+    }
 }
 
 @Composable
@@ -465,7 +590,7 @@ private fun TopFlatIconBtn(
 ) {
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(29.dp)
             .alpha(if (enabled) 1f else 0.35f)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center

@@ -37,6 +37,11 @@ data class ExportResult(
 object ExportManager {
     private const val MAX_EXPORT_DIM = 4096
 
+    private fun maxSafeExportDim(format: ExportFormat): Int = when (format) {
+        ExportFormat.PSB -> 16384
+        else -> 8192
+    }
+
     fun parsePageIndices(totalPages: Int, currentIdx: Int, scope: ExportPageScope, customRange: String): List<Int> {
         if (totalPages <= 1 || scope == ExportPageScope.CURRENT_PAGE) {
             return listOf(currentIdx.coerceIn(0, (totalPages - 1).coerceAtLeast(0)))
@@ -84,7 +89,7 @@ object ExportManager {
         val allPages = state.resolvedPages()
         val pageIndices = parsePageIndices(allPages.size, state.currentPageIndex, pageScope, customRange)
 
-        val maxLimit = if (format == ExportFormat.PSB) 16384 else MAX_EXPORT_DIM
+        val maxLimit = maxSafeExportDim(format)
         val clampedDims = clampDimensions(targetWidth, targetHeight, maxLimit)
         val outW = clampedDims.first
         val outH = clampedDims.second
@@ -283,8 +288,14 @@ object ExportManager {
                     }
                 }
                 else -> {
+                    val resLabel = when {
+                        maxOf(outW, outH) >= 7000 -> "8K"
+                        maxOf(outW, outH) >= 5800 -> "6K"
+                        maxOf(outW, outH) >= 3800 -> "4K"
+                        else -> "${outW}×${outH}"
+                    }
                     if (pageIndices.size == 1) {
-                        onProgress("Rendering full-resolution artwork...", 0.4f)
+                        onProgress("Rendering $resLabel (${outW}×${outH})...", 0.35f)
                         val pageState = state.pageProjectState(pageIndices.first())
                         val bmp = renderScaledBitmap(pageState, outW, outH, preserveAlpha)
                         try {
@@ -296,7 +307,7 @@ object ExportManager {
                     } else {
                         var lastRes = ExportResult(true, PixelLabStorage.LUMALAB_ROOT_DIR.absolutePath)
                         for ((seq, pageIdx) in pageIndices.withIndex()) {
-                            onProgress("Exporting page ${seq + 1}/${pageIndices.size}", (seq + 1f) / pageIndices.size)
+                            onProgress("Exporting $resLabel page ${seq + 1}/${pageIndices.size}", (seq + 1f) / pageIndices.size)
                             val pageState = state.pageProjectState(pageIdx)
                             val bmp = renderScaledBitmap(pageState, outW, outH, preserveAlpha)
                             try {
@@ -383,7 +394,8 @@ object ExportManager {
             .substringBeforeLast('.')
         val allPages = state.resolvedPages()
         val pageIndices = parsePageIndices(allPages.size, state.currentPageIndex, pageScope, customRange)
-        val dims = clampDimensions(targetWidth, targetHeight, MAX_EXPORT_DIM)
+        val maxLimit = maxSafeExportDim(format)
+        val dims = clampDimensions(targetWidth, targetHeight, maxLimit)
         val isCmykMode = options.colorMode.equals("CMYK", ignoreCase = true) || format == ExportFormat.CMYK_PDF
         try {
             var mime = format.mimeType
@@ -702,18 +714,61 @@ object ExportManager {
         outH: Int,
         preserveAlpha: Boolean
     ): Bitmap {
-        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        if (!preserveAlpha && state.background is CanvasBackground.Transparent) {
-            canvas.drawColor(Color.WHITE)
+        var curW = outW.coerceAtLeast(16)
+        var curH = outH.coerceAtLeast(16)
+        var lastOom: OutOfMemoryError? = null
+        if (curW.toLong() * curH.toLong() > 16_000_000L) {
+            CanvasRenderer.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            System.gc()
         }
-        val sx = outW.toFloat() / state.canvasWidth.toFloat()
-        val sy = outH.toFloat() / state.canvasHeight.toFloat()
-        canvas.save()
-        canvas.scale(sx, sy)
-        CanvasRenderer.renderProject(canvas, state, MAX_EXPORT_DIM)
-        canvas.restore()
-        return bmp
+        for (attempt in 0..3) {
+            var bmp: Bitmap? = null
+            try {
+                bmp = Bitmap.createBitmap(curW, curH, Bitmap.Config.ARGB_8888)
+                val sx = curW.toFloat() / state.canvasWidth.toFloat().coerceAtLeast(1f)
+                val sy = curH.toFloat() / state.canvasHeight.toFloat().coerceAtLeast(1f)
+                val renderDim = maxOf(curW, curH).coerceIn(MAX_EXPORT_DIM, 8192)
+                try {
+                    val canvas = Canvas(bmp)
+                    if (!preserveAlpha && state.background is CanvasBackground.Transparent) {
+                        canvas.drawColor(Color.WHITE)
+                    }
+                    canvas.save()
+                    canvas.scale(sx, sy)
+                    CanvasRenderer.renderProject(canvas, state, renderDim, synchronous = true)
+                    canvas.restore()
+                    return bmp
+                } catch (renderOom: OutOfMemoryError) {
+                    // Try 4-strip clipped rendering onto the already allocated output bitmap
+                    CanvasRenderer.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                    System.gc()
+                    bmp.eraseColor(if (!preserveAlpha && state.background is CanvasBackground.Transparent) Color.WHITE else Color.TRANSPARENT)
+                    val strips = 4
+                    val canvas = Canvas(bmp)
+                    for (s in 0 until strips) {
+                        val y0 = (curH * s) / strips
+                        val y1 = (curH * (s + 1)) / strips
+                        if (y1 <= y0) continue
+                        canvas.save()
+                        canvas.clipRect(0f, y0.toFloat(), curW.toFloat(), y1.toFloat())
+                        canvas.scale(sx, sy)
+                        CanvasRenderer.renderProject(canvas, state, renderDim, synchronous = true)
+                        canvas.restore()
+                        CanvasRenderer.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+                    }
+                    return bmp
+                }
+            } catch (oom: OutOfMemoryError) {
+                lastOom = oom
+                bmp?.let { if (!it.isRecycled) it.recycle() }
+                CanvasRenderer.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                System.gc()
+                // Proportional step-down preserving exact aspect ratio (8K -> ~6K -> ~4.5K -> ~3.4K)
+                curW = (curW * 0.75f).roundToInt().coerceAtLeast(16)
+                curH = (curH * 0.75f).roundToInt().coerceAtLeast(16)
+            }
+        }
+        throw lastOom ?: OutOfMemoryError("Unable to allocate export bitmap")
     }
 
     private fun encodeRasterBitmap(bitmap: Bitmap, format: ExportFormat, options: ExportOptions = ExportOptions()): Pair<ByteArray, String> {

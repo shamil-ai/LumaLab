@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -132,6 +133,7 @@ fun SlideOutLayerDrawer(
     onBatchToggleVisibility: (Set<String>) -> Unit,
     onBatchToggleLock: (Set<String>) -> Unit,
     onBatchDuplicate: (Set<String>) -> Unit = {},
+    onBatchCopyToClipboard: (Set<String>) -> Unit = {},
     onBatchOpacity: (Set<String>, Float, Boolean) -> Unit = { _, _, _ -> },
     onBeginGesture: () -> Unit = {},
     onEndGesture: () -> Unit = {},
@@ -247,7 +249,34 @@ fun SlideOutLayerDrawer(
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        if (selectedLayer != null && !multiSelectMode) {
+                        if (multiSelectMode) {
+                            val hasValidMulti = multiSelectedIds.any { layerMap.containsKey(it) }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(if (hasValidMulti) Color(0xFF162B4D) else Color(0xFF222227))
+                                    .border(1.dp, if (hasValidMulti) LumaColors.AccentBlue else Color(0xFF33333B), RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        guardSelection { ids -> onBatchCopyToClipboard(ids) }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = LumaLabIcons.Copy,
+                                    contentDescription = "Copy",
+                                    tint = if (hasValidMulti) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = "Copy",
+                                    color = if (hasValidMulti) Color.White else Color(0xFF94A3B8),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        } else if (selectedLayer != null) {
                             Box {
                                 Row(
                                     modifier = Modifier
@@ -483,7 +512,7 @@ fun SlideOutLayerDrawer(
                                     guardSelection { onOpenBatchTool(BatchToolMode.OPACITY) }
                                 }
                                 BatchCompactChip(R.drawable.pl_controls_copy, "Copy", modifier = Modifier.weight(1f)) {
-                                    guardSelection { ids -> onBatchDuplicate(ids) }
+                                    guardSelection { ids -> onBatchCopyToClipboard(ids) }
                                 }
                             }
                             Row(
@@ -1145,8 +1174,11 @@ fun PixelLabBatchBottomBar(
     onMove: (dx: Float, dy: Float) -> Unit,
     onScale: (scaleFactor: Float) -> Unit,
     onRotate: (deltaDeg: Float) -> Unit,
+    onAlignElements: (h: Float?, v: Float?) -> Unit = { _, _ -> },
     onAlignRelative: (h: Float?, v: Float?) -> Unit,
     onOpacity: (opacity: Float) -> Unit,
+    canUndoStep: Boolean = false,
+    onUndoStep: () -> Unit = {},
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
@@ -1208,21 +1240,43 @@ fun PixelLabBatchBottomBar(
                 fontSize = 10.sp,
                 modifier = Modifier.padding(start = 4.dp)
             )
+            if (canUndoStep) {
+                Row(
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xFF1E293B))
+                        .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                        .clickable(onClick = onUndoStep)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(LumaLabIcons.Undo, "Undo Step", tint = Color(0xFF93C5FD), modifier = Modifier.size(12.dp))
+                    Text("Undo", color = Color(0xFF93C5FD), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
         FlatHDivider()
 
+        val isRelPos = mode == BatchToolMode.REL_POS
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 96.dp, max = 148.dp)
+                .then(
+                    if (isRelPos) Modifier.height(168.dp) else Modifier.heightIn(min = 104.dp, max = 148.dp)
+                )
                 .background(Color.Black),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .then(
+                        if (isRelPos) Modifier.fillMaxHeight().verticalScroll(rememberScrollState()) else Modifier
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 when (mode) {
@@ -1291,22 +1345,80 @@ fun PixelLabBatchBottomBar(
                         }
                     }
                     BatchToolMode.REL_POS -> {
-                        // Exact PixelLab 3-top + 3-bottom alignment buttons
-                        Row(
+                        // Section 1 (TOP): Canva-style Element-to-Element Alignment
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
-                            BatchIconBtn(LumaLabIcons.AlignObjLeft, "Align Left", Modifier.weight(1f)) { onAlignRelative(0f, null) }
-                            BatchIconBtn(LumaLabIcons.AlignObjHCenter, "Align H Center", Modifier.weight(1f)) { onAlignRelative(0.5f, null) }
-                            BatchIconBtn(LumaLabIcons.AlignObjRight, "Align Right", Modifier.weight(1f)) { onAlignRelative(1f, null) }
+                            Text(
+                                text = "Align Elements",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Align selected items with each other (Canva style)",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 9.5.sp
+                            )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            BatchIconBtn(LumaLabIcons.AlignObjTop, "Align Top", Modifier.weight(1f)) { onAlignRelative(null, 0f) }
-                            BatchIconBtn(LumaLabIcons.AlignObjVCenter, "Align V Center", Modifier.weight(1f)) { onAlignRelative(null, 0.5f) }
-                            BatchIconBtn(LumaLabIcons.AlignObjBottom, "Align Bottom", Modifier.weight(1f)) { onAlignRelative(null, 1f) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjLeft, "Left", Modifier.weight(1f)) { onAlignElements(0f, null) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjHCenter, "Center", Modifier.weight(1f)) { onAlignElements(0.5f, null) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjRight, "Right", Modifier.weight(1f)) { onAlignElements(1f, null) }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjTop, "Top", Modifier.weight(1f)) { onAlignElements(null, 0f) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjVCenter, "Middle", Modifier.weight(1f)) { onAlignElements(null, 0.5f) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjBottom, "Bottom", Modifier.weight(1f)) { onAlignElements(null, 1f) }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp)
+                                .height(1.dp)
+                                .background(Color(0xFF262B38))
+                        )
+
+                        // Section 2 (BOTTOM): PixelLab-style Page/Canvas Alignment
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = "Align to Page",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Move selection to page edges (PixelLab style)",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 9.5.sp
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjLeft, "Left", Modifier.weight(1f)) { onAlignRelative(0f, null) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjHCenter, "Center", Modifier.weight(1f)) { onAlignRelative(0.5f, null) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjRight, "Right", Modifier.weight(1f)) { onAlignRelative(1f, null) }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjTop, "Top", Modifier.weight(1f)) { onAlignRelative(null, 0f) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjVCenter, "Middle", Modifier.weight(1f)) { onAlignRelative(null, 0.5f) }
+                            BatchAlignTileBtn(LumaLabIcons.AlignObjBottom, "Bottom", Modifier.weight(1f)) { onAlignRelative(null, 1f) }
                         }
                     }
                     BatchToolMode.OPACITY -> {
@@ -1557,6 +1669,25 @@ private fun BatchIconBtn(icon: ImageVector, desc: String, modifier: Modifier = M
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, desc, tint = Color.White, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun BatchAlignTileBtn(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier = modifier
+            .height(39.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF1A1B20))
+            .border(1.dp, Color(0xFF2E303A), RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, label, tint = Color.White, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(label, color = Color(0xFFE2E8F0), fontSize = 9.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

@@ -247,7 +247,7 @@ fun BottomGlassDock(
     }
 
     val isLightroomDockAdjust = (ui.activeTool == ToolKey.FX_ADJUST) ||
-        (ui.activeTool == ToolKey.LAYER_ADJUST && selectedLayer is ImageLayer)
+        (ui.activeTool == ToolKey.LAYER_ADJUST && (selectedLayer is ImageLayer || selectedLayer is ShapeLayer || selectedLayer is TextLayer))
 
     Column(
         modifier = modifier
@@ -259,10 +259,15 @@ fun BottomGlassDock(
         when {
             // 0A. Lightroom-Style Expandable Dock Adjust Panel
             isLightroomDockAdjust -> {
-                val isLayerAdj = ui.activeTool == ToolKey.LAYER_ADJUST && selectedLayer is ImageLayer
-                val imgLayer = selectedLayer as? ImageLayer
-                val currentAdj = if (isLayerAdj && imgLayer != null) {
-                    imgLayer.adjustments
+                val isLayerAdj = ui.activeTool == ToolKey.LAYER_ADJUST &&
+                    (selectedLayer is ImageLayer || selectedLayer is ShapeLayer || selectedLayer is TextLayer)
+                val currentAdj = if (isLayerAdj) {
+                    when (selectedLayer) {
+                        is ImageLayer -> selectedLayer.adjustments
+                        is ShapeLayer -> selectedLayer.adjustments
+                        is TextLayer -> selectedLayer.adjustments
+                        else -> project.globalEffects.proAdjustments
+                    }
                 } else {
                     project.globalEffects.proAdjustments
                 }
@@ -270,7 +275,7 @@ fun BottomGlassDock(
                     title = if (isLayerAdj) "Layer Adjust" else "Adjust",
                     adjustments = currentAdj,
                     onRequestSampleBitmap = {
-                        if (isLayerAdj && imgLayer != null) {
+                        if (isLayerAdj) {
                             runCatching { CanvasRenderer.prepareAdjustmentPreviewBitmap(project, true) }.getOrNull()
                         } else {
                             renderEyedropperBitmap()
@@ -280,7 +285,12 @@ fun BottomGlassDock(
                     onEndGesture = onEndGesture,
                     onUpdateAdjustments = { next ->
                         if (isLayerAdj) {
-                            onUpdateImage(false) { it.copy(adjustments = next) }
+                            when (selectedLayer) {
+                                is ImageLayer -> onUpdateImage(false) { it.copy(adjustments = next) }
+                                is ShapeLayer -> onUpdateShape(false) { it.copy(adjustments = next) }
+                                is TextLayer -> onUpdateText(false) { it.copy(adjustments = next) }
+                                else -> Unit
+                            }
                         } else {
                             onUpdateEffects(false) { it.copy(proAdjustments = next) }
                         }
@@ -1694,6 +1704,7 @@ private fun TextToolsStrip(
             ToolStripButton("shadow", R.drawable.pl_controls_shadow, activeTool == ToolKey.TEXT_SHADOW) { onToggleTool(ToolKey.TEXT_SHADOW) }
             ToolStripButton("inner sh", R.drawable.pl_controls_shadow_inner, activeTool == ToolKey.TEXT_INNER_SHADOW) { onToggleTool(ToolKey.TEXT_INNER_SHADOW) }
             ToolStripButton("emboss", R.drawable.pl_controls_emboss, activeTool == ToolKey.TEXT_EMBOSS || selectedText.emboss.enabled) { onToggleTool(ToolKey.TEXT_EMBOSS) }
+            ToolStripButton("adjust", R.drawable.pl_control_color_filters, activeTool == ToolKey.LAYER_ADJUST || !selectedText.adjustments.isIdentity()) { onToggleTool(ToolKey.LAYER_ADJUST) }
             ToolStripVectorButton("filter", LumaLabIcons.SparkleFilter, activeTool == ToolKey.TEXT_FILTER || selectedText.psFilter.isActive()) { onToggleTool(ToolKey.TEXT_FILTER) }
             ToolStripButton("persp", R.drawable.pl_controls_shape_perspective, activeTool == ToolKey.TEXT_PERSPECTIVE) { onToggleTool(ToolKey.TEXT_PERSPECTIVE) }
             ToolStripButton("3d rotate", R.drawable.pl_controls_rotation_3d, activeTool == ToolKey.TEXT_3D_ROTATE) { onToggleTool(ToolKey.TEXT_3D_ROTATE) }
@@ -1853,6 +1864,9 @@ private fun ElementToolsStrip(
                     ).show()
                 }
             } else if (selectedLayer is ShapeLayer) {
+                ToolStripButton("adjust", R.drawable.pl_control_color_filters, activeTool == ToolKey.LAYER_ADJUST || !selectedLayer.adjustments.isIdentity()) {
+                    onToggleTool(ToolKey.LAYER_ADJUST)
+                }
                 ToolStripVectorButton("filter", LumaLabIcons.SparkleFilter, activeTool == ToolKey.LAYER_FILTER || selectedLayer.psFilter.isActive()) {
                     onToggleTool(ToolKey.LAYER_FILTER)
                 }
@@ -3027,7 +3041,7 @@ private fun ToolParameterContent(
         }
         ToolKey.LAYER_CORNERS -> if (selected is ImageLayer || selected is ShapeLayer) {
             val maxR = (minOf(selected.width, selected.height) / 2f).coerceAtLeast(10f)
-            val curR = (selected as? ImageLayer)?.cornerRadius ?: (selected as? ShapeLayer)?.cornerRadius ?: 0f
+            val curR = (selected as? ImageLayer)?.cornerRadius ?: (selected as? ShapeLayer)?.effectiveCornerRadiusPx() ?: 0f
             PixelLabSlider(
                 label = "Corner rounding",
                 value = curR.coerceIn(0f, maxR),
@@ -3040,7 +3054,15 @@ private fun ToolParameterContent(
                 onBeginGesture()
                 when (selected) {
                     is ImageLayer -> onUpdateImage(false) { it.copy(cornerRadius = r) }
-                    is ShapeLayer -> onUpdateShape(false) { it.copy(cornerRadius = r) }
+                    is ShapeLayer -> onUpdateShape(false) {
+                        val sMaxR = (minOf(it.width, it.height) / 2f).coerceAtLeast(1f)
+                        val pct = ((r / sMaxR) * 100f).coerceIn(0f, 100f)
+                        it.copy(
+                            shapeType = if (r > 0.5f) ShapeType.ROUNDED_RECT else ShapeType.RECTANGLE,
+                            cornerRadius = r,
+                            cornerRadiusPercent = pct
+                        )
+                    }
                     else -> Unit
                 }
             }
@@ -3159,14 +3181,15 @@ private fun ToolParameterContent(
                 // 2. Radius % (0% = sharp square, 100% = full pill/circle)
                 if (shp.shapeType == ShapeType.RECTANGLE || shp.shapeType == ShapeType.ROUNDED_RECT) {
                     val maxRadPx = (minOf(shp.width, shp.height) / 2f).coerceAtLeast(1f)
-                    val radPct = ((shp.cornerRadius / maxRadPx) * 100f).coerceIn(0f, 100f)
+                    val radPct = shp.effectiveCornerRadiusPercent()
                     PixelLabSlider("radius", radPct, 0f..100f, "${radPct.roundToInt()}%", resetValue = 0f, onValueChangeFinished = onEndGesture) { pct ->
                         onBeginGesture()
                         val px = (pct / 100f) * maxRadPx
                         onUpdateShape(false) {
                             it.copy(
                                 shapeType = if (pct > 0.5f) ShapeType.ROUNDED_RECT else ShapeType.RECTANGLE,
-                                cornerRadius = px
+                                cornerRadius = px,
+                                cornerRadiusPercent = pct.coerceIn(0f, 100f)
                             )
                         }
                     }

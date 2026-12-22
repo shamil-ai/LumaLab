@@ -270,11 +270,21 @@ object UniversalExporters {
         return buf.array()
     }
 
+    private fun clampProportional(rawW: Float, rawH: Float, maxLongEdge: Int): Pair<Int, Int> {
+        val sw = rawW.coerceAtLeast(1f)
+        val sh = rawH.coerceAtLeast(1f)
+        val ratio = minOf(1f, maxLongEdge.toFloat() / maxOf(sw, sh))
+        return (sw * ratio).roundToInt().coerceAtLeast(1) to (sh * ratio).roundToInt().coerceAtLeast(1)
+    }
+
     fun encodeGif(bitmap: Bitmap): ByteArray {
-        val w = bitmap.width.coerceAtLeast(1).coerceAtMost(4096)
-        val h = bitmap.height.coerceAtLeast(1).coerceAtMost(4096)
+        val (w, h) = clampProportional(bitmap.width.toFloat(), bitmap.height.toFloat(), 4096)
+        val src = if (w != bitmap.width || h != bitmap.height) {
+            Bitmap.createScaledBitmap(bitmap, w, h, true)
+        } else bitmap
         val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (src !== bitmap && !src.isRecycled) src.recycle()
 
         // Build 256-color palette: 0..215 = 6x6x6 RGB cube, 216..254 = 39 grayscale steps, 255 = transparent
         val palette = ByteArray(256 * 3)
@@ -594,8 +604,7 @@ object UniversalExporters {
     }
 
     fun exportVectorPathsToAi(context: Context, paths: List<VectorPathItem>, width: Float, height: Float): ByteArray {
-        val w = width.roundToInt().coerceIn(64, 4096)
-        val h = height.roundToInt().coerceIn(64, 4096)
+        val (w, h) = clampProportional(width.coerceAtLeast(64f), height.coerceAtLeast(64f), 8192)
         val pdf = PdfDocument()
         return try {
             val info = PdfDocument.PageInfo.Builder(w, h, 1).create()
@@ -620,8 +629,7 @@ object UniversalExporters {
     // =========================================================================
 
     fun exportProjectToPsd(state: ProjectState, outW: Int = state.canvasWidth, outH: Int = state.canvasHeight): ByteArray {
-        val w = outW.coerceIn(1, 4096)
-        val h = outH.coerceIn(1, 4096)
+        val (w, h) = clampProportional(outW.toFloat(), outH.toFloat(), 8192)
         val sx = w.toFloat() / state.canvasWidth.coerceAtLeast(1).toFloat()
         val sy = h.toFloat() / state.canvasHeight.coerceAtLeast(1).toFloat()
 
@@ -854,8 +862,7 @@ object UniversalExporters {
     }
 
     fun exportProjectToLayerZip(state: ProjectState, outW: Int = state.canvasWidth, outH: Int = state.canvasHeight): ByteArray {
-        val w = outW.coerceIn(1, 4096)
-        val h = outH.coerceIn(1, 4096)
+        val (w, h) = clampProportional(outW.toFloat(), outH.toFloat(), 8192)
         val sx = w.toFloat() / state.canvasWidth.coerceAtLeast(1).toFloat()
         val sy = h.toFloat() / state.canvasHeight.coerceAtLeast(1).toFloat()
 

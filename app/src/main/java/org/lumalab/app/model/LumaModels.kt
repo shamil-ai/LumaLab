@@ -1306,7 +1306,8 @@ data class TextLayer(
     val texturePath: String? = null,
     val textureScale: Float = 1f,
     val textureMaintainRatio: Boolean = true,
-    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig()
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val adjustments: ProAdjustments = ProAdjustments()
 ) : CanvasLayer {
     override fun withTransform(
         x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
@@ -1472,12 +1473,14 @@ data class ShapeLayer(
     val strokeGradient: GradientConfig? = null,
     val strokeCapMode: Int = 0,
     val cornerRadius: Float = 36f,
+    val cornerRadiusPercent: Float? = null,
     val depth3d: Float = 0f,
     val innerShadow: ShadowConfig = ShadowConfig(),
     val texturePath: String? = null,
     val textureScale: Float = 1f,
     val textureMaintainRatio: Boolean = true,
     val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val adjustments: ProAdjustments = ProAdjustments(),
     val layer3d: Layer3DConfig = Layer3DConfig(),
     val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
     val bezierMask: BezierMaskConfig = BezierMaskConfig(),
@@ -1485,6 +1488,18 @@ data class ShapeLayer(
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f
 ) : CanvasLayer {
+    fun effectiveCornerRadiusPercent(): Float =
+        cornerRadiusPercent?.coerceIn(0f, 100f)
+            ?: ((cornerRadius / (minOf(width, height) / 2f).coerceAtLeast(1f)) * 100f).coerceIn(0f, 100f)
+
+    fun effectiveCornerRadiusPx(): Float {
+        val maxR = (minOf(width, height) / 2f).coerceAtLeast(0f)
+        return if (cornerRadiusPercent != null) {
+            maxR * (cornerRadiusPercent.coerceIn(0f, 100f) / 100f)
+        } else {
+            cornerRadius.coerceIn(0f, maxR)
+        }
+    }
     fun effectiveLayer3DConfig(): Layer3DConfig =
         if (layer3d.enabled || layer3d.depth != 12f || layer3d.rotateX != 0f || layer3d.rotateY != 0f || layer3d.rotateZ != 0f) {
             layer3d
@@ -1971,13 +1986,15 @@ enum class ExportFormat(
     ZIP("ZIP", "zip", "application/zip", ExportCategory.PROJECT_LAYERS)
 }
 
-enum class ExportQuality(val label: String, val scale: Float) {
-    DEFAULT("Default", 1f),
-    LOW("Low", 0.5f),
-    MEDIUM("Medium", 0.75f),
-    HIGH("High", 1.5f),
-    VERY_HIGH("Very High", 2f),
-    ULTRA("Ultra", 4f),
+enum class ExportQuality(val label: String, val scale: Float, val targetLongEdge: Int? = null) {
+    LOW("Low (0.5x)", 0.5f),
+    DEFAULT("Default (1x)", 1f),
+    HIGH("High (1.5x)", 1.5f),
+    QHD_2K("2K (2048px)", 1f, 2048),
+    UHD_4K("4K (4096px)", 1f, 4096),
+    UHD_6K("6K (6144px)", 1f, 6144),
+    ULTRA_4X("Ultra 4x", 4f, 8192),
+    UHD_8K("8K UHD (7680px)", 1f, 7680),
     CUSTOM("Custom", 1f)
 }
 

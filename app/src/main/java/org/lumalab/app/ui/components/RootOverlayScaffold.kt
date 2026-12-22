@@ -79,10 +79,10 @@ fun RootOverlayHost(content: @Composable () -> Unit) {
  */
 @Composable
 fun BackConfirmAlertDialog(
-    title: String = "Go Back?",
-    message: String = "Are you sure you want to go back? Unsaved changes in this tool may be lost.",
-    confirmLabel: String = "Go Back",
-    cancelLabel: String = "Cancel",
+    title: String = "Confirmation :",
+    message: String = "Are you sure you want to go back? Unsaved changes will be lost.",
+    confirmLabel: String = "GO BACK",
+    cancelLabel: String = "CANCEL",
     onDismissCancel: () -> Unit,
     onConfirmBack: () -> Unit
 ) {
@@ -134,8 +134,8 @@ fun BackConfirmAlertDialog(
 fun RootFullScreenOverlay(
     onBack: () -> Unit,
     confirmOnBack: Boolean = false,
-    confirmTitle: String = "Go Back?",
-    confirmMessage: String = "Are you sure you want to go back? Unsaved changes in this tool may be lost.",
+    confirmTitle: String = "Confirmation :",
+    confirmMessage: String = "Are you sure you want to go back? Unsaved changes will be lost.",
     content: @Composable () -> Unit
 ) {
     val registry = LocalRootOverlayRegistry.current
@@ -186,8 +186,8 @@ fun RootFullScreenOverlay(
 fun LumaFullScreenScaffoldOverlay(
     onBack: () -> Unit,
     confirmOnBack: Boolean = false,
-    confirmTitle: String = "Go Back?",
-    confirmMessage: String = "Are you sure you want to go back? Unsaved changes in this tool may be lost.",
+    confirmTitle: String = "Confirmation :",
+    confirmMessage: String = "Are you sure you want to go back? Unsaved changes will be lost.",
     containerColor: Color = Color.Black,
     topBar: @Composable () -> Unit = {},
     bottomBar: @Composable () -> Unit = {},

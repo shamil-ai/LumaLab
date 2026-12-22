@@ -25,6 +25,12 @@ enum class ImportTarget {
     TEXTURE
 }
 
+enum class PastePlacementMode {
+    SMART,
+    IN_PLACE,
+    CENTERED
+}
+
 sealed interface PendingImportProject {
     val displayName: String
     data class LocalFile(val file: File, override val displayName: String) : PendingImportProject
@@ -222,6 +228,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _liveTransform = MutableStateFlow<LiveTransformPreview?>(null)
     val liveTransform: StateFlow<LiveTransformPreview?> = _liveTransform.asStateFlow()
+    val clipboardSummary: StateFlow<ClipboardSummary?> = LumaLayerClipboard.summary
 
     fun updateLiveTransform(
         layerId: String,
@@ -294,6 +301,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         refreshLibraries()
         preloadBundledAssets()
         checkForRecoverableAutosave()
+        LumaLayerClipboard.initializeAsync(getApplication())
     }
 
     private fun checkForRecoverableAutosave() {
@@ -891,12 +899,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(multiSelectedIds = ids) }
     }
 
+    private val batchAlignStepSnapshots = ArrayDeque<ProjectState>()
+    private val _canUndoBatchAlign = MutableStateFlow(false)
+    val canUndoBatchAlign: StateFlow<Boolean> = _canUndoBatchAlign.asStateFlow()
+
     fun openBatchTool(mode: BatchToolMode) {
         val ids = _ui.value.multiSelectedIds
         if (ids.isEmpty()) {
             showMessage("You haven't selected anything!")
             return
         }
+        batchAlignStepSnapshots.clear()
+        _canUndoBatchAlign.value = false
         beginGestureBatch()
         _ui.update {
             it.copy(
@@ -911,12 +925,22 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(batchToolMode = mode) }
     }
 
+    fun undoBatchAlignStep() {
+        val prev = batchAlignStepSnapshots.removeLastOrNull() ?: return
+        _canUndoBatchAlign.value = batchAlignStepSnapshots.isNotEmpty()
+        _project.value = prev
+    }
+
     fun commitBatchTool() {
+        batchAlignStepSnapshots.clear()
+        _canUndoBatchAlign.value = false
         endGestureBatch()
         _ui.update { it.copy(batchToolMode = BatchToolMode.NONE) }
     }
 
     fun cancelBatchTool() {
+        batchAlignStepSnapshots.clear()
+        _canUndoBatchAlign.value = false
         val snap = gestureSnapshot
         gestureSnapshot = null
         activeMaskStrokePath = null
@@ -1286,11 +1310,20 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectLayer(layerId: String?) {
+        val curUi = _ui.value
+        val toolLocked = curUi.activeTool != ToolKey.NONE ||
+            curUi.isDrawMode ||
+            curUi.isMaskEditMode ||
+            curUi.isEraseLoupeActive ||
+            curUi.batchToolMode != BatchToolMode.NONE
+        if (toolLocked && layerId == null) return
+
         _liveTransform.value = null
         _project.update { state ->
             if (state.selectedLayerId == layerId) return@update state
             state.copy(selectedLayerId = layerId)
         }
+        if (toolLocked) return
         val selected = _project.value.layers.firstOrNull { it.id == layerId }
         when (selected) {
             is TextLayer -> _ui.update { it.copy(activeTab = BottomTab.TEXT, activeTool = ToolKey.NONE, isMaskEditMode = false) }
@@ -1403,7 +1436,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             height = size,
             shapeType = shapeType,
             fillColor = 0xFFFFFFFF.toInt(),
-            cornerRadius = if (shapeType == ShapeType.ROUNDED_RECT) 36f else 0f
+            cornerRadius = if (shapeType == ShapeType.ROUNDED_RECT) (size / 2f) * 0.20f else 0f,
+            cornerRadiusPercent = if (shapeType == ShapeType.ROUNDED_RECT) 20f else 0f
         )
         _project.update { state ->
             state.copy(layers = state.layers + newLayer, selectedLayerId = newLayer.id)
@@ -1960,6 +1994,28 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         updateSelectedLayer(recordHistory) { l -> if (l is ShapeLayer) updater(l) else l }
     }
 
+    fun updateSelectedShapeGeometry(
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float,
+        cornerRadius: Float,
+        cornerRadiusPercent: Float?,
+        recordHistory: Boolean = false
+    ) {
+        updateSelectedShape(recordHistory) { shp ->
+            if (shp.isLocked) shp
+            else shp.copy(
+                x = x,
+                y = y,
+                width = width.coerceAtLeast(16f),
+                height = height.coerceAtLeast(16f),
+                cornerRadius = cornerRadius.coerceAtLeast(0f),
+                cornerRadiusPercent = cornerRadiusPercent
+            )
+        }
+    }
+
     fun updateSelectedImage(recordHistory: Boolean = true, updater: (ImageLayer) -> ImageLayer) {
         updateSelectedLayer(recordHistory) { l -> if (l is ImageLayer) updater(l) else l }
     }
@@ -2365,6 +2421,275 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun copySelectedToClipboard(explicitIds: Set<String>? = null) {
+        val state = _project.value
+        val validIds = state.layers.map { it.id }.toSet()
+        val targetIds = when {
+            !explicitIds.isNullOrEmpty() -> explicitIds.filter { it in validIds }.toSet()
+            _ui.value.multiSelectedIds.isNotEmpty() -> _ui.value.multiSelectedIds.filter { it in validIds }.toSet()
+            state.selectedLayerId != null && state.selectedLayerId in validIds -> setOf(state.selectedLayerId)
+            else -> emptySet()
+        }
+        if (targetIds.isEmpty()) {
+            _ui.update { it.copy(snackbarMessage = "Select a layer or multiple layers to copy") }
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val summary = runCatching {
+                LumaLayerClipboard.copyLayers(ctx, state, targetIds)
+            }.getOrNull()
+            if (summary != null) {
+                val msg = if (summary.count == 1) {
+                    "Copied 1 layer — tap Paste on any page or project"
+                } else {
+                    "Copied ${summary.count} layers — tap Paste on any page or project"
+                }
+                _ui.update { it.copy(snackbarMessage = msg) }
+            } else {
+                _ui.update { it.copy(snackbarMessage = "Could not copy selected layer(s)") }
+            }
+        }
+    }
+
+    fun pasteFromClipboard(mode: PastePlacementMode = PastePlacementMode.SMART) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val payload = runCatching { LumaLayerClipboard.readForPaste(ctx) }.getOrNull()
+            if (payload == null || payload.layers.isEmpty()) {
+                _ui.update { it.copy(snackbarMessage = "Clipboard is empty") }
+                return@launch
+            }
+            var pastedIds = emptySet<String>()
+            var pastedLastId: String? = null
+            var pastedVisibleCount = 0
+
+            commitProjectChange(recordHistory = true) { state ->
+                val srcLayers = payload.layers
+                val idMap = HashMap<String, String>(srcLayers.size)
+                for (l in srcLayers) {
+                    idMap[l.id] = java.util.UUID.randomUUID().toString()
+                }
+                val dstW = state.canvasWidth.toFloat().coerceAtLeast(1f)
+                val dstH = state.canvasHeight.toFloat().coerceAtLeast(1f)
+                val srcW = payload.summary.sourceCanvasWidth.toFloat().coerceAtLeast(1f)
+                val srcH = payload.summary.sourceCanvasHeight.toFloat().coerceAtLeast(1f)
+                val sameSize = abs(srcW - dstW) < 2f && abs(srcH - dstH) < 2f
+                val sameExactPage = payload.summary.sourceProjectId == state.projectId &&
+                    payload.summary.sourcePageIndex == state.currentPageIndex
+
+                val nonGroup = srcLayers.filter { it !is GroupLayer }
+                var minX = Float.POSITIVE_INFINITY
+                var minY = Float.POSITIVE_INFINITY
+                var maxX = Float.NEGATIVE_INFINITY
+                var maxY = Float.NEGATIVE_INFINITY
+                for (l in nonGroup) {
+                    val aabb = CanvasRenderer.computeWorldTightAabb(l)
+                    minX = minOf(minX, aabb.left)
+                    minY = minOf(minY, aabb.top)
+                    maxX = maxOf(maxX, aabb.right)
+                    maxY = maxOf(maxY, aabb.bottom)
+                }
+                val hasBounds = minX.isFinite() && minY.isFinite() && maxX.isFinite() && maxY.isFinite()
+                val groupW = if (hasBounds) (maxX - minX).coerceAtLeast(1f) else srcW
+                val groupH = if (hasBounds) (maxY - minY).coerceAtLeast(1f) else srcH
+                val groupCx = if (hasBounds) (minX + maxX) * 0.5f else srcW * 0.5f
+                val groupCy = if (hasBounds) (minY + maxY) * 0.5f else srcH * 0.5f
+
+                val useCenteredOrScaled = !sameSize || mode == PastePlacementMode.CENTERED
+                val fitScale = if (useCenteredOrScaled) {
+                    val canvasScale = if (!sameSize) minOf(dstW / srcW, dstH / srcH) else 1f
+                    val bboxScale = minOf((dstW * 0.90f) / groupW, (dstH * 0.90f) / groupH)
+                    minOf(1f, canvasScale, bboxScale).coerceAtLeast(0.05f)
+                } else 1f
+                val samePageOffset = if (sameSize && sameExactPage && mode == PastePlacementMode.SMART) 24f else 0f
+
+                val pastedLayers = srcLayers.mapIndexed { idx, l ->
+                    val newId = idMap[l.id] ?: java.util.UUID.randomUUID().toString()
+                    val mappedParent = l.parentGroupId?.let { idMap[it] }
+                    val canKeepClip = idx > 0 && l.isClippedToBelow && srcLayers[idx - 1] !is GroupLayer
+                    val nx = if (useCenteredOrScaled) {
+                        dstW * 0.5f + (l.x - groupCx) * fitScale
+                    } else {
+                        (l.x + samePageOffset).coerceIn(-dstW * 0.5f, dstW * 1.5f)
+                    }
+                    val ny = if (useCenteredOrScaled) {
+                        dstH * 0.5f + (l.y - groupCy) * fitScale
+                    } else {
+                        (l.y + samePageOffset).coerceIn(-dstH * 0.5f, dstH * 1.5f)
+                    }
+                    scaleAndRetargetPastedLayer(
+                        layer = l,
+                        newId = newId,
+                        newParentId = mappedParent,
+                        newX = nx,
+                        newY = ny,
+                        scale = fitScale,
+                        keepClip = canKeepClip
+                    )
+                }
+
+                val pastedNonGroup = pastedLayers.filter { it !is GroupLayer }
+                pastedVisibleCount = pastedNonGroup.size.coerceAtLeast(pastedLayers.size)
+                pastedIds = pastedNonGroup.map { it.id }.toSet()
+                pastedLastId = (pastedNonGroup.lastOrNull() ?: pastedLayers.lastOrNull())?.id
+
+                state.copy(
+                    layers = state.layers + pastedLayers,
+                    selectedLayerId = pastedLastId ?: state.selectedLayerId
+                )
+            }
+
+            if (pastedLastId != null) {
+                _ui.update {
+                    it.copy(
+                        multiSelectedIds = if (pastedIds.size > 1) pastedIds else emptySet(),
+                        snackbarMessage = "Pasted $pastedVisibleCount layer${if (pastedVisibleCount == 1) "" else "s"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearClipboard() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            runCatching { LumaLayerClipboard.clear(ctx) }
+            _ui.update { it.copy(snackbarMessage = "Clipboard cleared") }
+        }
+    }
+
+    private fun scaleAndRetargetPastedLayer(
+        layer: CanvasLayer,
+        newId: String,
+        newParentId: String?,
+        newX: Float,
+        newY: Float,
+        scale: Float,
+        keepClip: Boolean
+    ): CanvasLayer {
+        fun sStroke(st: StrokeConfig) = if (abs(scale - 1f) < 0.005f) st else st.copy(width = st.width * scale)
+        fun sShadow(sh: ShadowConfig) = if (abs(scale - 1f) < 0.005f) sh else sh.copy(
+            blurRadius = sh.blurRadius * scale,
+            offsetX = sh.offsetX * scale,
+            offsetY = sh.offsetY * scale
+        )
+        val s = scale
+        return when (layer) {
+            is TextLayer -> {
+                val base = layer.copy(
+                    id = newId,
+                    parentGroupId = newParentId,
+                    isClippedToBelow = keepClip,
+                    x = newX,
+                    y = newY
+                )
+                if (abs(s - 1f) < 0.005f) base else base.copy(
+                    fontSize = (base.fontSize * s).coerceAtLeast(6f),
+                    width = (base.width * s).coerceAtLeast(36f),
+                    height = (base.height * s).coerceAtLeast(24f),
+                    paddingH = base.paddingH * s,
+                    paddingV = base.paddingV * s,
+                    paddingLeft = base.paddingLeft * s,
+                    paddingRight = base.paddingRight * s,
+                    paddingTop = base.paddingTop * s,
+                    paddingBottom = base.paddingBottom * s,
+                    textBgRadius = base.textBgRadius * s,
+                    stroke = sStroke(base.stroke),
+                    shadow = sShadow(base.shadow),
+                    innerShadow = sShadow(base.innerShadow)
+                )
+            }
+            is ImageLayer -> layer.copy(
+                id = newId,
+                parentGroupId = newParentId,
+                isClippedToBelow = keepClip,
+                x = newX,
+                y = newY,
+                width = if (abs(s - 1f) < 0.005f) layer.width else (layer.width * s).coerceAtLeast(8f),
+                height = if (abs(s - 1f) < 0.005f) layer.height else (layer.height * s).coerceAtLeast(8f),
+                cornerRadius = if (abs(s - 1f) < 0.005f) layer.cornerRadius else layer.cornerRadius * s,
+                stroke = sStroke(layer.stroke),
+                shadow = sShadow(layer.shadow),
+                innerShadow = sShadow(layer.innerShadow)
+            )
+            is ShapeLayer -> layer.copy(
+                id = newId,
+                parentGroupId = newParentId,
+                isClippedToBelow = keepClip,
+                x = newX,
+                y = newY,
+                width = if (abs(s - 1f) < 0.005f) layer.width else (layer.width * s).coerceAtLeast(8f),
+                height = if (abs(s - 1f) < 0.005f) layer.height else (layer.height * s).coerceAtLeast(8f),
+                cornerRadius = if (abs(s - 1f) < 0.005f) layer.cornerRadius else layer.cornerRadius * s,
+                stroke = sStroke(layer.stroke),
+                shadow = sShadow(layer.shadow),
+                innerShadow = sShadow(layer.innerShadow)
+            )
+            is DrawingLayer -> layer.copy(
+                id = newId,
+                parentGroupId = newParentId,
+                isClippedToBelow = keepClip,
+                x = newX,
+                y = newY,
+                width = if (abs(s - 1f) < 0.005f) layer.width else (layer.width * s).coerceAtLeast(8f),
+                height = if (abs(s - 1f) < 0.005f) layer.height else (layer.height * s).coerceAtLeast(8f),
+                strokes = if (abs(s - 1f) < 0.005f) layer.strokes else layer.strokes.map { ds ->
+                    ds.copy(
+                        width = ds.width * s,
+                        neonRadius = ds.neonRadius * s,
+                        points = ds.points.map { pt -> StrokePoint(pt.x * s, pt.y * s) }
+                    )
+                },
+                stroke = sStroke(layer.stroke),
+                shadow = sShadow(layer.shadow)
+            )
+            is ArrowLayer -> layer.copy(
+                id = newId,
+                parentGroupId = newParentId,
+                isClippedToBelow = keepClip,
+                x = newX,
+                y = newY,
+                width = if (abs(s - 1f) < 0.005f) layer.width else (layer.width * s).coerceAtLeast(8f),
+                height = if (abs(s - 1f) < 0.005f) layer.height else (layer.height * s).coerceAtLeast(8f),
+                headSize = if (abs(s - 1f) < 0.005f) layer.headSize else layer.headSize * s,
+                shaftThickness = if (abs(s - 1f) < 0.005f) layer.shaftThickness else layer.shaftThickness * s,
+                stroke = sStroke(layer.stroke),
+                shadow = sShadow(layer.shadow)
+            )
+            is BezierLayer -> layer.copy(
+                id = newId,
+                parentGroupId = newParentId,
+                isClippedToBelow = keepClip,
+                x = newX,
+                y = newY,
+                width = if (abs(s - 1f) < 0.005f) layer.width else (layer.width * s).coerceAtLeast(8f),
+                height = if (abs(s - 1f) < 0.005f) layer.height else (layer.height * s).coerceAtLeast(8f),
+                pathTextSize = if (abs(s - 1f) < 0.005f) layer.pathTextSize else layer.pathTextSize * s,
+                stroke = sStroke(layer.stroke),
+                shadow = sShadow(layer.shadow)
+            )
+            is VectorLayer -> layer.copy(
+                id = newId,
+                parentGroupId = newParentId,
+                isClippedToBelow = keepClip,
+                x = newX,
+                y = newY,
+                width = if (abs(s - 1f) < 0.005f) layer.width else (layer.width * s).coerceAtLeast(8f),
+                height = if (abs(s - 1f) < 0.005f) layer.height else (layer.height * s).coerceAtLeast(8f),
+                stroke = sStroke(layer.stroke),
+                shadow = sShadow(layer.shadow)
+            )
+            is GroupLayer -> layer.copy(
+                id = newId,
+                parentGroupId = newParentId,
+                isClippedToBelow = false,
+                x = newX,
+                y = newY
+            )
+        }
+    }
+
     fun batchUpdateOpacity(layerIds: Set<String>, opacity: Float, recordHistory: Boolean = true) {
         if (layerIds.isEmpty()) return
         val clamped = opacity.coerceIn(0f, 1f)
@@ -2377,10 +2702,106 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun pushBatchAlignUndoSnapshot() {
+        if (batchAlignStepSnapshots.size >= 30) {
+            batchAlignStepSnapshots.removeFirst()
+        }
+        batchAlignStepSnapshots.addLast(_project.value)
+        _canUndoBatchAlign.value = true
+    }
+
+    /**
+     * Canva-style Element-to-Element alignment within the multi-selection's collective bounding box.
+     * Falls back to aligning to canvas edge if only 1 unlocked layer is selected.
+     */
+    fun batchAlignElements(layerIds: Set<String>, horizontalFraction: Float?, verticalFraction: Float?, recordHistory: Boolean = false) {
+        if (layerIds.isEmpty()) return
+        val cw = _project.value.canvasWidth.toFloat()
+        val ch = _project.value.canvasHeight.toFloat()
+        val before = _project.value
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            val targets = state.layers.filter { it.id in layerIds && !it.isLocked && it !is GroupLayer }
+            if (targets.isEmpty()) return@commitProjectChange state
+            if (targets.size == 1) {
+                val single = targets.first()
+                val aabb = CanvasRenderer.computeWorldTightAabb(single)
+                val dx = horizontalFraction?.let { h ->
+                    when {
+                        h < 0.25f -> -aabb.left
+                        h > 0.75f -> cw - aabb.right
+                        else -> (cw * 0.5f) - ((aabb.left + aabb.right) * 0.5f)
+                    }
+                } ?: 0f
+                val dy = verticalFraction?.let { v ->
+                    when {
+                        v < 0.25f -> -aabb.top
+                        v > 0.75f -> ch - aabb.bottom
+                        else -> (ch * 0.5f) - ((aabb.top + aabb.bottom) * 0.5f)
+                    }
+                } ?: 0f
+                if (abs(dx) < 0.01f && abs(dy) < 0.01f) return@commitProjectChange state
+                return@commitProjectChange state.copy(
+                    layers = state.layers.map { l ->
+                        if (l.id == single.id) l.withTransform(x = l.x + dx, y = l.y + dy) else l
+                    }
+                )
+            }
+
+            val aabbs = HashMap<String, android.graphics.RectF>(targets.size)
+            var minLeft = Float.POSITIVE_INFINITY
+            var maxRight = Float.NEGATIVE_INFINITY
+            var minTop = Float.POSITIVE_INFINITY
+            var maxBottom = Float.NEGATIVE_INFINITY
+            for (l in targets) {
+                val aabb = CanvasRenderer.computeWorldTightAabb(l)
+                aabbs[l.id] = aabb
+                minLeft = minOf(minLeft, aabb.left)
+                maxRight = maxOf(maxRight, aabb.right)
+                minTop = minOf(minTop, aabb.top)
+                maxBottom = maxOf(maxBottom, aabb.bottom)
+            }
+            if (!minLeft.isFinite() || !minTop.isFinite()) return@commitProjectChange state
+            val selCenterX = (minLeft + maxRight) * 0.5f
+            val selCenterY = (minTop + maxBottom) * 0.5f
+
+            var changed = false
+            val mapped = state.layers.map { layer ->
+                val aabb = aabbs[layer.id] ?: return@map layer
+                val dx = horizontalFraction?.let { h ->
+                    when {
+                        h < 0.25f -> minLeft - aabb.left
+                        h > 0.75f -> maxRight - aabb.right
+                        else -> selCenterX - ((aabb.left + aabb.right) * 0.5f)
+                    }
+                } ?: 0f
+                val dy = verticalFraction?.let { v ->
+                    when {
+                        v < 0.25f -> minTop - aabb.top
+                        v > 0.75f -> maxBottom - aabb.bottom
+                        else -> selCenterY - ((aabb.top + aabb.bottom) * 0.5f)
+                    }
+                } ?: 0f
+                if (abs(dx) >= 0.01f || abs(dy) >= 0.01f) {
+                    changed = true
+                    layer.withTransform(x = layer.x + dx, y = layer.y + dy)
+                } else {
+                    layer
+                }
+            }
+            if (!changed) state else state.copy(layers = mapped)
+        }
+        if (!recordHistory && _project.value !== before) {
+            if (batchAlignStepSnapshots.size >= 30) batchAlignStepSnapshots.removeFirst()
+            batchAlignStepSnapshots.addLast(before)
+            _canUndoBatchAlign.value = true
+        }
+    }
+
     fun batchAlignRelative(layerIds: Set<String>, horizontalFraction: Float?, verticalFraction: Float?, recordHistory: Boolean = false) {
         if (layerIds.isEmpty()) return
         val cw = _project.value.canvasWidth.toFloat()
         val ch = _project.value.canvasHeight.toFloat()
+        val before = _project.value
         commitProjectChange(recordHistory = recordHistory) { state ->
             val targets = state.layers.filter { it.id in layerIds && !it.isLocked && it !is GroupLayer }
             if (targets.isEmpty()) return@commitProjectChange state
@@ -2418,6 +2839,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     } else layer
                 }
             )
+        }
+        if (!recordHistory && _project.value !== before) {
+            if (batchAlignStepSnapshots.size >= 30) batchAlignStepSnapshots.removeFirst()
+            batchAlignStepSnapshots.addLast(before)
+            _canUndoBatchAlign.value = true
         }
     }
 

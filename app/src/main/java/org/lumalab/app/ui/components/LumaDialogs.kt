@@ -2538,6 +2538,9 @@ fun AboutLumaLabDialog(
                             runCatching { uriHandler.openUri("https://github.com/shamil-ai/LumaLab") }
                         }
                     )
+
+                    FlatHDivider()
+                    DeveloperUpdateContactCard()
                 }
                 FlatHDivider()
                 Row(

@@ -465,8 +465,9 @@ object CanonicalFileEngine {
                     encodedLayers.add(EncodedLayer(node, 0, 0, 0, 0, emptyList()))
                     return@forEachIndexed
                 }
-                val bmpW = minOf(w, 4096)
-                val bmpH = minOf(h, 4096)
+                val layerCap = minOf(1f, 4096f / maxOf(w, h).coerceAtLeast(1).toFloat())
+                val bmpW = (w * layerCap).roundToInt().coerceAtLeast(1)
+                val bmpH = (h * layerCap).roundToInt().coerceAtLeast(1)
                 val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                 try {
                     val c = Canvas(bmp)

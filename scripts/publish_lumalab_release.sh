@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_DIR"
+
+TAG="${LUMALAB_TAG:-v1.0.2}"
+REPO="shamil-ai/LumaLab"
+APK_NAME="LumaLab-${TAG}.apk"
+BUILT_APK="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
+HISTORY_DIR="$HOME/lumalab_release_history"
+DOWNLOAD_DIR="/storage/emulated/0/Download"
+STAGE_DIR="$REPO_DIR/.release_tmp"
+NOTES_FILE="$STAGE_DIR/release_notes_${TAG}.md"
+
+echo "=== [1/9] Verifying Critical Invariants ==="
+grep -q "bubblePos" app/src/main/java/org/lumalab/app/ui/components/BottomGlassDock.kt
+grep -q "LiquidGlassTabBar" app/src/main/java/org/lumalab/app/ui/components/BottomGlassDock.kt
+grep -q "pl_shapes\|pl_controls_draw\|pl_controls_gallery" app/src/main/java/org/lumalab/app/ui/components/BottomGlassDock.kt
+grep -q "Upward 3x3 Batch Actions Grid" app/src/main/java/org/lumalab/app/ui/components/LayerDrawer.kt
+test -f app/src/main/java/org/lumalab/app/engine/DeltaApkPatcher.kt
+grep -q "6238986403" app/src/main/java/org/lumalab/app/ui/components/UpdateDialog.kt
+echo "Invariants OK."
+
+echo "=== [2/9] Building Debug APK ==="
+gradle assembleDebug --console=plain
+if [ ! -s "$BUILT_APK" ]; then
+    echo "ERROR: Built APK not found at $BUILT_APK" >&2
+    exit 1
+fi
+
+echo "=== [3/9] Computing APK Metadata & SHA-256 ==="
+IST_TIME="$(TZ='Asia/Kolkata' date '+%d %b %Y, %I:%M %p IST')"
+NEW_BYTES="$(stat -c%s "$BUILT_APK")"
+NEW_MB="$(awk -v b="$NEW_BYTES" 'BEGIN { printf "%.1f", b / 1048576 }')"
+NEW_SHA="$(sha256sum "$BUILT_APK" | awk '{print $1}')"
+NEW_SHORT8="${NEW_SHA:0:8}"
+NEW_SHORT12="${NEW_SHA:0:12}"
+echo "New APK: ${NEW_MB} MB (${NEW_BYTES} bytes) | SHA-256: ${NEW_SHA}"
+
+echo "=== [4/9] Generating Byte-Exact Smart Delta Patches ==="
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR" "$HISTORY_DIR"
+
+PATCH_JSON_LIST="$STAGE_DIR/patches_meta.jsonl"
+: > "$PATCH_JSON_LIST"
+PATCH_FILES=()
+PATCH_REPORT=""
+
+# Up to last 3 previous APKs newest-first
+GENERATED_COUNT=0
+while IFS= read -r OLD_APK; do
+    [ -f "$OLD_APK" ] || continue
+    OLD_SHA="$(sha256sum "$OLD_APK" | awk '{print $1}')"
+    if [ "$OLD_SHA" = "$NEW_SHA" ]; then
+        continue
+    fi
+    OLD_SHORT8="${OLD_SHA:0:8}"
+    OLD_BYTES="$(stat -c%s "$OLD_APK")"
+    OLD_MB="$(awk -v b="$OLD_BYTES" 'BEGIN { printf "%.1f", b / 1048576 }')"
+    PATCH_NAME="LumaLab-delta-${OLD_SHORT8}-to-${NEW_SHORT8}.lpatch"
+    PATCH_PATH="$STAGE_DIR/$PATCH_NAME"
+    echo "Generating patch from ${OLD_SHORT8}.apk (${OLD_MB} MB) -> ${NEW_SHORT8}..."
+    SUMMARY_JSON="$(python3 "$REPO_DIR/scripts/make_delta_patch.py" "$OLD_APK" "$BUILT_APK" "$PATCH_PATH")"
+    echo "$SUMMARY_JSON"
+    PATCH_SIZE="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['patch_size'])" "$SUMMARY_JSON")"
+    PATCH_SHA="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['patch_sha256'])" "$SUMMARY_JSON")"
+    SAVED_PCT="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['saved_percent'])" "$SUMMARY_JSON")"
+    PATCH_MB="$(awk -v b="$PATCH_SIZE" 'BEGIN { printf "%.2f", b / 1048576 }')"
+
+    python3 - "$PATCH_JSON_LIST" "$OLD_SHA" "$OLD_SHORT8" "$PATCH_NAME" "$PATCH_SIZE" "$PATCH_SHA" "$SAVED_PCT" "$REPO" "$TAG" <<'PYEOF'
+import json, sys
+out_path, old_sha, old_short, pname, psize, psha, saved, repo, tag = sys.argv[1:]
+entry = {
+    "from_sha256": old_sha,
+    "from_short": old_short,
+    "patch_name": pname,
+    "patch_size": int(psize),
+    "patch_sha256": psha,
+    "saved_percent": float(saved),
+    "download_url": f"https://github.com/{repo}/releases/download/{tag}/{pname}",
+}
+with open(out_path, "a", encoding="utf-8") as f:
+    f.write(json.dumps(entry) + "\n")
+PYEOF
+
+    PATCH_FILES+=("$PATCH_PATH")
+    PATCH_REPORT+="- ${PATCH_NAME}: ${PATCH_MB} MB (saves ${SAVED_PCT}% vs ${NEW_MB} MB full APK, PASS byte-exact)\n"
+    GENERATED_COUNT=$((GENERATED_COUNT + 1))
+    if [ "$GENERATED_COUNT" -ge 3 ]; then
+        break
+    fi
+done < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null | head -n 5 || true)
+
+MANIFEST_PATH="$STAGE_DIR/delta_manifest.json"
+python3 - "$PATCH_JSON_LIST" "$MANIFEST_PATH" "$TAG" "$APK_NAME" "$NEW_SHA" "$NEW_BYTES" <<'PYEOF'
+import json, sys
+jsonl_path, out_path, tag, target_asset, target_sha, target_size = sys.argv[1:]
+patches = []
+with open(jsonl_path, "r", encoding="utf-8") as f:
+    for line in f:
+        line = line.strip()
+        if line:
+            patches.append(json.loads(line))
+manifest = {
+    "schema": 1,
+    "tag": tag,
+    "target_asset": target_asset,
+    "target_sha256": target_sha,
+    "target_size": int(target_size),
+    "patches": patches,
+}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(manifest, f, indent=2)
+PYEOF
+echo "Generated $GENERATED_COUNT smart delta patch(es) + delta_manifest.json"
+
+echo "=== [5/9] Updating README.md & CHANGELOG Timestamp ==="
+python3 - "$REPO_DIR/README.md" "$IST_TIME" "$TAG" "$NEW_MB" "$NEW_SHORT12" <<'PYEOF'
+import re, sys
+path, ist_time, tag, new_mb, short12 = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    text = f.read()
+block = (
+    "<!-- LUMALAB_UPDATED_START -->\n"
+    f"> **Last Updated:** `{ist_time}` | **Version:** `{tag}` | **APK Size:** `{new_mb} MB` | **SHA-256:** `{short12}…`\n"
+    "<!-- LUMALAB_UPDATED_END -->"
+)
+updated = re.sub(
+    r"<!-- LUMALAB_UPDATED_START -->.*?<!-- LUMALAB_UPDATED_END -->",
+    block,
+    text,
+    flags=re.DOTALL,
+)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(updated)
+PYEOF
+
+echo "=== [6/9] Committing & Pushing Branch + Tag to GitHub & GitLab ==="
+BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+git add -A
+git reset -- '*.apk' '*.jks' '*.keystore' '*.lpatch' '.release_tmp' '.release_tmp/*' 2>/dev/null || true
+if ! git diff --cached --quiet; then
+    git commit -m "Release ${TAG}: 12-Button Dual Align, 8K Export, Top-Bar Copy/Paste, Multilingual Updater & Smart Delta Patch"
+fi
+git tag -f "$TAG"
+git push origin "$BRANCH"
+git push origin "refs/tags/${TAG}" --force
+
+GITLAB_REMOTE="$(git remote -v | awk '/gitlab/ {print $1; exit}' || true)"
+GITLAB_STATUS="Not configured (optional — run: git remote add gitlab <YOUR_GITLAB_URL> && git push gitlab ${BRANCH} --tags)"
+if [ -n "$GITLAB_REMOTE" ]; then
+    echo "Pushing to GitLab remote '$GITLAB_REMOTE'..."
+    git push "$GITLAB_REMOTE" "$BRANCH"
+    git push "$GITLAB_REMOTE" "refs/tags/${TAG}" --force
+    GITLAB_STATUS="Pushed branch '${BRANCH}' and tag '${TAG}' to '${GITLAB_REMOTE}'"
+    if command -v glab >/dev/null 2>&1; then
+        echo "glab detected; attaching release assets to GitLab..."
+        GLAB_ASSETS=("$BUILT_APK#$APK_NAME" "$MANIFEST_PATH#delta_manifest.json")
+        shopt -s nullglob
+        for pf in "$STAGE_DIR"/*.lpatch; do
+            [ -f "$pf" ] && GLAB_ASSETS+=("$pf#$(basename "$pf")")
+        done
+        shopt -u nullglob
+        glab release create "$TAG" "${GLAB_ASSETS[@]}" \
+            --name "LumaLab $TAG" --notes "Released $TAG ($APK_NAME, $NEW_MB MB)" 2>/dev/null || true
+    fi
+else
+    echo "INFO: $GITLAB_STATUS"
+fi
+
+echo "=== [7/9] Publishing to GitHub Release (${REPO} -> ${TAG}) FIRST ==="
+GH_TOKEN="$(gh auth token)"
+if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+    gh release create "$TAG" --repo "$REPO" --title "LumaLab ${TAG}" --notes "Preparing ${TAG}..." --draft=false
+fi
+
+REL_JSON="$(curl -4 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
+UPLOAD_BASE="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['upload_url'].split('{')[0])" "$REL_JSON")"
+
+# Remove stale target asset or leftover .uploading before atomic upload
+python3 - "$REL_JSON" "$APK_NAME" "${APK_NAME}.uploading" <<'PYEOF' | while read -r aid; do
+import json, sys
+d = json.loads(sys.argv[1])
+targets = set(sys.argv[2:])
+for a in d.get("assets", []):
+    if a.get("name") in targets:
+        print(a["id"])
+PYEOF
+    [ -n "$aid" ] && curl -4 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${aid}" >/dev/null
+done
+
+echo "Uploading ${APK_NAME}.uploading atomically..."
+UPLOAD_TMP="${APK_NAME}.uploading"
+RESP_FILE="$STAGE_DIR/upload_resp.json"
+HTTP_CODE="$(curl -4 --http1.1 -sS -o "$RESP_FILE" -w "%{http_code}" \
+    -X POST \
+    -H "Authorization: Bearer ${GH_TOKEN}" \
+    -H "Accept: application/vnd.github+json" \
+    -H "Content-Type: application/vnd.android.package-archive" \
+    --data-binary "@${BUILT_APK}" \
+    "${UPLOAD_BASE}?name=${UPLOAD_TMP}")"
+
+echo "GitHub APK upload HTTP status: $HTTP_CODE"
+if [ "$HTTP_CODE" != "201" ]; then
+    echo "ERROR: GitHub APK upload failed (HTTP $HTTP_CODE):" >&2
+    cat "$RESP_FILE" >&2
+    exit 1
+fi
+
+UPLOADED_ASSET_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])" "$RESP_FILE")"
+PATCH_RESP="$STAGE_DIR/rename_resp.json"
+RENAME_CODE="$(curl -4 -sS -o "$PATCH_RESP" -w "%{http_code}" \
+    -X PATCH \
+    -H "Authorization: Bearer ${GH_TOKEN}" \
+    -H "Accept: application/vnd.github+json" \
+    -d "{\"name\":\"${APK_NAME}\",\"label\":\"${APK_NAME}\"}" \
+    "https://api.github.com/repos/${REPO}/releases/assets/${UPLOADED_ASSET_ID}")"
+if [ "$RENAME_CODE" != "200" ]; then
+    echo "ERROR: Failed to finalize APK asset name (HTTP $RENAME_CODE)" >&2
+    cat "$PATCH_RESP" >&2
+    exit 1
+fi
+
+# Prune stale .lpatch files no longer referenced in delta_manifest.json
+REL_JSON_AFTER="$(curl -4 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
+python3 - "$REL_JSON_AFTER" "$MANIFEST_PATH" <<'PYEOF' | while read -r stale_id; do
+import json, sys
+rel = json.loads(sys.argv[1])
+man = json.load(open(sys.argv[2]))
+keep = {p["patch_name"] for p in man.get("patches", [])}
+for a in rel.get("assets", []):
+    name = a.get("name", "")
+    if name.endswith(".lpatch") and name not in keep:
+        print(a["id"])
+PYEOF
+    [ -n "$stale_id" ] && curl -4 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${stale_id}" >/dev/null
+done
+
+CHECKSUMS_PATH="$STAGE_DIR/checksums.sha256"
+printf "%s  %s\n" "$NEW_SHA" "$APK_NAME" > "$CHECKSUMS_PATH"
+
+UPLOAD_LIST=("$CHECKSUMS_PATH" "$MANIFEST_PATH")
+shopt -s nullglob
+for pf in "$STAGE_DIR"/*.lpatch; do
+    [ -f "$pf" ] && UPLOAD_LIST+=("$pf")
+done
+shopt -u nullglob
+gh release upload "$TAG" "${UPLOAD_LIST[@]}" --repo "$REPO" --clobber
+
+cat > "$NOTES_FILE" <<EOF
+<!-- LANG:ML -->
+### മലയാളം
+- **സ്മാർട്ട് ഡെൽറ്റാ അപ്‌ഡേറ്റ് (`LPD1`):** ചെറിയ അപ്‌ഡേറ്റുകൾക്കായി മുഴുവൻ APK-ക്ക് പകരം മാറിയ ഭാഗങ്ങൾ മാത്രം ഡൗൺലോഡ് ചെയ്യുന്നു (75–95% വരെ ഡാറ്റ ലാഭം; ആവശ്യമെങ്കിൽ പൂർണ്ണ APK ഫാൾബാക്ക്).
+- **12-ബട്ടൺ ഡ്യുവൽ ബാച്ച് അലൈൻ (`Rel Pos`):** തിരഞ്ഞെടുത്ത ലെയറുകൾ പരസ്പരം അലൈൻ ചെയ്യാൻ **Align Elements** മുകളിലും, പേജിലേക്ക് അലൈൻ ചെയ്യാൻ **Align to Page** താഴെയുമായി ഒരൊറ്റ സ്ക്രോൾ പാനലിൽ.
+- **8K പ്രോ എക്സ്പോർട്ട്:** 2K, 4K, Ultra 4x, 6K, 8K UHD വരെ പ്രൊപ്പോഷണൽ എക്സ്പോർട്ട് — ആകൃതി വളയാതെ, CMYK PDF/TIFF പിന്തുണയോടെ.
+- **ടോപ്പ്-ബാർ Copy & Paste:** ഏത് പേജിലേക്കും പ്രൊജക്റ്റിലേക്കും ലെയറുകൾ കോപ്പി/പേസ്റ്റ് ചെയ്യാം (ലൈവ് കൗണ്ട് ബാഡ്ജോടെ).
+- **ബഹുഭാഷാ അപ്‌ഡേറ്റ് ഡയലോഗ് & ഷേപ്പ്/ബ്ലെൻഡിംഗ്/ഇറേസ് ഫിക്സുകൾ:** Shape 4-side ഹാൻഡിലുകൾ, Layer Adjust + 3D Materials പൈപ്പ്‌ലൈൻ, കൃത്യമായ ബ്ലെൻഡിംഗ്, തത്സമയ Erase Color ലൂപ്പ്.
+
+<!-- LANG:EN -->
+### English
+- **Smart Delta Patch Updates (`LPD1`):** Downloads only changed MBs instead of the full APK (up to 75–95% data saved) with automatic full-APK fallback if needed.
+- **12-Button Dual Batch Alignment (`Rel Pos`):** Canva-style **Align Elements (Selection)** on top + PixelLab **Align to Page (Canvas)** below in a clean scrollable dock with single-tap Undo.
+- **Proportional 8K Export Engine:** Exact aspect-ratio presets (`2K`, `4K`, `Ultra 4x`, `6K`, `8K UHD`) with Aspect Ratio Lock and OOM-safe rendering across PNG, JPEG, WEBP, PDF, CMYK PDF/TIFF, PSD/PSB, EPS, AI, and SVG.
+- **Top-Bar Cross-Project Copy & Paste:** Copy 1 or multiple layers directly from the top bar or 3×3 Batch Grid and Paste cleanly into any page, blank canvas, or saved project.
+- **PixelLab Parity & Stability:** 4-side Shape edge resize handles, strict outside-canvas tool lock, Filter/3D Materials + Layer Adjust + Blending compositing fixes, and live Erase Color loupe.
+
+<!-- LANG:AR -->
+### العربية
+- **تحديثات ذكية جزئية (`LPD1`):** تحميل الأجزاء المتغيرة فقط بدلاً من التطبيق بالكامل (توفير 75–95% من البيانات) مع الرجوع التلقائي للنسخة الكاملة عند الحاجة.
+- **محاذاة مزدوجة من 12 زراً:** محاذاة العناصر فيما بينها (**Align Elements**) في الأعلى ومحاذاة الصفحة (**Align to Page**) في الأسفل مع زر تراجع فوري.
+- **تصدير احترافي حتى 8K:** الحفاظ التام على نسبة الأبعاد عبر `2K` و`4K` و`Ultra 4x` و`6K` و`8K UHD` ودعم CMYK PDF/TIFF.
+- **نسخ ولصق متعدد الطبقات من الشريط العلوي:** انسخ الطبقات مع الخطوط والتأثيرات والصور والصقها في أي صفحة أو مشروع آخر.
+
+<!-- LANG:HI -->
+### हिन्दी
+- **स्मार्ट डेल्टा पैच अपडेट (`LPD1`):** छोटे बदलावों के लिए पूरा APK डाउनलोड करने के बजाय केवल बदले हुए हिस्से डाउनलोड होते हैं (75–95% डेटा की बचत)।
+- **12-बटन डुअल बैच अलाइन (`Rel Pos`):** ऊपर Canva-स्टाइल **Align Elements** और नीचे **Align to Page** स्क्रॉल करने योग्य पैनल में, Undo सपोर्ट के साथ।
+- **8K प्रो एक्सपोर्ट:** `2K`, `4K`, `Ultra 4x`, `6K`, और `8K UHD` तक बिना आकार बिगड़े एक्सपोर्ट और CMYK PDF/TIFF सपोर्ट।
+- **टॉप-बार कॉपी और पेस्ट:** एक या अनेक लेयर्स को किसी भी पेज या दूसरे प्रोजेक्ट में आसानी से कॉपी-पेस्ट करें।
+
+---
+**Release Info:** \`${APK_NAME}\` · \`${NEW_MB} MB\` · Updated \`${IST_TIME}\` · SHA-256: \`${NEW_SHORT12}…\`
+**Need a new feature or update?** Contact: **+91 6238986403** • [WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403)
+EOF
+
+gh release edit "$TAG" --repo "$REPO" \
+    --title "LumaLab ${TAG} — Smart Delta Patch, 8K Export, Dual Align & Top-Bar Copy/Paste" \
+    --notes-file "$NOTES_FILE" \
+    --latest --draft=false
+
+echo "=== [8/9] GitHub Upload Verified! Exporting APK to Phone Download Folder ==="
+cp -f "$BUILT_APK" "${DOWNLOAD_DIR}/${APK_NAME}"
+cp -f "$BUILT_APK" "${DOWNLOAD_DIR}/LumaLab-debug.apk"
+cp -f "$CHECKSUMS_PATH" "${DOWNLOAD_DIR}/checksums.sha256"
+(cd "$DOWNLOAD_DIR" && sha256sum -c checksums.sha256)
+
+# Save new APK into ~/lumalab_release_history and keep newest 3
+cp -f "$BUILT_APK" "${HISTORY_DIR}/${NEW_SHORT8}.apk"
+mapfile -t HIST_ALL < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null || true)
+if [ "${#HIST_ALL[@]}" -gt 3 ]; then
+    for oldf in "${HIST_ALL[@]:3}"; do
+        rm -f "$oldf"
+    done
+fi
+
+rm -rf "$STAGE_DIR"
+
+echo "=== [9/9] RELEASE SUMMARY ==="
+echo "Tag: $TAG"
+echo "New APK: ${NEW_MB} MB (${NEW_BYTES} bytes)"
+echo "New SHA-256: $NEW_SHA"
+printf "%b" "$PATCH_REPORT"
+echo "GitHub Release URL: https://github.com/${REPO}/releases/latest"
+echo "Direct APK URL: https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
+echo "GitLab Status: $GITLAB_STATUS"
+echo "Local Downloads:"
+ls -lh "${DOWNLOAD_DIR}/${APK_NAME}" "${DOWNLOAD_DIR}/LumaLab-debug.apk" "${DOWNLOAD_DIR}/checksums.sha256"
+ls -lh "$HISTORY_DIR"

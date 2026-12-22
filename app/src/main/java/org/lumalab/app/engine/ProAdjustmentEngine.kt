@@ -22,6 +22,7 @@ object ProAdjustmentEngine {
 
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val adjustedCache = LruCache<String, Bitmap>(28)
+    private val eraseColorCache = LruCache<String, Bitmap>(24)
     private val basePreviewCache = LruCache<String, Bitmap>(12)
     private val basePixelsCache = LruCache<String, Triple<Int, Int, IntArray>>(8)
     private val lastReadyByTarget = ConcurrentHashMap<String, Bitmap>()
@@ -300,12 +301,43 @@ object ProAdjustmentEngine {
         return current
     }
 
+    /**
+     * Synchronous, strictly-keyed Erase Color pass (never depends on layer x/y/width/height/scale/rotation).
+     * Guarantees instant live preview while dragging tolerance/smoothness and zero flash-back on layer move.
+     */
+    fun getOrApplyEraseColorSync(
+        sourceKey: String,
+        sourceBitmap: Bitmap,
+        rules: List<EraseColorRule>,
+        maxDim: Int = 960,
+        isSync: Boolean = false
+    ): Bitmap {
+        if (rules.isEmpty() || sourceBitmap.isRecycled || sourceBitmap.width <= 0 || sourceBitmap.height <= 0) {
+            return sourceBitmap
+        }
+        val effectiveDim = if (isSync) maxDim.coerceAtLeast(32) else minOf(maxDim.coerceAtLeast(32), 960)
+        val cacheKey = "erase|$sourceKey|$effectiveDim|${sourceBitmap.width}x${sourceBitmap.height}|${sourceBitmap.generationId}|${rules.hashCode()}"
+        eraseColorCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return it }
+
+        val swSrc = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
+        val base = downscaleProxy(swSrc, effectiveDim)
+        val erased = applyEraseColorRulesSync(base, rules)
+        if (swSrc !== sourceBitmap && swSrc !== base && !swSrc.isRecycled) swSrc.recycle()
+        if (base !== sourceBitmap && base !== erased && !base.isRecycled) base.recycle()
+        if (!erased.isRecycled) {
+            eraseColorCache.put(cacheKey, erased)
+        }
+        return erased
+    }
+
     fun applyEraseColorRulesSync(
         source: Bitmap,
         rules: List<EraseColorRule>
     ): Bitmap {
-        if (rules.isEmpty()) return source
-        val out = source.copy(Bitmap.Config.ARGB_8888, true)
+        if (rules.isEmpty() || source.isRecycled || source.width <= 0 || source.height <= 0) return source
+        val swSource = BitmapUtils.ensureSoftwareArgb8888(source)
+        val out = swSource.copy(Bitmap.Config.ARGB_8888, true)
+        if (swSource !== source && !swSource.isRecycled) swSource.recycle()
         val w = out.width
         val h = out.height
         val pixels = IntArray(w * h)
@@ -315,15 +347,22 @@ object ProAdjustmentEngine {
         val tr = IntArray(ruleCount)
         val tg = IntArray(ruleCount)
         val tb = IntArray(ruleCount)
-        val maxD = FloatArray(ruleCount)
+        val threshD = FloatArray(ruleCount)
         val featherD = FloatArray(ruleCount)
+        val threshSq = FloatArray(ruleCount)
+        val maxCutSq = FloatArray(ruleCount)
         for (k in 0 until ruleCount) {
             val r = rules[k]
             tr[k] = (r.color shr 16) and 0xFF
             tg[k] = (r.color shr 8) and 0xFF
             tb[k] = r.color and 0xFF
-            maxD[k] = (r.tolerance.coerceIn(0f, 100f) / 100f) * 441.67f
-            featherD[k] = r.smoothEdges.coerceIn(0f, 10f) * 14f
+            val td = (r.tolerance.coerceIn(0f, 100f) / 100f) * 260f
+            val fd = if (r.smoothEdges > 0f) r.smoothEdges.coerceIn(0f, 10f) * 12f + 2f else 0f
+            threshD[k] = td
+            featherD[k] = fd
+            threshSq[k] = td * td
+            val mc = td + fd
+            maxCutSq[k] = mc * mc
         }
 
         for (i in pixels.indices) {
@@ -339,21 +378,20 @@ object ProAdjustmentEngine {
                 val dr = (r - tr[k]).toFloat()
                 val dg = (g - tg[k]).toFloat()
                 val db = (b - tb[k]).toFloat()
-                val dist = sqrt(dr * dr + dg * dg + db * db)
-                val md = maxD[k]
-                val fd = featherD[k]
-                if (dist <= md) {
+                val distSq = dr * dr + dg * dg + db * db
+                if (distSq <= threshSq[k]) {
                     minFactor = 0f
                     break
-                } else if (fd > 1f && dist < md + fd) {
-                    val f = ((dist - md) / fd).coerceIn(0f, 1f)
+                } else if (featherD[k] > 0f && distSq < maxCutSq[k]) {
+                    val dist = sqrt(distSq)
+                    val f = ((dist - threshD[k]) / featherD[k]).coerceIn(0f, 1f)
                     if (f < minFactor) minFactor = f
                 }
             }
             if (minFactor <= 0f) {
                 pixels[i] = px and 0x00FFFFFF
             } else if (minFactor < 1f) {
-                val newA = (a * minFactor).roundToInt().coerceIn(0, 255)
+                val newA = (a * minFactor).roundToInt().coerceIn(0, a)
                 pixels[i] = (newA shl 24) or (px and 0x00FFFFFF)
             }
         }
@@ -367,6 +405,7 @@ object ProAdjustmentEngine {
         hiResJobs.values.forEach { it.cancel() }
         hiResJobs.clear()
         adjustedCache.evictAll()
+        eraseColorCache.evictAll()
         basePreviewCache.evictAll()
         basePixelsCache.evictAll()
         lastReadyByTarget.clear()

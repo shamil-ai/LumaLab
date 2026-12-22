@@ -28,6 +28,7 @@ class LumaLabApplication : Application() {
             false
         }
         runCatching { org.lumalab.app.engine.MyProjectsRepository.prewarmAsync(this) }
+        runCatching { org.lumalab.app.engine.LumaLayerClipboard.initializeAsync(this) }
     }
 
     override fun onTrimMemory(level: Int) {

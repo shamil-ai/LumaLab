@@ -105,7 +105,8 @@ object CanvasRenderer {
         val liveBackdropSmall: Bitmap? = null,
         val liveShapeSmall: Bitmap? = null,
         val liveOutSmall: Bitmap? = null,
-        val belowShader: BitmapShader? = null
+        val belowShader: BitmapShader? = null,
+        val contentKey: Any? = null
     ) {
         val shaderMatrix = Matrix()
         val liveDstRect = RectF()
@@ -125,7 +126,8 @@ object CanvasRenderer {
     fun buildThreeTierDragCache(
         state: ProjectState,
         activeLayerId: String,
-        maxDim: Int = 1440
+        maxDim: Int = 1440,
+        contentKey: Any? = null
     ): ThreeTierDragCache? {
         val activeIdx = state.layers.indexOfFirst { it.id == activeLayerId }
         if (activeIdx < 0) return null
@@ -134,6 +136,14 @@ object CanvasRenderer {
         // Clipping-group layers or layers clipped-to-below stay on normal path for exact alpha masking
         val nextClipped = state.layers.getOrNull(activeIdx + 1)?.isClippedToBelow == true
         if (activeLayer.isClippedToBelow || nextClipped) return null
+        val aboveLayers = state.layers.subList(activeIdx + 1, state.layers.size)
+        if (aboveLayers.any { it.isVisible && (it.blendMode != LayerBlendMode.NORMAL || psFilterOf(it)?.isGlassLiquid() == true) }) {
+            return null
+        }
+        val psCfgCheck = psFilterOf(activeLayer)
+        if (psCfgCheck?.isGlassLiquid() == true && adjustmentsOf(activeLayer)?.isIdentity() == false) {
+            return null
+        }
 
         val w = state.canvasWidth.toFloat().coerceAtLeast(1f)
         val h = state.canvasHeight.toFloat().coerceAtLeast(1f)
@@ -145,7 +155,6 @@ object CanvasRenderer {
         val sy = ch / h
 
         val belowLayers = state.layers.subList(0, activeIdx)
-        val aboveLayers = state.layers.subList(activeIdx + 1, state.layers.size)
 
         val prevLayers = activeProjectLayers.get()
         activeProjectLayers.set(state.layers)
@@ -178,7 +187,7 @@ object CanvasRenderer {
 
         val psCfg = psFilterOf(activeLayer)
         val glassCfg = psCfg?.takeIf { it.isGlassLiquid() }
-        val isCustomPixelBlend = BlendModeEngine.requiresPixelBuffer(activeLayer.blendMode)
+        val isCustomPixelBlend = activeLayer.blendMode != LayerBlendMode.NORMAL
 
         // Render active layer once at max `maxDim` in its local unrotated space (using cached proxies/filters!)
         val rawEffH = if (activeLayer is TextLayer) {
@@ -246,7 +255,8 @@ object CanvasRenderer {
             liveBackdropSmall = liveBgSmall,
             liveShapeSmall = liveShapeSmall,
             liveOutSmall = liveOutSmall,
-            belowShader = shader
+            belowShader = shader,
+            contentKey = contentKey
         )
         } finally {
             activeProjectLayers.set(prevLayers)
@@ -269,22 +279,14 @@ object CanvasRenderer {
         val sc = canvas.save()
         canvas.clipRect(0f, 0f, w, h)
         val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
-        val blitPaint = scratch.paint.apply {
-            reset()
-            flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
-        }
-
-        val needNativeBlendIso = !cache.isGlassLiquid &&
-            cache.activeBlendMode != LayerBlendMode.NORMAL &&
-            !BlendModeEngine.requiresPixelBuffer(cache.activeBlendMode)
-        val isoSc = if (needNativeBlendIso) canvas.saveLayer(0f, 0f, w, h, null) else sc
+        val blitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
         // Tier 1: Below background + layers
         if (!cache.belowBitmap.isRecycled) {
             canvas.drawBitmap(cache.belowBitmap, null, dst, blitPaint)
         }
 
-        // Tier 2: Matrix-transformed active layer (ALWAYS filtered/processed; Glass & custom blends sample live backdrop!)
+        // Tier 2: Matrix-transformed active layer (ALWAYS filtered/processed; Glass & ALL non-Normal blends sample live backdrop!)
         if (!cache.activeBitmap.isRecycled) {
             val safeBaseSX = if (!cache.baseScaleX.isFinite() || abs(cache.baseScaleX) < 0.001f) 1f else cache.baseScaleX
             val safeBaseSY = if (!cache.baseScaleY.isFinite() || abs(cache.baseScaleY) < 0.001f) 1f else cache.baseScaleY
@@ -295,7 +297,7 @@ object CanvasRenderer {
             val liveOutSmall = cache.liveOutSmall
             val belowShader = cache.belowShader
 
-            if ((cache.isGlassLiquid || BlendModeEngine.requiresPixelBuffer(cache.activeBlendMode)) &&
+            if ((cache.isGlassLiquid || cache.activeBlendMode != LayerBlendMode.NORMAL) &&
                 liveBgSmall != null && liveShSmall != null && liveOutSmall != null &&
                 belowShader != null && !cache.belowBitmap.isRecycled
             ) {
@@ -361,27 +363,19 @@ object CanvasRenderer {
                         outBitmap = liveOutSmall,
                         config = cache.glassConfig
                     )
-                    val activePaint = scratch.fillPaint.apply {
-                        reset()
-                        flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+                    if (cache.activeBlendMode == LayerBlendMode.NORMAL) {
+                        canvas.drawBitmap(liveOutSmall, null, cache.liveDstRect, cache.livePaint)
+                    } else {
+                        BlendModeEngine.compositePixelBlend(liveBgSmall, liveOutSmall, cache.activeBlendMode)
+                        canvas.drawBitmap(liveBgSmall, null, cache.liveDstRect, cache.livePaint)
                     }
-                    if (cache.activeBlendMode != LayerBlendMode.NORMAL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        BlendModeEngine.toNativeBlendMode(cache.activeBlendMode)?.let { activePaint.blendMode = it }
-                    }
-                    canvas.drawBitmap(liveOutSmall, null, cache.liveDstRect, activePaint)
                 } else {
-                    // Custom Photoshop pixel-buffer blend mode live preview
+                    // Photoshop pixel-buffer blend mode live preview
                     BlendModeEngine.compositePixelBlend(liveBgSmall, liveShSmall, cache.activeBlendMode)
                     canvas.drawBitmap(liveBgSmall, null, cache.liveDstRect, cache.livePaint)
                 }
             } else {
-                val activePaint = scratch.fillPaint.apply {
-                    reset()
-                    flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
-                }
-                if (cache.activeBlendMode != LayerBlendMode.NORMAL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    BlendModeEngine.toNativeBlendMode(cache.activeBlendMode)?.let { activePaint.blendMode = it }
-                }
+                val activePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                 canvas.save()
                 canvas.translate(liveX, liveY)
                 canvas.rotate(liveRotation)
@@ -391,15 +385,9 @@ object CanvasRenderer {
             }
         }
 
-        if (needNativeBlendIso) {
-            canvas.restoreToCount(isoSc)
-        }
-
         // Tier 3: Above layers
         if (!cache.aboveBitmap.isRecycled) {
             dst.set(0f, 0f, w, h)
-            blitPaint.reset()
-            blitPaint.flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
             canvas.drawBitmap(cache.aboveBitmap, null, dst, blitPaint)
         }
         canvas.restoreToCount(sc)
@@ -420,23 +408,24 @@ object CanvasRenderer {
             val sc = canvas.save()
             canvas.clipRect(0f, 0f, w, h)
             val dst = scratch.rectF2.apply { set(0f, 0f, w, h) }
-            val blitPaint = scratch.paint3.apply {
-                reset()
-                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
-            }
-            val needIso = liveLayer.blendMode != LayerBlendMode.NORMAL && !BlendModeEngine.requiresPixelBuffer(liveLayer.blendMode)
-            val isoSc = if (needIso) canvas.saveLayer(0f, 0f, w, h, null) else sc
-            if (!cache.belowBitmap.isRecycled) {
-                canvas.drawBitmap(cache.belowBitmap, null, dst, blitPaint)
-            }
-            drawLayerWithBlend(canvas, liveLayer, w, h, 1080, synchronous = true)
-            if (needIso) {
-                canvas.restoreToCount(isoSc)
+            val blitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            if (liveLayer.blendMode != LayerBlendMode.NORMAL && !cache.belowBitmap.isRecycled) {
+                val cw = cache.belowBitmap.width.coerceAtLeast(16)
+                val ch = cache.belowBitmap.height.coerceAtLeast(16)
+                val compBmp = cache.belowBitmap.copy(Bitmap.Config.ARGB_8888, true)
+                val sx = cw / w.coerceAtLeast(1f)
+                val sy = ch / h.coerceAtLeast(1f)
+                compositeSingleLayerOntoBitmap(compBmp, liveLayer, w, h, sx, sy, 1080, synchronous = true)
+                canvas.drawBitmap(compBmp, null, dst, blitPaint)
+                if (!compBmp.isRecycled) compBmp.recycle()
+            } else {
+                if (!cache.belowBitmap.isRecycled) {
+                    canvas.drawBitmap(cache.belowBitmap, null, dst, blitPaint)
+                }
+                drawLayer(canvas, liveLayer, 1080, synchronous = true)
             }
             if (!cache.aboveBitmap.isRecycled) {
                 dst.set(0f, 0f, w, h)
-                blitPaint.reset()
-                blitPaint.flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
                 canvas.drawBitmap(cache.aboveBitmap, null, dst, blitPaint)
             }
             canvas.restoreToCount(sc)
@@ -747,8 +736,8 @@ object CanvasRenderer {
         val visibleLayers = groups.flatMap { g ->
             if (!g.base.isVisible) emptyList() else listOf(g.base) + g.clipped.filter { it.isVisible }
         }
-        val needsPixelBuffer = visibleLayers.any { BlendModeEngine.requiresPixelBuffer(it.blendMode) || psFilterOf(it)?.isGlassLiquid() == true }
-        val needsNativeBlendIsolation = !needsPixelBuffer && visibleLayers.any { it.blendMode != LayerBlendMode.NORMAL }
+        val needsPixelBuffer = visibleLayers.any { it.blendMode != LayerBlendMode.NORMAL || psFilterOf(it)?.isGlassLiquid() == true }
+        val needsNativeBlendIsolation = false
 
         if (needsPixelBuffer) {
             val maxSide = maxOf(w, h).coerceAtLeast(1f)
@@ -837,20 +826,21 @@ object CanvasRenderer {
         bitmapMaxDim: Int,
         synchronous: Boolean = false
     ) {
-        val nativeBlend = if (layer.blendMode != LayerBlendMode.NORMAL) {
-            BlendModeEngine.toNativeBlendMode(layer.blendMode)
-        } else null
-
+        if (layer.blendMode == LayerBlendMode.NORMAL) {
+            drawLayer(canvas, layer, bitmapMaxDim, synchronous)
+            return
+        }
+        val nativeBlend = BlendModeEngine.toNativeBlendMode(layer.blendMode)
         if (nativeBlend != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
-            val blendPaint = scratch.paint2.apply {
-                reset()
-                flags = Paint.ANTI_ALIAS_FLAG
+            val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                 blendMode = nativeBlend
             }
             val sc = canvas.saveLayer(0f, 0f, canvasW, canvasH, blendPaint)
-            drawLayer(canvas, layer, bitmapMaxDim, synchronous)
-            canvas.restoreToCount(sc)
+            try {
+                drawLayer(canvas, layer, bitmapMaxDim, synchronous)
+            } finally {
+                canvas.restoreToCount(sc)
+            }
         } else {
             drawLayer(canvas, layer, bitmapMaxDim, synchronous)
         }
@@ -896,12 +886,13 @@ object CanvasRenderer {
             maskCanvas.drawBitmap(baseBmp, 0f, 0f, maskPaint)
             if (!baseBmp.isRecycled) baseBmp.recycle()
 
-            val drawPaint = scratch.paint.apply {
-                reset()
-                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
-            }
-            if (base.blendMode != LayerBlendMode.NORMAL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                BlendModeEngine.toNativeBlendMode(base.blendMode)?.let { drawPaint.blendMode = it }
+            val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                xfermode = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    blendMode = if (base.blendMode != LayerBlendMode.NORMAL) {
+                        BlendModeEngine.toNativeBlendMode(base.blendMode)
+                    } else null
+                }
             }
             val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
             canvas.drawBitmap(compBmp, null, dst, drawPaint)
@@ -961,10 +952,17 @@ object CanvasRenderer {
         else -> null
     }
 
+    private fun adjustmentsOf(layer: CanvasLayer): ProAdjustments? = when (layer) {
+        is ImageLayer -> layer.adjustments
+        is ShapeLayer -> layer.adjustments
+        is TextLayer -> layer.adjustments
+        else -> null
+    }
+
     private fun stripPsFilterForShapeSilhouette(layer: CanvasLayer): CanvasLayer = when (layer) {
-        is ImageLayer -> layer.copy(psFilter = PhotoshopFilterConfig())
-        is ShapeLayer -> layer.copy(psFilter = PhotoshopFilterConfig())
-        is TextLayer -> layer.copy(psFilter = PhotoshopFilterConfig())
+        is ImageLayer -> layer.copy(psFilter = PhotoshopFilterConfig(), adjustments = ProAdjustments(), blendMode = LayerBlendMode.NORMAL)
+        is ShapeLayer -> layer.copy(psFilter = PhotoshopFilterConfig(), adjustments = ProAdjustments(), blendMode = LayerBlendMode.NORMAL)
+        is TextLayer -> layer.copy(psFilter = PhotoshopFilterConfig(), adjustments = ProAdjustments(), blendMode = LayerBlendMode.NORMAL)
         else -> layer
     }
 
@@ -1028,9 +1026,21 @@ object CanvasRenderer {
                 }
                 val bgSig = "${dstBmp.width}x${dstBmp.height}|$ux0,$uy0,${rawW}x$rawH|$bgHash"
                 val strippedForKey = when (layer) {
-                    is ImageLayer -> layer.copy(psFilter = layer.psFilter.copy(brushMaskEnabled = false, brushMaskPath = null, brushMaskVersion = 0))
-                    is TextLayer -> layer.copy(psFilter = layer.psFilter.copy(brushMaskEnabled = false, brushMaskPath = null, brushMaskVersion = 0))
-                    is ShapeLayer -> layer.copy(psFilter = layer.psFilter.copy(brushMaskEnabled = false, brushMaskPath = null, brushMaskVersion = 0))
+                    is ImageLayer -> layer.copy(
+                        blendMode = LayerBlendMode.NORMAL,
+                        adjustments = ProAdjustments(),
+                        psFilter = layer.psFilter.copy(brushMaskEnabled = false, brushMaskPath = null, brushMaskVersion = 0)
+                    )
+                    is TextLayer -> layer.copy(
+                        blendMode = LayerBlendMode.NORMAL,
+                        adjustments = ProAdjustments(),
+                        psFilter = layer.psFilter.copy(brushMaskEnabled = false, brushMaskPath = null, brushMaskVersion = 0)
+                    )
+                    is ShapeLayer -> layer.copy(
+                        blendMode = LayerBlendMode.NORMAL,
+                        adjustments = ProAdjustments(),
+                        psFilter = layer.psFilter.copy(brushMaskEnabled = false, brushMaskPath = null, brushMaskVersion = 0)
+                    )
                     else -> layer
                 }
                 PhotoshopFilterEngine.getOrRequestGlassPreview(
@@ -1042,13 +1052,32 @@ object CanvasRenderer {
                 )
             }
 
-            val finalCrop = if (glassCfg.brushMaskEnabled && glassCrop !== shapeCrop) {
+            val maskedCrop = if (glassCfg.brushMaskEnabled && glassCrop !== shapeCrop) {
                 val maskBmp = MaskRenderer.getOrLoadMaskBitmap(glassCfg.brushMaskPath)
                 if (maskBmp != null) MaskRenderer.compositeFilteredWithBrushMask(shapeCrop, glassCrop, maskBmp) else glassCrop
             } else glassCrop
 
+            val layerAdj = adjustmentsOf(layer)
+            val finalCrop = if (layerAdj != null && !layerAdj.isIdentity() && !maskedCrop.isRecycled) {
+                if (synchronous || bitmapMaxDim > BitmapUtils.MAX_PREVIEW_DIM) {
+                    ProAdjustmentEngine.applyAdjustments(maskedCrop, layerAdj, bitmapMaxDim)
+                } else {
+                    ProAdjustmentEngine.getOrRequestLayerPreview(
+                        layerId = "adj_glass_${layer.id}",
+                        sourceKey = "glass_${layer.id}_${glassCfg.hashCode()}_${maskedCrop.width}x${maskedCrop.height}_${maskedCrop.generationId}",
+                        sourceBitmap = maskedCrop,
+                        adjustments = layerAdj,
+                        eraseColorEnabled = false,
+                        eraseColorRules = emptyList()
+                    )
+                }
+            } else maskedCrop
+
             val unclippedDst = RectF(ux0.toFloat(), uy0.toFloat(), ux1.toFloat(), uy1.toFloat())
-            val paintBlit = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val paintBlit = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                xfermode = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) blendMode = null
+            }
             if (layer.blendMode == LayerBlendMode.NORMAL) {
                 Canvas(dstBmp).drawBitmap(finalCrop, null, unclippedDst, paintBlit)
             } else {
@@ -1060,8 +1089,12 @@ object CanvasRenderer {
 
             if (!shapeCrop.isRecycled) shapeCrop.recycle()
             if (!bgCrop.isRecycled) bgCrop.recycle()
-            if (synchronous && glassCrop !== shapeCrop && glassCrop !== finalCrop && !glassCrop.isRecycled) glassCrop.recycle()
-            if (finalCrop !== glassCrop && finalCrop !== shapeCrop && !finalCrop.isRecycled) finalCrop.recycle()
+            if (synchronous && glassCrop !== shapeCrop && glassCrop !== maskedCrop && glassCrop !== finalCrop && !glassCrop.isRecycled) glassCrop.recycle()
+            if (maskedCrop !== glassCrop && maskedCrop !== shapeCrop && maskedCrop !== finalCrop && !maskedCrop.isRecycled) maskedCrop.recycle()
+            if (finalCrop !== maskedCrop && finalCrop !== glassCrop && finalCrop !== shapeCrop &&
+                (synchronous || bitmapMaxDim > BitmapUtils.MAX_PREVIEW_DIM) && !finalCrop.isRecycled) {
+                finalCrop.recycle()
+            }
             return
         }
 
@@ -1070,15 +1103,6 @@ object CanvasRenderer {
             c.save()
             c.scale(sx, sy)
             drawLayer(c, layer, bitmapMaxDim, synchronous)
-            c.restore()
-            return
-        }
-        val nativeBlend = BlendModeEngine.toNativeBlendMode(layer.blendMode)
-        if (nativeBlend != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val c = Canvas(dstBmp)
-            c.save()
-            c.scale(sx, sy)
-            drawLayerWithBlend(c, layer, canvasW, canvasH, bitmapMaxDim, synchronous)
             c.restore()
             return
         }
@@ -1095,38 +1119,51 @@ object CanvasRenderer {
      */
     fun prepareAdjustmentPreviewBitmap(state: ProjectState, forLayer: Boolean): Bitmap? {
         if (forLayer) {
-            val layer = state.selectedLayer as? ImageLayer ?: return null
-            val raw = BitmapUtils.getCachedBitmap(layer.imagePath, 720)
-                ?: BitmapUtils.getCachedBitmap(layer.imagePath)
-                ?: return null
-            if (raw.isRecycled) return null
-            val safeRaw = BitmapUtils.ensureSoftwareArgb8888(raw)
-            val crop = layer.cropRect.clamped()
-            val sx = (crop.left * safeRaw.width).roundToInt().coerceIn(0, safeRaw.width - 1)
-            val sy = (crop.top * safeRaw.height).roundToInt().coerceIn(0, safeRaw.height - 1)
-            val sw = ((crop.right - crop.left) * safeRaw.width).roundToInt().coerceIn(1, safeRaw.width - sx)
-            val sh = ((crop.bottom - crop.top) * safeRaw.height).roundToInt().coerceIn(1, safeRaw.height - sy)
-            val cropped = Bitmap.createBitmap(safeRaw, sx, sy, sw, sh)
-            val maxSide = maxOf(cropped.width, cropped.height).coerceAtLeast(1)
-            val scaled = if (maxSide <= 720) {
-                cropped.copy(Bitmap.Config.ARGB_8888, true)
-            } else {
-                val r = 720f / maxSide
-                Bitmap.createScaledBitmap(
-                    cropped,
-                    (cropped.width * r).roundToInt().coerceAtLeast(16),
-                    (cropped.height * r).roundToInt().coerceAtLeast(16),
-                    true
-                )
+            val sel = state.selectedLayer ?: return null
+            if (sel is ImageLayer && !sel.emboss.enabled && !sel.psFilter.isActive()) {
+                val raw = BitmapUtils.getCachedBitmap(sel.imagePath, 720)
+                    ?: BitmapUtils.getCachedBitmap(sel.imagePath)
+                    ?: return null
+                if (raw.isRecycled) return null
+                val safeRaw = BitmapUtils.ensureSoftwareArgb8888(raw)
+                val crop = sel.cropRect.clamped()
+                val sx = (crop.left * safeRaw.width).roundToInt().coerceIn(0, safeRaw.width - 1)
+                val sy = (crop.top * safeRaw.height).roundToInt().coerceIn(0, safeRaw.height - 1)
+                val sw = ((crop.right - crop.left) * safeRaw.width).roundToInt().coerceIn(1, safeRaw.width - sx)
+                val sh = ((crop.bottom - crop.top) * safeRaw.height).roundToInt().coerceIn(1, safeRaw.height - sy)
+                val cropped = Bitmap.createBitmap(safeRaw, sx, sy, sw, sh)
+                val maxSide = maxOf(cropped.width, cropped.height).coerceAtLeast(1)
+                val scaled = if (maxSide <= 720) {
+                    cropped.copy(Bitmap.Config.ARGB_8888, true)
+                } else {
+                    val r = 720f / maxSide
+                    Bitmap.createScaledBitmap(
+                        cropped,
+                        (cropped.width * r).roundToInt().coerceAtLeast(16),
+                        (cropped.height * r).roundToInt().coerceAtLeast(16),
+                        true
+                    )
+                }
+                if (cropped !== scaled && !cropped.isRecycled) cropped.recycle()
+                return if (sel.eraseColorEnabled && sel.eraseColorRules.isNotEmpty()) {
+                    val erased = ProAdjustmentEngine.applyEraseColorRulesSync(scaled, sel.eraseColorRules)
+                    if (erased !== scaled && !scaled.isRecycled) scaled.recycle()
+                    erased
+                } else {
+                    scaled
+                }
             }
-            if (cropped !== scaled && !cropped.isRecycled) cropped.recycle()
-            return if (layer.eraseColorEnabled && layer.eraseColorRules.isNotEmpty()) {
-                val erased = ProAdjustmentEngine.applyEraseColorRulesSync(scaled, layer.eraseColorRules)
-                if (erased !== scaled && !scaled.isRecycled) scaled.recycle()
-                erased
-            } else {
-                scaled
+            if (sel is ImageLayer || sel is ShapeLayer || sel is TextLayer) {
+                val preAdjLayer = when (sel) {
+                    is ImageLayer -> sel.copy(adjustments = ProAdjustments(), blendMode = LayerBlendMode.NORMAL)
+                    is ShapeLayer -> sel.copy(adjustments = ProAdjustments(), blendMode = LayerBlendMode.NORMAL)
+                    is TextLayer -> sel.copy(adjustments = ProAdjustments(), blendMode = LayerBlendMode.NORMAL)
+                    else -> sel
+                }
+                val previewState = state.copy(layers = listOf(preAdjLayer))
+                return runCatching { renderCompositeForPreview(previewState, 720) }.getOrNull()
             }
+            return null
         }
         return runCatching { renderCompositeForPreview(state, 720) }.getOrNull()
     }
@@ -2677,7 +2714,7 @@ object CanvasRenderer {
         synchronous: Boolean = false
     ) {
         val safeMaxDim = bitmapMaxDim.coerceAtLeast(32)
-        if (layer.psFilter.isActive() || layer.emboss.enabled) {
+        if (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity()) {
             val bgPad = maxOf(
                 abs(layer.paddingLeft.finiteOr(0f)),
                 abs(layer.paddingRight.finiteOr(0f)),
@@ -2759,6 +2796,19 @@ object CanvasRenderer {
                     processed = finalBmp
                 } else if (layer.psFilter.brushMaskEnabled) {
                     // Wait for preview without applying uniformly
+                }
+            }
+            if (!layer.adjustments.isIdentity() && !processed.isRecycled) {
+                val adjBmp = if (isSync) {
+                    ProAdjustmentEngine.applyAdjustments(processed, layer.adjustments, bitmapMaxDim)
+                } else {
+                    val adjSrcKey = "${baseKey}_${layer.emboss.hashCode()}_${layer.psFilter.hashCode()}_${processed.width}x${processed.height}_${processed.generationId}"
+                    ProAdjustmentEngine.getOrRequestLayerPreview("adj_txt_${layer.id}", adjSrcKey, processed, layer.adjustments, false, emptyList())
+                }
+                if (adjBmp !== processed) {
+                    locallyCreated?.takeIf { !it.isRecycled }?.recycle()
+                    locallyCreated = if (isSync) adjBmp else null
+                    processed = adjBmp
                 }
             }
             val scratch = scratchDraw.get() ?: ScratchDrawObjects()
@@ -3887,25 +3937,22 @@ object CanvasRenderer {
             val raw = rawBmp
             val adj = layer.adjustments
             val hasErase = layer.eraseColorEnabled && layer.eraseColorRules.isNotEmpty()
-            val canLiveGpu = !isSync && !hasErase && !adj.isIdentity() && !layer.emboss.enabled && !layer.psFilter.isActive()
-            val useFastMatrix = canLiveGpu && GpuAdjustShaderEngine.canUseInstantMatrix(adj)
-            val useLiveAgsl = canLiveGpu && !useFastMatrix && canvas.isHardwareAccelerated &&
-                !layer.layer3d.enabled && GpuAdjustShaderEngine.canUseGpuAgslShader(adj)
-            var bmp = if ((adj.isIdentity() && !hasErase) || useFastMatrix || useLiveAgsl) {
-                raw
-            } else if (isSync) {
-                ProAdjustmentEngine.applyLayerPipeline(raw, adj, layer.eraseColorEnabled, layer.eraseColorRules, bitmapMaxDim)
+            val eraseSig = if (hasErase) "${layer.eraseColorRules.hashCode()}" else "0"
+            // Step 1: Erase Color ALWAYS runs first synchronously on source pixels (cached strictly by image+rules, never transform)
+            var bmp: Bitmap = if (hasErase) {
+                ProAdjustmentEngine.getOrApplyEraseColorSync(layer.imagePath, raw, layer.eraseColorRules, requestDim, isSync = isSync)
             } else {
-                ProAdjustmentEngine.getOrRequestLayerPreview(layer.id, layer.imagePath, raw, adj, layer.eraseColorEnabled, layer.eraseColorRules)
+                raw
             }
-            var locallyOwnedBmp: Bitmap? = if (isSync && bmp !== raw) bmp else null
+            var locallyOwnedBmp: Bitmap? = null
 
+            // Step 2: Emboss & Photoshop Filters / 3D Materials run before Layer Adjust
             if (layer.emboss.enabled) {
                 val emb = if (isSync) {
                     EmbossEngine.applyEmboss(bmp, layer.emboss)
                 } else {
-                    val adjKey = "${layer.imagePath}_${adj.hashCode()}_${layer.eraseColorEnabled}_${layer.eraseColorRules.hashCode()}"
-                    EmbossEngine.getOrRequestPreview("emb_img_${layer.id}", adjKey, bmp, layer.emboss)
+                    val embKey = "${layer.imagePath}_${eraseSig}_${bmp.width}x${bmp.height}_${bmp.generationId}"
+                    EmbossEngine.getOrRequestPreview("emb_img_${layer.id}", embKey, bmp, layer.emboss)
                 }
                 if (emb !== bmp) {
                     locallyOwnedBmp?.takeIf { !it.isRecycled }?.recycle()
@@ -3917,7 +3964,7 @@ object CanvasRenderer {
                 val fil = if (isSync) {
                     PhotoshopFilterEngine.applyFilter(bmp, layer.psFilter, bitmapMaxDim)
                 } else {
-                    val srcKey = "${layer.imagePath}_${adj.hashCode()}_${layer.eraseColorEnabled}_${layer.eraseColorRules.hashCode()}_${layer.emboss.hashCode()}"
+                    val srcKey = "${layer.imagePath}_${eraseSig}_${layer.emboss.hashCode()}_${bmp.width}x${bmp.height}_${bmp.generationId}"
                     PhotoshopFilterEngine.getOrRequestPreview("img_${layer.id}", srcKey, bmp, layer.psFilter)
                 }
                 if (fil !== bmp) {
@@ -3929,6 +3976,26 @@ object CanvasRenderer {
                     locallyOwnedBmp?.takeIf { !it.isRecycled }?.recycle()
                     locallyOwnedBmp = if (isSync || finalBmp !== fil) finalBmp else null
                     bmp = finalBmp
+                }
+            }
+
+            // Step 3: Layer Adjust (ProAdjustments) ALWAYS runs AFTER Filters & 3D Materials
+            val canLiveGpu = !isSync && !hasErase && !adj.isIdentity() && !layer.emboss.enabled && !layer.psFilter.isActive()
+            val useFastMatrix = canLiveGpu && GpuAdjustShaderEngine.canUseInstantMatrix(adj)
+            val useLiveAgsl = canLiveGpu && !useFastMatrix && canvas.isHardwareAccelerated &&
+                !layer.layer3d.enabled && GpuAdjustShaderEngine.canUseGpuAgslShader(adj)
+
+            if (!adj.isIdentity() && !useFastMatrix && !useLiveAgsl) {
+                val adjBmp = if (isSync) {
+                    ProAdjustmentEngine.applyAdjustments(bmp, adj, bitmapMaxDim)
+                } else {
+                    val adjKey = "${layer.imagePath}_${eraseSig}_${layer.emboss.hashCode()}_${layer.psFilter.hashCode()}_${bmp.width}x${bmp.height}_${bmp.generationId}"
+                    ProAdjustmentEngine.getOrRequestLayerPreview(layer.id, adjKey, bmp, adj, false, emptyList())
+                }
+                if (adjBmp !== bmp) {
+                    locallyOwnedBmp?.takeIf { !it.isRecycled }?.recycle()
+                    locallyOwnedBmp = if (isSync) adjBmp else null
+                    bmp = adjBmp
                 }
             }
 
@@ -3961,11 +4028,18 @@ object CanvasRenderer {
 
             val useLiveAgslAdjusted = canLiveGpu && !useFastMatrix && !needsBuffer &&
                 canvas.isHardwareAccelerated && !layer.layer3d.enabled && GpuAdjustShaderEngine.canUseGpuAgslShader(adj)
-            if (!useLiveAgslAdjusted && !adj.isIdentity() && !useFastMatrix && bmp === raw && !isSync) {
-                bmp = ProAdjustmentEngine.getOrRequestLayerPreview(layer.id, layer.imagePath, raw, adj, layer.eraseColorEnabled, layer.eraseColorRules)
-            } else if (!useLiveAgslAdjusted && !adj.isIdentity() && !useFastMatrix && bmp === raw && isSync) {
-                bmp = ProAdjustmentEngine.applyLayerPipeline(raw, adj, layer.eraseColorEnabled, layer.eraseColorRules, bitmapMaxDim)
-                if (bmp !== raw) locallyOwnedBmp = bmp
+            if (!useLiveAgslAdjusted && !adj.isIdentity() && !useFastMatrix && useLiveAgsl) {
+                val adjBmp = if (!isSync) {
+                    val adjKey = "${layer.imagePath}_${eraseSig}_${layer.emboss.hashCode()}_${layer.psFilter.hashCode()}_${bmp.width}x${bmp.height}_${bmp.generationId}"
+                    ProAdjustmentEngine.getOrRequestLayerPreview(layer.id, adjKey, bmp, adj, false, emptyList())
+                } else {
+                    ProAdjustmentEngine.applyAdjustments(bmp, adj, bitmapMaxDim)
+                }
+                if (adjBmp !== bmp) {
+                    locallyOwnedBmp?.takeIf { !it.isRecycled }?.recycle()
+                    locallyOwnedBmp = if (isSync) adjBmp else null
+                    bmp = adjBmp
+                }
             }
 
             if (useLiveAgslAdjusted) {
@@ -4389,7 +4463,7 @@ object CanvasRenderer {
 
     private fun shapeVisualKey(layer: ShapeLayer, maxDim: Int): String {
         return "shp_base|${layer.id}|$maxDim|${layer.shapeType}|${layer.width}|${layer.height}|" +
-            "${layer.fillColor}|${layer.fillGradient?.hashCode()}|${layer.cornerRadius}|${layer.texturePath}|" +
+            "${layer.fillColor}|${layer.fillGradient?.hashCode()}|${layer.cornerRadius}|${layer.cornerRadiusPercent}|${layer.texturePath}|" +
             "${layer.textureScale}|${layer.textureMaintainRatio}|${layer.stroke.hashCode()}|${layer.shadow.hashCode()}|" +
             "${layer.innerShadow.hashCode()}|${layer.depth3d}|${layer.layer3d.hashCode()}|${layer.fillOpacity}|${layer.strokeOpacity}|${layer.strokeBlurRadius}|${layer.strokeGradient.hashCode()}|${layer.strokeCapMode}"
     }
@@ -4401,7 +4475,7 @@ object CanvasRenderer {
         synchronous: Boolean = false
     ) {
         val safeMaxDim = bitmapMaxDim.coerceAtLeast(32)
-        if (layer.psFilter.isActive() || layer.emboss.enabled) {
+        if (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity()) {
             val fPad = if (layer.psFilter.isActive()) maxOf(layer.psFilter.param1.finiteOr(0f) * 1.4f, layer.psFilter.param2.finiteOr(0f), 48f) else 0f
             val extPad = if (layer.psFilter.material3d.enabled) layer.psFilter.material3d.extrusionDepth * 0.45f + layer.psFilter.material3d.bevelDepth * 0.25f else 0f
             val pad = maxOf(
@@ -4473,6 +4547,19 @@ object CanvasRenderer {
                     processed = finalBmp
                 }
             }
+            if (!layer.adjustments.isIdentity() && !processed.isRecycled) {
+                val adjBmp = if (isSync) {
+                    ProAdjustmentEngine.applyAdjustments(processed, layer.adjustments, bitmapMaxDim)
+                } else {
+                    val adjSrcKey = "${baseKey}_${layer.emboss.hashCode()}_${layer.psFilter.hashCode()}_${processed.width}x${processed.height}_${processed.generationId}"
+                    ProAdjustmentEngine.getOrRequestLayerPreview("adj_shp_${layer.id}", adjSrcKey, processed, layer.adjustments, false, emptyList())
+                }
+                if (adjBmp !== processed) {
+                    locallyCreated?.takeIf { !it.isRecycled }?.recycle()
+                    locallyCreated = if (isSync) adjBmp else null
+                    processed = adjBmp
+                }
+            }
             val scratch = scratchDraw.get() ?: ScratchDrawObjects()
             val dst = scratch.rectF.apply { set(-totalW / 2f, -totalH / 2f, totalW / 2f, totalH / 2f) }
             val p = scratch.paint.apply {
@@ -4494,10 +4581,14 @@ object CanvasRenderer {
         val hh = layer.height.coerceAtLeast(1f) / 2f
         val sxAbs = abs(layer.scaleX).let { if (it.isFinite() && it > 0.01f) it else 1f }
         val syAbs = abs(layer.scaleY).let { if (it.isFinite() && it > 0.01f) it else 1f }
-        val rawRad = (if (layer.cornerRadius.isFinite()) layer.cornerRadius else 0f).coerceAtLeast(0f)
+        val rawRad = layer.effectiveCornerRadiusPx()
         val (rxLocal, ryLocal) = if (abs(sxAbs - syAbs) > 0.01f && (layer.shapeType == ShapeType.RECTANGLE || layer.shapeType == ShapeType.ROUNDED_RECT)) {
             val maxLocalRad = minOf(hw, hh).coerceAtLeast(1f)
-            val radFrac = (rawRad / maxLocalRad).coerceIn(0f, 1f)
+            val radFrac = if (layer.cornerRadiusPercent != null) {
+                (layer.cornerRadiusPercent.coerceIn(0f, 100f) / 100f)
+            } else {
+                (rawRad / maxLocalRad).coerceIn(0f, 1f)
+            }
             val visMinHalf = (minOf(hw * sxAbs, hh * syAbs)).coerceAtLeast(0f)
             val rVis = radFrac * visMinHalf
             (rVis / sxAbs) to (rVis / syAbs)

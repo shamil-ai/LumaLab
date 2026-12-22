@@ -293,6 +293,15 @@ object LumaLabIcons {
         }
     }
 
+    val Paste: ImageVector by lazy {
+        icon("Paste") {
+            moveTo(9f, 4f); lineTo(15f, 4f); lineTo(15f, 7f); lineTo(9f, 7f); close()
+            moveTo(15f, 5f); lineTo(18.5f, 5f); lineTo(18.5f, 20f); lineTo(5.5f, 20f); lineTo(5.5f, 5f); lineTo(9f, 5f)
+            moveTo(9f, 11.5f); lineTo(15f, 11.5f)
+            moveTo(9f, 15.5f); lineTo(15f, 15.5f)
+        }
+    }
+
     val Delete: ImageVector by lazy {
         icon("Delete") {
             moveTo(5f, 7f); lineTo(19f, 7f)

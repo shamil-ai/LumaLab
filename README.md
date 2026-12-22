@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `22 Dec 2026, 05:19 AM IST` | **Version:** `v1.0.2` | **APK Size:** `128.6 MB` | **SHA-256:** `b56c06cb5c4a…`
+> **Last Updated:** `22 Dec 2026, 04:00 PM IST` | **Version:** `v1.0.2` | **APK Size:** `163.5 MB` | **SHA-256:** `ed9fe587c40b…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -55,15 +55,14 @@ Most mobile design apps lock pro-grade typography, vector paths, and layered exp
 <a name="features"></a>
 ## Key Features
 
-- **Liquid Glass Dock & Exact PixelLab Elements Toolbar:** Smooth sliding Liquid Glass tab bubble paired with `#141414` rounded-square tool tiles, exact 6-element vector icons (`stickers`, `import`, `draw`, `shapes`, `bezier`, `arrow`), and PixelLab-first **3-top + 3-bottom Relative Position Align Grid**.
-- **Universal Unbounded Sliders & Back Safety:** Every tool slider features `-` / `+` nudges and a tappable numeric pill opening an **unbounded numeric input dialog** (supporting custom values beyond slider rails with safe draw-time bounds), plus English Back-Press confirmation alerts across tools and the main editor.
-- **Bulletproof GitHub In-App Self-Updater (`GitHubAutoUpdater`):** Automatic background check on app launch and network restore comparing installed APK SHA-256 against GitHub Releases (including same-tag APK replacements), with a `"New Update Available"` (`Update Now` / `Later`) dialog, SHA-256 download verification, and one-tap Android installer launch.
+- **Liquid Glass Dock & Exact PixelLab Elements Toolbar:** Smooth sliding Liquid Glass tab bubble paired with `#141414` rounded-square tool tiles, exact 6-element vector icons (`stickers`, `import`, `draw`, `shapes`, `bezier`, `arrow`), and PixelLab-exact **4-side Shape edge-resize handles** with proportional corner radius.
+- **12-Button Dual Batch Alignment (`Align Elements` + `Align to Page`):** Vertically scrollable `Rel Pos` bottom panel combining **Canva-style Element-to-Element alignment** (`Left`, `Center`, `Right`, `Top`, `Middle`, `Bottom` within selection bounds) on top with **PixelLab-exact Page alignment** (`Page Left`, `Page Center`, `Page Right`, `Page Top`, `Page Middle`, `Page Bottom`) below, plus single-tap Undo.
+- **Top-Bar Multi-Layer Cross-Project Copy & Paste (`LumaLayerClipboard`):** Copy 1 or multiple layers (with fonts, 3D materials, filters, adjustments, masks, and embedded images) straight from the top toolbar or Layer Drawer 3×3 Batch Grid, switch pages, start a blank canvas, or open another saved project, and tap **Paste** (with live count badge) to re-hydrate and paste atomically.
+- **Proportional High-Resolution Export Up to 8K (`ExportBottomSheet` & `ExportManager`):** Zero aspect-ratio distortion across `Low (0.5x)`, `Default (1x)`, `High (1.5x)`, `2K (2048px)`, `4K / Ultra (4096px)`, `Ultra 4x`, `6K (6144px)`, `8K UHD (7680px)`, and `Custom` with Aspect Ratio Lock (`🔒`), strip-tiled/OOM-safe rendering, CMYK PDF (`DeviceCMYK`), CMYK TIFF, PSD/PSB, EPS, AI, and SVG.
+- **Multilingual GitHub In-App Self-Updater (ML / EN / AR / HI) + Smart Delta Patches + Contact Card:** Byte-exact `LPD1` incremental delta updates (`DeltaApkPatcher`) downloading only changed MBs (saving 75–95% data with automatic full-APK fallback), APK SHA-256 verification, language selector pills (`All`, `മലയാളം`, `English`, `العربية` RTL, `हिन्दी`), SHA-256 verified downloads, and built-in developer update/support contact (`+91 6238986403` via WhatsApp / Telegram / Call).
+- **Universal Unbounded Sliders, Filter+Adjust+Blend Pipeline & Tool Lock:** Deterministic layer compositing (`Erase Color → Emboss → Filters/3D Materials → Layer Adjust → Mask → BlendMode`), alpha-aware Photoshop blend modes, live multi-rule Erase Color with thin white-ringed magnifying loupe, strict outside-canvas tool lock, and English Back confirmation dialogs.
 - **Multi-Layer Batch Combo Edit & 60–120 FPS Gestures:** Focal-stabilized pinch/pan gestures without multi-touch jump or zoom jitter, plus PixelLab-style multi-layer batch Move, Rotate around shared collective bounding-box center, Uniform Group Scale, Batch Align, Duplicate, Opacity, and single-step atomic Undo/Redo.
-- **Direct On-Canvas Erase Color Magnifying Loupe & Ultra-Fast My Projects:** Draggable `4.5x` circular magnifying loupe with pixel crosshair, sampled color ring, and floating `✕` / `✓` controls for multi-rule Erase Color, paired with keyed asynchronous thumbnail caching for smooth scrolling across large `.lb` / `.plp` / `.psd` / `.ai` / `.svg` project libraries.
-- **Full `.plp` Texture Engine & Upgraded Cubic-Bezier Image Trace:** PixelLab `.plp` texture import/export with aspect-ratio lock (`maintainRatio`), scale, and alignment fidelity; upgraded OpenCV K-means color merging, noise despeckling, corner-fidelity preservation, cubic Bezier curve fitting (`SVG` / `EPS` / `AI`), and 1-tap `Sketch` / multi-color presets.
-- **Full CMYK Support & 60+ Procedural 3D Material Studio (`MetalGlass3DEngine`):** Dedicated `CMYK Print` mode in `CustomColorPickerDialog` with `C/M/Y/K` sliders, print-gamut preview, and total ink coverage gauge; `CMYK PDF` (`DeviceCMYK`) and separated `CMYK TIFF` export in `ExportBottomSheet`; plus **71 procedural 3D Material & Texture styles** across 10 categories (Gold & Metal, Wood & Bark, Leaf & Nature, Stone & Marble, Lava/Fire/Rust, Glass/Ice/Gems, Balloon/Bubble/Clay, Cloud/Fur/Fabric, Neon & Cyber, Paper & Plaster) for Text, Shapes & Image layers with 3-column cached `"Aa"` preview cards and unbounded 3D Bevel, Extrusion, Gloss, Scale, Roughness, Light Angle, Hue Shift, and Image Detail sliders.
-- **Canva-Style AI Image-to-Editable Design:** Works on both canvas **Background images** and **any selected `ImageLayer`** (mapping extracted elements accurately into the selected layer's world position, rotation, bounds, and z-order)—extracting text (Malayalam, Arabic, English) with matched installed fonts, colors/gradients, strokes & shadows, foreground cutouts, and OpenCV/Gemini clean backgrounds.
-- **Shape, 3-State Bezier Pen & Typography Studio:** Parametric Shape Editor with independent fill/stroke opacity, interactive **3-state Bezier node cycle**, custom font library (`★` Favorites, `MY FONTS`, `RECENT`), Indic/Arabic-safe shaping, Magazine Text Wrap, and hybrid alpha PNG hit-testing.
+- **Full `.plp` Texture Engine, CMYK Support, 60+ Procedural 3D Materials & AI Studio:** PixelLab `.plp` texture import/export with `maintainRatio`, upgraded OpenCV K-means vectorization, **71 procedural 3D Material & Texture styles** across 10 categories (`MetalGlass3DEngine`), and Canva-style AI Image-to-Editable Design for backgrounds and selected image layers.
 
 ---
 
@@ -132,29 +131,29 @@ flowchart TD
 ## Getting Started & Download
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/LumaLab-v1.0.1.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.1%20APK%20(128%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.2%20APK%20(~129%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 Release Assets (`v1.0.1`)
+### 📦 Release Assets (`v1.0.2`)
 
 | Asset | Size | Direct Download |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.1.apk`** (`arm64-v8a`) | 128 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/LumaLab-v1.0.1.apk) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Download Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ Download ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.1.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ Download TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.1.tar.gz) |
+| 📱 **`LumaLab-v1.0.2.apk`** (`arm64-v8a`) | ~129 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Download Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ Download ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.2.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ Download TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.2.tar.gz) |
 
-
+> **Need a new feature or update?** Contact developer support on **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403)).
 
 1. Open the [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) section on GitHub.
-2. Download **`LumaLab-v1.0.1.apk`** (and optionally `checksums.sha256` to verify integrity).
+2. Download **`LumaLab-v1.0.2.apk`** (and optionally `checksums.sha256` to verify integrity).
 3. Verify the checksum (optional):
    ```bash
    sha256sum -c checksums.sha256
    ```
-4. Install `LumaLab-v1.0.1.apk` on your Android (`arm64-v8a`) device.
+4. Install `LumaLab-v1.0.2.apk` on your Android (`arm64-v8a`) device.
 5. *(Optional)* Grant **All Files Access** inside the app when prompted to browse existing `.plp`, `.psd`, `.ai`, `.svg` projects and custom fonts under `LumaLab/`.
 
 ---

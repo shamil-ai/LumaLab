@@ -64,7 +64,9 @@ import org.lumalab.app.engine.UpdateCheckResult
 import org.lumalab.app.model.*
 import org.lumalab.app.state.BatchToolMode
 import org.lumalab.app.state.ImportTarget
+import org.lumalab.app.state.LumaUiState
 import org.lumalab.app.state.LumaViewModel
+import org.lumalab.app.state.PastePlacementMode
 import org.lumalab.app.state.ToolKey
 import org.lumalab.app.ui.canvas.CanvasWorkspace
 import org.lumalab.app.ui.components.*
@@ -143,6 +145,214 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun BoxScope.LumaEditorFullScreenToolsOverlay(
+    project: ProjectState,
+    ui: LumaUiState,
+    vm: LumaViewModel
+) {
+    val context = LocalContext.current
+
+    // FULL-SCREEN LIGHTROOM PRO ADJUSTMENTS EDITOR
+    if (ui.showProAdjustSheet) {
+        val targetSel = if (ui.proAdjustForLayer) project.selectedLayer else null
+        val originalAdj = remember(ui.showProAdjustSheet, ui.proAdjustForLayer, targetSel?.id) {
+            when (targetSel) {
+                is ImageLayer -> targetSel.adjustments
+                is ShapeLayer -> targetSel.adjustments
+                is TextLayer -> targetSel.adjustments
+                else -> project.globalEffects.proAdjustments
+            }
+        }
+        val sampleBmp = ui.adjustmentPreviewBitmap ?: remember(ui.showProAdjustSheet, ui.proAdjustForLayer, targetSel?.id) {
+            CanvasRenderer.prepareAdjustmentPreviewBitmap(project, ui.proAdjustForLayer)
+        }
+        fun applyLayerOrGlobalAdj(next: ProAdjustments) {
+            if (ui.proAdjustForLayer) {
+                when (targetSel) {
+                    is ImageLayer -> vm.updateSelectedImage(false) { it.copy(adjustments = next) }
+                    is ShapeLayer -> vm.updateSelectedShape(false) { it.copy(adjustments = next) }
+                    is TextLayer -> vm.updateSelectedText(false) { it.copy(adjustments = next) }
+                    else -> Unit
+                }
+            } else {
+                vm.updateGlobalEffects(false) { it.copy(proAdjustments = next) }
+            }
+        }
+        ProAdjustOverlay(
+            title = if (ui.proAdjustForLayer) "Layer Pro Adjustments" else "Global Pro Adjustments",
+            initialAdjustments = originalAdj,
+            sampleBitmap = sampleBmp,
+            onLiveUpdate = { next -> applyLayerOrGlobalAdj(next) },
+            onApply = { next ->
+                applyLayerOrGlobalAdj(next)
+                vm.endGestureBatch()
+                vm.closeProAdjust()
+            },
+            onCancel = {
+                applyLayerOrGlobalAdj(originalAdj)
+                vm.endGestureBatch()
+                vm.closeProAdjust()
+            }
+        )
+    }
+
+    // FULL-SCREEN CLASSIC PIXELLAB ERASER
+    if (ui.showEraseEditor) {
+        val imgLayer = project.selectedLayer as? ImageLayer
+        if (imgLayer != null) {
+            val fullDim = remember { GpuTextureLimits.maxTextureSize.coerceIn(2048, 4096) }
+            val srcBmp by produceState<android.graphics.Bitmap?>(
+                initialValue = BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = false),
+                key1 = imgLayer.imagePath,
+                key2 = fullDim
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = true)
+                }
+            }
+            val bmpReady = srcBmp
+            if (bmpReady != null && !bmpReady.isRecycled) {
+                FullScreenEraserEditor(
+                    sourceBitmap = bmpReady,
+                    onDone = { edited -> vm.commitEditedImageBitmap(imgLayer.id, edited) },
+                    onCancel = { vm.setDialogFlags(showEraseEditor = false) }
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color(0xFF2196F3))
+                }
+            }
+        } else {
+            vm.setDialogFlags(showEraseEditor = false)
+        }
+    }
+
+    // FULL-SCREEN LIGHTROOM MODERN ERASE (Remove / Heal / Clone)
+    if (ui.showModernEraseEditor) {
+        val imgLayer = project.selectedLayer as? ImageLayer
+        if (imgLayer != null) {
+            val fullDim = remember { GpuTextureLimits.maxTextureSize.coerceIn(2048, 4096) }
+            val srcBmp by produceState<android.graphics.Bitmap?>(
+                initialValue = BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = false),
+                key1 = imgLayer.imagePath,
+                key2 = fullDim
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = true)
+                }
+            }
+            val bmpReady = srcBmp
+            if (bmpReady != null && !bmpReady.isRecycled) {
+                ModernEraseScreen(
+                    sourceBitmap = bmpReady,
+                    onDone = { edited -> vm.commitEditedImageBitmap(imgLayer.id, edited) },
+                    onCancel = { vm.setDialogFlags(showModernEraseEditor = false) }
+                )
+            } else {
+                Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color(0xFF2196F3))
+                }
+            }
+        } else {
+            vm.setDialogFlags(showModernEraseEditor = false)
+        }
+    }
+
+    if (ui.pendingSvgShareIntent != null && ui.svgSavedLabel != null) {
+        LaunchedEffect(ui.svgSavedLabel) {
+            delay(6000)
+            vm.dismissSvgShareBanner()
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 60.dp, start = 16.dp, end = 16.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xEE181818))
+                .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(LumaLabIcons.VectorPenNodes, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+            Text(
+                text = "Saved ${(ui.svgSavedLabel ?: "").substringAfterLast('/')}",
+                color = Color.White,
+                fontSize = 11.5.sp,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Text(
+                text = "SHARE",
+                color = Color(0xFF38BDF8),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clickable {
+                        val intent = ui.pendingSvgShareIntent
+                        vm.dismissSvgShareBanner()
+                        if (intent != null) {
+                            context.startActivity(Intent.createChooser(intent, "Share Vector .SVG"))
+                        }
+                    }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+            Icon(
+                imageVector = LumaLabIcons.Close,
+                contentDescription = "Dismiss",
+                tint = LumaColors.TextSecondary,
+                modifier = Modifier.size(14.dp).clickable { vm.dismissSvgShareBanner() }
+            )
+        }
+    }
+
+    if (ui.isBusy) {
+        val prog = ui.operationProgress
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color(0x99000000)).padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (prog != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF151821))
+                        .border(1.dp, Color(0xFF2D3748), RoundedCornerShape(10.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(prog.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("${(prog.fraction * 100f).roundToInt()}%", color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    LinearProgressIndicator(
+                        progress = { prog.fraction.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                        color = Color(0xFF2680EB),
+                        trackColor = Color(0xFF2A3142)
+                    )
+                    Text(prog.step, color = LumaColors.TextSecondary, fontSize = 11.5.sp, maxLines = 2)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        PixelLabFlatButton("Cancel", false, icon = LumaLabIcons.Close) {
+                            vm.cancelActiveIoOperation()
+                        }
+                    }
+                }
+            } else {
+                CircularProgressIndicator(color = LumaColors.AccentBlue)
+            }
+        }
+    }
+}
+
+@Composable
 fun LumaLabScreen(
     crashMessage: String? = null,
     onDismissCrash: () -> Unit = {},
@@ -153,6 +363,8 @@ fun LumaLabScreen(
     val project by vm.project.collectAsState()
     val ui by vm.ui.collectAsState()
     val liveTransform by vm.liveTransform.collectAsState()
+    val clipboardSummary by vm.clipboardSummary.collectAsState()
+    val canUndoBatchAlign by vm.canUndoBatchAlign.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -281,7 +493,13 @@ fun LumaLabScreen(
 
     fun startUpdateDownload(update: GitHubReleaseUpdate) {
         updateDownloadJob?.cancel()
-        updateDialogMode = UpdateDialogMode.Downloading(org.lumalab.app.engine.ApkDownloadProgress(0L, update.assetSizeBytes))
+        updateDialogMode = UpdateDialogMode.Downloading(
+            org.lumalab.app.engine.ApkDownloadProgress(
+                downloadedBytes = 0L,
+                totalBytes = if (update.isDeltaPatch && update.patchSizeBytes > 0L) update.patchSizeBytes else update.assetSizeBytes,
+                statusText = if (update.isDeltaPatch) "Downloading smart update..." else "Downloading ${update.assetName}..."
+            )
+        )
         updateDownloadJob = scope.launch {
             val res = GitHubAutoUpdater.downloadUpdateApk(context, update) { progress ->
                 scope.launch(Dispatchers.Main) {
@@ -427,6 +645,8 @@ fun LumaLabScreen(
                             .background(LumaColors.PureBlack)
                             .pointerInput(Unit) {},
                         hasSelection = project.selectedLayer != null,
+                        multiSelectCount = ui.multiSelectedIds.size,
+                        clipboardCount = clipboardSummary?.count ?: 0,
                         canUndo = ui.canUndo,
                         canRedo = ui.canRedo,
                         isZoomMode = ui.isZoomMode,
@@ -476,6 +696,11 @@ fun LumaLabScreen(
                         onCheckForUpdates = { runUpdateCheck(manual = true) },
                         onExitApp = { showExitEditorConfirm = true },
                         onQuickCopy = { project.selectedLayerId?.let { vm.duplicateLayer(it) } },
+                        onCopyToClipboard = { vm.copySelectedToClipboard() },
+                        onPasteFromClipboard = { vm.pasteFromClipboard() },
+                        onPasteInPlace = { vm.pasteFromClipboard(PastePlacementMode.IN_PLACE) },
+                        onPasteCentered = { vm.pasteFromClipboard(PastePlacementMode.CENTERED) },
+                        onClearClipboard = { vm.clearClipboard() },
                         onQuickToFront = { project.selectedLayerId?.let { vm.bringToFront(it) } },
                         onQuickToBack = { project.selectedLayerId?.let { vm.sendToBack(it) } },
                         onQuickEditText = {
@@ -535,10 +760,16 @@ fun LumaLabScreen(
                         (isGlobalFxTool && project.globalEffects.filterBrushEnabled) ||
                             (isLayerFilterTool && activePsFilter?.brushMaskEnabled == true)
                         )
+                    val isAnyToolActive = ui.activeTool != ToolKey.NONE ||
+                        ui.isDrawMode ||
+                        ui.isMaskEditMode ||
+                        ui.isEraseLoupeActive ||
+                        ui.batchToolMode != BatchToolMode.NONE
 
                     CanvasWorkspace(
                         project = project,
                         isZoomMode = ui.isZoomMode,
+                        isToolActive = isAnyToolActive,
                         isRulerEnabled = ui.isRulerEnabled,
                         rulerUnit = ui.rulerUnit,
                         onSelectRulerUnit = { vm.setRulerUnit(it) },
@@ -597,6 +828,9 @@ fun LumaLabScreen(
                         onEndGesture = { vm.endGestureBatch() },
                         onTransformLayer = { x, y, sx, sy, rot ->
                             vm.updateSelectedLayerTransform(x, y, sx, sy, rot, recordHistory = false)
+                        },
+                        onUpdateShapeGeometry = { x, y, w, h, cr, crPct ->
+                            vm.updateSelectedShapeGeometry(x, y, w, h, cr, crPct, recordHistory = false)
                         },
                         onUpdateTextBox = { w, fs -> vm.updateSelectedTextBox(w, fs, recordHistory = false) },
                         onCommitTextCornerResize = { x, y, ratio -> vm.commitTextCornerResize(x, y, ratio) },
@@ -717,6 +951,7 @@ fun LumaLabScreen(
                         onBatchToggleVisibility = { ids -> vm.batchToggleVisibility(ids) },
                         onBatchToggleLock = { ids -> vm.batchToggleLock(ids) },
                         onBatchDuplicate = { ids -> vm.batchDuplicateLayers(ids) },
+                        onBatchCopyToClipboard = { ids -> vm.copySelectedToClipboard(ids) },
                         onBatchOpacity = { ids, op, rec -> vm.batchUpdateOpacity(ids, op, rec) },
                         onBeginGesture = { vm.beginGestureBatch() },
                         onEndGesture = { vm.endGestureBatch() },
@@ -784,8 +1019,11 @@ fun LumaLabScreen(
                         onMove = { dx, dy -> vm.batchMoveLayers(ui.multiSelectedIds, dx, dy, recordHistory = false) },
                         onScale = { factor -> vm.batchScaleLayers(ui.multiSelectedIds, factor, recordHistory = false) },
                         onRotate = { deg -> vm.batchRotateLayers(ui.multiSelectedIds, deg, recordHistory = false) },
+                        onAlignElements = { h, v -> vm.batchAlignElements(ui.multiSelectedIds, h, v, recordHistory = false) },
                         onAlignRelative = { h, v -> vm.batchAlignRelative(ui.multiSelectedIds, h, v, recordHistory = false) },
                         onOpacity = { op -> vm.batchUpdateOpacity(ui.multiSelectedIds, op, recordHistory = false) },
+                        canUndoStep = canUndoBatchAlign,
+                        onUndoStep = { vm.undoBatchAlignStep() },
                         onConfirm = { vm.commitBatchTool() },
                         onCancel = { vm.cancelBatchTool() },
                         modifier = Modifier.zIndex(25f)
@@ -914,201 +1152,7 @@ fun LumaLabScreen(
                 }
             }
 
-            // FULL-SCREEN LIGHTROOM PRO ADJUSTMENTS EDITOR
-            if (ui.showProAdjustSheet) {
-                val targetImg = if (ui.proAdjustForLayer) project.selectedLayer as? ImageLayer else null
-                val originalAdj = remember(ui.showProAdjustSheet, ui.proAdjustForLayer, targetImg?.id) {
-                    targetImg?.adjustments ?: project.globalEffects.proAdjustments
-                }
-                val sampleBmp = ui.adjustmentPreviewBitmap ?: remember(ui.showProAdjustSheet, ui.proAdjustForLayer, targetImg?.id) {
-                    CanvasRenderer.prepareAdjustmentPreviewBitmap(project, ui.proAdjustForLayer)
-                }
-                ProAdjustOverlay(
-                    title = if (ui.proAdjustForLayer) "Image Pro Adjustments" else "Global Pro Adjustments",
-                    initialAdjustments = originalAdj,
-                    sampleBitmap = sampleBmp,
-                    onLiveUpdate = { next ->
-                        if (ui.proAdjustForLayer) {
-                            vm.updateSelectedImage(false) { it.copy(adjustments = next) }
-                        } else {
-                            vm.updateGlobalEffects(false) { it.copy(proAdjustments = next) }
-                        }
-                    },
-                    onApply = { next ->
-                        if (ui.proAdjustForLayer) {
-                            vm.updateSelectedImage(false) { it.copy(adjustments = next) }
-                        } else {
-                            vm.updateGlobalEffects(false) { it.copy(proAdjustments = next) }
-                        }
-                        vm.endGestureBatch()
-                        vm.closeProAdjust()
-                    },
-                    onCancel = {
-                        if (ui.proAdjustForLayer) {
-                            vm.updateSelectedImage(false) { it.copy(adjustments = originalAdj) }
-                        } else {
-                            vm.updateGlobalEffects(false) { it.copy(proAdjustments = originalAdj) }
-                        }
-                        vm.endGestureBatch()
-                        vm.closeProAdjust()
-                    }
-                )
-            }
-
-            // FULL-SCREEN CLASSIC PIXELLAB ERASER
-            if (ui.showEraseEditor) {
-                val imgLayer = project.selectedLayer as? ImageLayer
-                if (imgLayer != null) {
-                    val fullDim = remember { GpuTextureLimits.maxTextureSize.coerceIn(2048, 4096) }
-                    val srcBmp by produceState<android.graphics.Bitmap?>(
-                        initialValue = BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = false),
-                        key1 = imgLayer.imagePath,
-                        key2 = fullDim
-                    ) {
-                        value = withContext(Dispatchers.IO) {
-                            BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = true)
-                        }
-                    }
-                    val bmpReady = srcBmp
-                    if (bmpReady != null && !bmpReady.isRecycled) {
-                        FullScreenEraserEditor(
-                            sourceBitmap = bmpReady,
-                            onDone = { edited -> vm.commitEditedImageBitmap(imgLayer.id, edited) },
-                            onCancel = { vm.setDialogFlags(showEraseEditor = false) }
-                        )
-                    } else {
-                        Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = Color(0xFF2196F3))
-                        }
-                    }
-                } else {
-                    vm.setDialogFlags(showEraseEditor = false)
-                }
-            }
-
-            // FULL-SCREEN LIGHTROOM MODERN ERASE (Remove / Heal / Clone)
-            if (ui.showModernEraseEditor) {
-                val imgLayer = project.selectedLayer as? ImageLayer
-                if (imgLayer != null) {
-                    val fullDim = remember { GpuTextureLimits.maxTextureSize.coerceIn(2048, 4096) }
-                    val srcBmp by produceState<android.graphics.Bitmap?>(
-                        initialValue = BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = false),
-                        key1 = imgLayer.imagePath,
-                        key2 = fullDim
-                    ) {
-                        value = withContext(Dispatchers.IO) {
-                            BitmapUtils.getCachedBitmap(imgLayer.imagePath, fullDim, allowSyncDecode = true)
-                        }
-                    }
-                    val bmpReady = srcBmp
-                    if (bmpReady != null && !bmpReady.isRecycled) {
-                        ModernEraseScreen(
-                            sourceBitmap = bmpReady,
-                            onDone = { edited -> vm.commitEditedImageBitmap(imgLayer.id, edited) },
-                            onCancel = { vm.setDialogFlags(showModernEraseEditor = false) }
-                        )
-                    } else {
-                        Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = Color(0xFF2196F3))
-                        }
-                    }
-                } else {
-                    vm.setDialogFlags(showModernEraseEditor = false)
-                }
-            }
-
-            if (ui.pendingSvgShareIntent != null && ui.svgSavedLabel != null) {
-                LaunchedEffect(ui.svgSavedLabel) {
-                    delay(6000)
-                    vm.dismissSvgShareBanner()
-                }
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 60.dp, start = 16.dp, end = 16.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xEE181818))
-                        .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(LumaLabIcons.VectorPenNodes, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
-                    Text(
-                        text = "Saved ${(ui.svgSavedLabel ?: "").substringAfterLast('/')}",
-                        color = Color.White,
-                        fontSize = 11.5.sp,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Text(
-                        text = "SHARE",
-                        color = Color(0xFF38BDF8),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clickable {
-                                val intent = ui.pendingSvgShareIntent
-                                vm.dismissSvgShareBanner()
-                                if (intent != null) {
-                                    context.startActivity(Intent.createChooser(intent, "Share Vector .SVG"))
-                                }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                    Icon(
-                        imageVector = LumaLabIcons.Close,
-                        contentDescription = "Dismiss",
-                        tint = LumaColors.TextSecondary,
-                        modifier = Modifier.size(14.dp).clickable { vm.dismissSvgShareBanner() }
-                    )
-                }
-            }
-
-            if (ui.isBusy) {
-                val prog = ui.operationProgress
-                Box(
-                    modifier = Modifier.fillMaxSize().background(Color(0x99000000)).padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (prog != null) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth(0.86f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF151821))
-                                .border(1.dp, Color(0xFF2D3748), RoundedCornerShape(10.dp))
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(prog.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text("${(prog.fraction * 100f).roundToInt()}%", color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            LinearProgressIndicator(
-                                progress = { prog.fraction.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-                                color = Color(0xFF2680EB),
-                                trackColor = Color(0xFF2A3142)
-                            )
-                            Text(prog.step, color = LumaColors.TextSecondary, fontSize = 11.5.sp, maxLines = 2)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                PixelLabFlatButton("Cancel", false, icon = LumaLabIcons.Close) {
-                                    vm.cancelActiveIoOperation()
-                                }
-                            }
-                        }
-                    } else {
-                        CircularProgressIndicator(color = LumaColors.AccentBlue)
-                    }
-                }
-            }
+            LumaEditorFullScreenToolsOverlay(project = project, ui = ui, vm = vm)
         }
     }
 
@@ -1403,9 +1447,10 @@ fun LumaLabScreen(
 
     if (showToolBackConfirm) {
         BackConfirmAlertDialog(
-            title = "Go Back?",
-            message = "Are you sure you want to go back? Unsaved changes in this tool may be lost.",
-            confirmLabel = "Go Back",
+            title = "Confirmation :",
+            message = "Are you sure you want to go back? Unsaved changes will be lost.",
+            confirmLabel = "GO BACK",
+            cancelLabel = "CANCEL",
             onDismissCancel = { showToolBackConfirm = false },
             onConfirmBack = {
                 showToolBackConfirm = false
@@ -1422,9 +1467,10 @@ fun LumaLabScreen(
 
     if (showExitEditorConfirm) {
         BackConfirmAlertDialog(
-            title = "Exit Editor?",
-            message = "Are you sure you want to exit LumaLab? Make sure your project is saved.",
-            confirmLabel = "Exit",
+            title = "Confirmation :",
+            message = "Are you sure you want to exit the app?",
+            confirmLabel = "EXIT",
+            cancelLabel = "CANCEL",
             onDismissCancel = { showExitEditorConfirm = false },
             onConfirmBack = {
                 showExitEditorConfirm = false

@@ -26,6 +26,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.lumalab.app.R
+import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.model.ExportCategory
 import org.lumalab.app.model.ExportFormat
 import org.lumalab.app.model.ExportPageScope
@@ -67,14 +68,52 @@ fun ExportBottomSheet(
             projectName.trim().ifBlank { "LumaLab_Art" }.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         )
     }
-    var widthText by remember { mutableStateOf((canvasWidth * selectedQuality.scale).roundToInt().toString()) }
-    var heightText by remember { mutableStateOf((canvasHeight * selectedQuality.scale).roundToInt().toString()) }
+    var aspectLocked by remember { mutableStateOf(true) }
 
-    fun applyQuality(q: ExportQuality) {
+    val maxDimLimit = when (selectedFormat) {
+        ExportFormat.PSB -> 16384
+        else -> 8192
+    }
+
+    fun resolveProportionalDims(scale: Float, capDim: Int = maxDimLimit): Pair<Int, Int> {
+        val safeW = canvasWidth.coerceAtLeast(1)
+        val safeH = canvasHeight.coerceAtLeast(1)
+        val rawW = (safeW * scale).coerceAtLeast(1f)
+        val rawH = (safeH * scale).coerceAtLeast(1f)
+        val capRatio = minOf(1f, capDim.toFloat() / maxOf(rawW, rawH))
+        val outW = (rawW * capRatio).roundToInt().coerceAtLeast(1)
+        val outH = (rawH * capRatio).roundToInt().coerceAtLeast(1)
+        return outW to outH
+    }
+
+    fun resolvePresetDims(q: ExportQuality, capDim: Int = maxDimLimit): Pair<Int, Int> {
+        val safeW = canvasWidth.coerceAtLeast(1)
+        val safeH = canvasHeight.coerceAtLeast(1)
+        val targetLong = q.targetLongEdge ?: return resolveProportionalDims(q.scale, capDim)
+        val cappedLong = minOf(targetLong, capDim)
+        return if (q == ExportQuality.ULTRA_4X) {
+            val rawW = (safeW * q.scale).coerceAtLeast(1f)
+            val rawH = (safeH * q.scale).coerceAtLeast(1f)
+            val capRatio = minOf(1f, cappedLong.toFloat() / maxOf(rawW, rawH))
+            (rawW * capRatio).roundToInt().coerceAtLeast(1) to (rawH * capRatio).roundToInt().coerceAtLeast(1)
+        } else {
+            val scaleToLong = cappedLong.toFloat() / maxOf(safeW, safeH).toFloat()
+            (safeW * scaleToLong).roundToInt().coerceAtLeast(1) to (safeH * scaleToLong).roundToInt().coerceAtLeast(1)
+        }
+    }
+
+    val initialDims = remember(canvasWidth, canvasHeight) {
+        resolvePresetDims(ExportQuality.HIGH, maxDimLimit)
+    }
+    var widthText by remember { mutableStateOf(initialDims.first.toString()) }
+    var heightText by remember { mutableStateOf(initialDims.second.toString()) }
+
+    fun applyQuality(q: ExportQuality, capDim: Int = maxDimLimit) {
         selectedQuality = q
         if (q != ExportQuality.CUSTOM) {
-            widthText = (canvasWidth * q.scale).roundToInt().coerceIn(64, 4096).toString()
-            heightText = (canvasHeight * q.scale).roundToInt().coerceIn(64, 4096).toString()
+            val (outW, outH) = resolvePresetDims(q, capDim)
+            widthText = outW.toString()
+            heightText = outH.toString()
         }
     }
 
@@ -173,6 +212,10 @@ fun ExportBottomSheet(
                                         .clickable {
                                         selectedFormat = fmt
                                         colorMode = if (fmt == ExportFormat.CMYK_PDF) "CMYK" else if (fmt !in listOf(ExportFormat.PDF, ExportFormat.TIFF)) "RGB" else colorMode
+                                        if (selectedQuality != ExportQuality.CUSTOM) {
+                                            val newCap = if (fmt == ExportFormat.PSB) 16384 else 8192
+                                            applyQuality(selectedQuality, newCap)
+                                        }
                                     }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     contentAlignment = Alignment.Center
@@ -245,8 +288,7 @@ fun ExportBottomSheet(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    val multStr = if (selectedQuality == ExportQuality.CUSTOM) "" else " (${selectedQuality.scale.let { if (it == it.toInt().toFloat()) "${it.toInt()}x" else "${it}x" }})"
-                                    Text("${selectedQuality.label}$multStr", color = Color.White, fontSize = 12.sp)
+                                    Text(selectedQuality.label, color = Color.White, fontSize = 11.5.sp, maxLines = 1)
                                     Icon(LumaLabIcons.ArrowDown, null, tint = LumaColors.TextSecondary, modifier = Modifier.size(14.dp))
                                 }
                                 DropdownMenu(
@@ -255,8 +297,14 @@ fun ExportBottomSheet(
                                     containerColor = LumaColors.PureBlack
                                 ) {
                                     ExportQuality.entries.forEach { q ->
+                                        val itemLabel = if (q == ExportQuality.CUSTOM) {
+                                            q.label
+                                        } else {
+                                            val (pw, ph) = resolvePresetDims(q, maxDimLimit)
+                                            "${q.label}  (${pw}×${ph})"
+                                        }
                                         DropdownMenuItem(
-                                            text = { Text(q.label, color = Color.White, fontSize = 12.sp) },
+                                            text = { Text(itemLabel, color = Color.White, fontSize = 12.sp) },
                                             leadingIcon = { PixelLabIcon(R.drawable.pl_resize_image, null, Color.White, Modifier.size(15.dp)) },
                                             onClick = { applyQuality(q); showQualityMenu = false }
                                         )
@@ -265,15 +313,28 @@ fun ExportBottomSheet(
                             }
                         }
 
-                        // Width & Height inputs
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        // Width & Height inputs with Aspect-Ratio Lock
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Width (px)", color = LumaColors.TextMuted, fontSize = 11.sp)
                                 BasicTextField(
                                     value = widthText,
-                                    onValueChange = {
-                                        widthText = it.filter { ch -> ch.isDigit() }
+                                    onValueChange = { raw ->
+                                        val clean = raw.filter { ch -> ch.isDigit() }
+                                        widthText = clean
                                         selectedQuality = ExportQuality.CUSTOM
+                                        if (aspectLocked) {
+                                            val w = clean.toIntOrNull()
+                                            if (w != null && w > 0) {
+                                                val h = ((w.toFloat() / canvasWidth.coerceAtLeast(1)) * canvasHeight.coerceAtLeast(1))
+                                                    .roundToInt().coerceAtLeast(1)
+                                                heightText = h.toString()
+                                            }
+                                        }
                                     },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -283,13 +344,38 @@ fun ExportBottomSheet(
                                 )
                                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(LumaColors.AccentBlue))
                             }
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (aspectLocked) Color(0xFF162B4D) else Color(0xFF1A1A1A))
+                                    .border(1.dp, if (aspectLocked) LumaColors.AccentBlue else LumaColors.Divider, RoundedCornerShape(6.dp))
+                                    .clickable { aspectLocked = !aspectLocked },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (aspectLocked) LumaLabIcons.Lock else LumaLabIcons.Unlock,
+                                    contentDescription = if (aspectLocked) "Aspect Locked" else "Aspect Unlocked",
+                                    tint = if (aspectLocked) LumaColors.AccentBlue else LumaColors.TextSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Height (px)", color = LumaColors.TextMuted, fontSize = 11.sp)
                                 BasicTextField(
                                     value = heightText,
-                                    onValueChange = {
-                                        heightText = it.filter { ch -> ch.isDigit() }
+                                    onValueChange = { raw ->
+                                        val clean = raw.filter { ch -> ch.isDigit() }
+                                        heightText = clean
                                         selectedQuality = ExportQuality.CUSTOM
+                                        if (aspectLocked) {
+                                            val h = clean.toIntOrNull()
+                                            if (h != null && h > 0) {
+                                                val w = ((h.toFloat() / canvasHeight.coerceAtLeast(1)) * canvasWidth.coerceAtLeast(1))
+                                                    .roundToInt().coerceAtLeast(1)
+                                                widthText = w.toString()
+                                            }
+                                        }
                                     },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -300,6 +386,23 @@ fun ExportBottomSheet(
                                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(LumaColors.AccentBlue))
                             }
                         }
+
+                        // Live proportional dimension & megapixel readout
+                        val previewW = (widthText.toIntOrNull() ?: canvasWidth).coerceAtLeast(1)
+                        val previewH = (heightText.toIntOrNull() ?: canvasHeight).coerceAtLeast(1)
+                        val (effW, effH) = if (aspectLocked || selectedQuality != ExportQuality.CUSTOM) {
+                            val ratioCap = minOf(1f, maxDimLimit.toFloat() / maxOf(previewW, previewH).toFloat())
+                            (previewW * ratioCap).roundToInt().coerceAtLeast(1) to (previewH * ratioCap).roundToInt().coerceAtLeast(1)
+                        } else {
+                            previewW.coerceIn(16, maxDimLimit) to previewH.coerceIn(16, maxDimLimit)
+                        }
+                        val mp = (effW.toLong() * effH.toLong()) / 1_000_000.0
+                        Text(
+                            text = "Output: ${effW} × ${effH} px  •  ${String.format(java.util.Locale.US, "%.1f", mp)} MP",
+                            color = Color(0xFF60A5FA),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
 
                     if (selectedFormat == ExportFormat.EPS || selectedFormat == ExportFormat.AI) {
@@ -359,9 +462,14 @@ fun ExportBottomSheet(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val maxDimLimit = if (selectedFormat == ExportFormat.PSB) 16384 else 4096
-                    val resolvedW = widthText.toIntOrNull()?.coerceIn(64, maxDimLimit) ?: canvasWidth
-                    val resolvedH = heightText.toIntOrNull()?.coerceIn(64, maxDimLimit) ?: canvasHeight
+                    val rawW = (widthText.toIntOrNull() ?: canvasWidth).coerceAtLeast(16)
+                    val rawH = (heightText.toIntOrNull() ?: canvasHeight).coerceAtLeast(16)
+                    val (resolvedW, resolvedH) = if (aspectLocked || selectedQuality != ExportQuality.CUSTOM) {
+                        val capRatio = minOf(1f, maxDimLimit.toFloat() / maxOf(rawW, rawH).toFloat())
+                        (rawW * capRatio).roundToInt().coerceAtLeast(1) to (rawH * capRatio).roundToInt().coerceAtLeast(1)
+                    } else {
+                        rawW.coerceIn(16, maxDimLimit) to rawH.coerceIn(16, maxDimLimit)
+                    }
                     val resolvedName = if (customFileNameEnabled) fileName else "LumaLab_${System.currentTimeMillis()}"
 
                     val effectiveColorMode = if (selectedFormat == ExportFormat.CMYK_PDF) "CMYK" else colorMode

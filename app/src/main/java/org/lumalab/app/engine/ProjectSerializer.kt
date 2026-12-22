@@ -1194,7 +1194,7 @@ object ProjectSerializer {
         filterBrushMaskVersion = json.optInt("filterBrushMaskVersion", 0)
     )
 
-    private fun layerToJson(layer: CanvasLayer): JSONObject = JSONObject().apply {
+    internal fun layerToJson(layer: CanvasLayer): JSONObject = JSONObject().apply {
         put("id", layer.id)
         put("name", layer.name)
         put("x", layer.x.toDouble()); put("y", layer.y.toDouble())
@@ -1326,6 +1326,7 @@ object ProjectSerializer {
                 put("textureScale", layer.textureScale.toDouble())
                 put("textureMaintainRatio", layer.textureMaintainRatio)
                 if (layer.psFilter.isActive()) put("psFilter", psFilterToJson(layer.psFilter))
+                if (!layer.adjustments.isIdentity()) put("proAdjustments", proAdjToJson(layer.adjustments))
                 if (layer.colorSpans.isNotEmpty()) {
                     put("colorSpans", JSONArray().apply {
                         layer.colorSpans.forEach { sp ->
@@ -1390,12 +1391,14 @@ object ProjectSerializer {
                 layer.strokeGradient?.let { put("strokeGradient", gradientToJson(it)) }
                 put("strokeCapMode", layer.strokeCapMode)
                 put("cornerRadius", layer.cornerRadius.toDouble())
+                layer.cornerRadiusPercent?.let { put("cornerRadiusPercent", it.toDouble()) }
                 put("depth3d", layer.depth3d.toDouble())
                 put("innerShadow", shadowToJson(layer.innerShadow))
                 layer.texturePath?.let { put("texturePath", it) }
                 put("textureScale", layer.textureScale.toDouble())
                 put("textureMaintainRatio", layer.textureMaintainRatio)
                 if (layer.psFilter.isActive()) put("psFilter", psFilterToJson(layer.psFilter))
+                if (!layer.adjustments.isIdentity()) put("proAdjustments", proAdjToJson(layer.adjustments))
                 put("shapeMask", shapeMaskToJson(layer.shapeMask))
                 put("bezierMask", bezierMaskToJson(layer.bezierMask))
                 put("rasterMask", rasterMaskToJson(layer.rasterMask))
@@ -1668,7 +1671,7 @@ object ProjectSerializer {
         )
     }
 
-    private fun jsonToLayer(json: JSONObject): CanvasLayer? {
+    internal fun jsonToLayer(json: JSONObject): CanvasLayer? {
         val id = json.optString("id", java.util.UUID.randomUUID().toString())
         val name = json.optString("name", "Layer")
         val x = json.optDouble("x", 540.0).toFloat()
@@ -1824,6 +1827,7 @@ object ProjectSerializer {
                 textureScale = json.optDouble("textureScale", 1.0).toFloat(),
                 textureMaintainRatio = json.optBoolean("textureMaintainRatio", true),
                 psFilter = jsonToPsFilter(json.optJSONObject("psFilter")),
+                adjustments = jsonToProAdj(json.optJSONObject("proAdjustments")),
                 colorSpans = run {
                     val arr = json.optJSONArray("colorSpans") ?: return@run emptyList()
                     buildList {
@@ -1916,12 +1920,14 @@ object ProjectSerializer {
                 strokeGradient = json.optJSONObject("strokeGradient")?.let { jsonToGradient(it) },
                 strokeCapMode = json.optInt("strokeCapMode", 0).coerceIn(0, 2),
                 cornerRadius = json.optDouble("cornerRadius", 36.0).toFloat(),
+                cornerRadiusPercent = if (json.has("cornerRadiusPercent")) json.optDouble("cornerRadiusPercent").toFloat() else null,
                 depth3d = json.optDouble("depth3d", 0.0).toFloat(),
                 innerShadow = jsonToShadow(json.optJSONObject("innerShadow")),
                 texturePath = if (json.has("texturePath")) json.optString("texturePath") else null,
                 textureScale = json.optDouble("textureScale", 1.0).toFloat(),
                 textureMaintainRatio = json.optBoolean("textureMaintainRatio", true),
                 psFilter = jsonToPsFilter(json.optJSONObject("psFilter")),
+                adjustments = jsonToProAdj(json.optJSONObject("proAdjustments")),
                 layer3d = jsonToLayer3D(json.optJSONObject("layer3d")),
                 shapeMask = jsonToShapeMask(json.optJSONObject("shapeMask")),
                 bezierMask = jsonToBezierMask(json.optJSONObject("bezierMask")),

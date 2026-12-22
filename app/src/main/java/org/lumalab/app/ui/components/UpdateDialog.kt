@@ -1,8 +1,11 @@
 package org.lumalab.app.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,12 +14,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -34,6 +40,14 @@ sealed interface UpdateDialogMode {
     data object NeedsInstallPermission : UpdateDialogMode
 }
 
+enum class UpdateChangelogLanguage(val label: String, val code: String) {
+    ALL("All", "all"),
+    ML("മലയാളം", "ml"),
+    EN("English", "en"),
+    AR("العربية", "ar"),
+    HI("हिन्दी", "hi")
+}
+
 @Composable
 fun UpdateDialog(
     update: GitHubReleaseUpdate,
@@ -43,15 +57,32 @@ fun UpdateDialog(
     onCancelDownload: () -> Unit,
     onOpenInstallPermissionSettings: () -> Unit
 ) {
-    val sizeMb = if (update.assetSizeBytes > 0L) {
-        String.format(Locale.US, "%.1f MB", update.assetSizeBytes / (1024f * 1024f))
+    val displayDownloadBytes = if (update.isDeltaPatch && update.patchSizeBytes > 0L) {
+        update.patchSizeBytes
+    } else {
+        update.assetSizeBytes
+    }
+    val sizeMb = if (displayDownloadBytes > 0L) {
+        String.format(Locale.US, "%.1f MB", displayDownloadBytes / (1024f * 1024f))
     } else {
         "APK"
     }
+    val savedPct = if (update.isDeltaPatch && update.patchSizeBytes > 0L && update.assetSizeBytes > update.patchSizeBytes) {
+        (((update.assetSizeBytes - update.patchSizeBytes).toDouble() / update.assetSizeBytes.toDouble()) * 100.0)
+            .toInt()
+            .coerceIn(1, 99)
+    } else 0
     val dateStr = if (update.updatedAtEpochMs > 0L) {
         SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.US).format(Date(update.updatedAtEpochMs))
     } else {
         update.updatedAtIso
+    }
+
+    val parsedNotes = remember(update.releaseNotes) {
+        GitHubAutoUpdater.parseMultilingualReleaseNotes(update.releaseNotes)
+    }
+    var selectedLang by remember(update.releaseId, update.updatedAtIso) {
+        mutableStateOf(UpdateChangelogLanguage.ALL)
     }
 
     AlertDialog(
@@ -75,7 +106,7 @@ fun UpdateDialog(
                 Text(
                     text = "New Update Available",
                     color = Color.White,
-                    fontSize = 16.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Row(
@@ -109,6 +140,22 @@ fun UpdateDialog(
                             fontWeight = FontWeight.Medium
                         )
                     }
+                    if (update.isDeltaPatch && savedPct > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF14532D).copy(alpha = 0.55f))
+                                .border(1.dp, Color(0xFF22C55E), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Smart Patch · saves $savedPct%",
+                                color = Color(0xFF86EFAC),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -120,7 +167,7 @@ fun UpdateDialog(
                             Text(
                                 text = update.releaseTitle,
                                 color = Color.White,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -131,32 +178,93 @@ fun UpdateDialog(
                                 fontSize = 11.sp
                             )
                         }
-                        val notes = update.releaseNotes.ifBlank {
-                            "A newer build of LumaLab is ready with stability improvements and new tools."
+
+                        // Language selector pills (All | മലയാളം | English | العربية | हिन्दी)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UpdateChangelogLanguage.entries.forEach { lang ->
+                                val active = selectedLang == lang
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (active) Color(0xFF2680EB) else Color(0xFF222630))
+                                        .border(
+                                            1.dp,
+                                            if (active) Color(0xFF60A5FA) else Color(0xFF2E3443),
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable { selectedLang = lang }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = lang.label,
+                                        color = if (active) Color.White else Color(0xFFCBD5E1),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp, max = 210.dp)
+                                .heightIn(min = 60.dp, max = 215.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF0E1015))
                                 .border(1.dp, Color(0xFF282D3B), RoundedCornerShape(8.dp))
                                 .padding(10.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
-                            Text(
-                                text = notes,
-                                color = Color(0xFFD6DAE2),
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp
-                            )
+                            if (!parsedNotes.hasStructuredLanguages) {
+                                val fallback = parsedNotes.rawFallback.ifBlank {
+                                    "A newer build of LumaLab is ready with stability improvements and new tools."
+                                }
+                                Text(
+                                    text = fallback,
+                                    color = Color(0xFFD6DAE2),
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (selectedLang == UpdateChangelogLanguage.ALL || selectedLang == UpdateChangelogLanguage.ML) {
+                                        if (parsedNotes.ml.isNotBlank()) {
+                                            LanguageNotesBlock("മലയാളം", parsedNotes.ml, isRtl = false)
+                                        }
+                                    }
+                                    if (selectedLang == UpdateChangelogLanguage.ALL || selectedLang == UpdateChangelogLanguage.EN) {
+                                        if (parsedNotes.en.isNotBlank()) {
+                                            LanguageNotesBlock("English", parsedNotes.en, isRtl = false)
+                                        }
+                                    }
+                                    if (selectedLang == UpdateChangelogLanguage.ALL || selectedLang == UpdateChangelogLanguage.AR) {
+                                        if (parsedNotes.ar.isNotBlank()) {
+                                            LanguageNotesBlock("العربية", parsedNotes.ar, isRtl = true)
+                                        }
+                                    }
+                                    if (selectedLang == UpdateChangelogLanguage.ALL || selectedLang == UpdateChangelogLanguage.HI) {
+                                        if (parsedNotes.hi.isNotBlank()) {
+                                            LanguageNotesBlock("हिन्दी", parsedNotes.hi, isRtl = false)
+                                        }
+                                    }
+                                }
+                            }
                         }
+
+                        DeveloperUpdateContactCard(selectedLang = selectedLang)
                     }
                 }
 
                 is UpdateDialogMode.Downloading -> {
                     val p = mode.progress
                     val pct = (p.fraction * 100f).toInt().coerceIn(0, 100)
+                    val isApplyingPatch = p.statusText.contains("patch", ignoreCase = true) && p.statusText.contains("Applying", ignoreCase = true)
                     val dlMb = String.format(Locale.US, "%.1f", p.downloadedBytes / (1024f * 1024f))
                     val totMb = if (p.totalBytes > 0L) {
                         String.format(Locale.US, "%.1f MB", p.totalBytes / (1024f * 1024f))
@@ -164,7 +272,7 @@ fun UpdateDialog(
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Downloading ${update.assetName}...",
+                            text = p.statusText.ifBlank { "Downloading ${update.assetName}..." },
                             color = Color.White,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold
@@ -183,7 +291,7 @@ fun UpdateDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "$dlMb MB / $totMb",
+                                text = if (isApplyingPatch) "Reconstructing APK locally..." else "$dlMb MB / $totMb",
                                 color = Color(0xFF94A3B8),
                                 fontSize = 11.5.sp
                             )
@@ -210,6 +318,7 @@ fun UpdateDialog(
                             color = Color(0xFFD6DAE2),
                             fontSize = 11.5.sp
                         )
+                        DeveloperUpdateContactCard(selectedLang = selectedLang)
                     }
                 }
 
@@ -299,4 +408,135 @@ fun UpdateDialog(
             }
         }
     )
+}
+
+@Composable
+private fun LanguageNotesBlock(
+    heading: String,
+    content: String,
+    isRtl: Boolean
+) {
+    CompositionLocalProvider(
+        LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = heading,
+                color = Color(0xFF60A5FA),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = content,
+                color = Color(0xFFD6DAE2),
+                fontSize = 11.5.sp,
+                lineHeight = 16.5.sp
+            )
+        }
+    }
+}
+
+@Composable
+fun DeveloperUpdateContactCard(
+    selectedLang: UpdateChangelogLanguage = UpdateChangelogLanguage.ALL,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val promptLabel = when (selectedLang) {
+        UpdateChangelogLanguage.EN -> "Need a new feature or update? Contact:"
+        UpdateChangelogLanguage.ML -> "പുതിയ അപ്‌ഡേറ്റുകളോ മാറ്റങ്ങളോ ആവശ്യമുണ്ടെങ്കിൽ ബന്ധപ്പെടുക:"
+        UpdateChangelogLanguage.AR -> "للطلبات أو التحديثات تواصل معنا:"
+        UpdateChangelogLanguage.HI -> "नए अपडेट या सहायता के लिए संपर्क करें:"
+        UpdateChangelogLanguage.ALL -> "Need a new feature or update? / പുതിയ അപ്‌ഡേറ്റുകൾക്കായി ബന്ധപ്പെടുക:"
+    }
+    val isRtl = selectedLang == UpdateChangelogLanguage.AR
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF10131A))
+            .border(1.dp, Color(0xFF263042), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CompositionLocalProvider(
+            LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+        ) {
+            Text(
+                text = promptLabel,
+                color = Color(0xFF94A3B8),
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "+91 6238986403",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                ContactChip("WhatsApp", Color(0xFF16A34A)) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://wa.me/916238986403?text=Hi%2C%20I%20have%20an%20update%20request%20for%20LumaLab")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                ContactChip("Telegram", Color(0xFF0284C7)) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/+916238986403"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                ContactChip("Call", Color(0xFF2680EB)) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:+916238986403"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactChip(
+    label: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(accent.copy(alpha = 0.22f))
+            .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
 }
