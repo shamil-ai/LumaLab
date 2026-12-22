@@ -1039,12 +1039,24 @@ data class GlobalEffects(
 )
 
 @Immutable
+sealed interface SelectedGuide {
+    data class Vertical(val index: Int) : SelectedGuide
+    data class Horizontal(val index: Int) : SelectedGuide
+}
+
+@Immutable
+sealed interface SelectedRulerGuide {
+    data class Vertical(val index: Int) : SelectedRulerGuide
+    data class Horizontal(val index: Int) : SelectedRulerGuide
+}
+
+@Immutable
 data class GridConfig(
-    val horizontalCount: Int = 2,
-    val verticalCount: Int = 2,
-    val customHorizontal: List<Float> = listOf(0.333f, 0.667f),
-    val customVertical: List<Float> = listOf(0.333f, 0.667f),
-    val magnetEnabled: Boolean = false
+    val horizontalCount: Int = 3,
+    val verticalCount: Int = 3,
+    val horizontalGuides: List<Float> = listOf(0.25f, 0.5f, 0.75f),
+    val verticalGuides: List<Float> = listOf(0.25f, 0.5f, 0.75f),
+    val isMagnetSnapEnabled: Boolean = false
 )
 
 enum class PerspectiveMode(val label: String) {

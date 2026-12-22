@@ -2156,7 +2156,7 @@ fun GridSettingsDialog(
     var hText by remember(initialH) { mutableStateOf(initialH.toString()) }
     var vText by remember(initialV) { mutableStateOf(initialV.toString()) }
 
-    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = false) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2166,34 +2166,283 @@ fun GridSettingsDialog(
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center
         ) {
-            PixelLabDialogBox(modifier = Modifier.heightIn(max = 520.dp)) {
-                Text("Grid Settings", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF12151C))
+                    .border(1.dp, Color(0xFF2D3342), RoundedCornerShape(12.dp))
+            ) {
+                Text(
+                    text = "Grid Settings",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(14.dp)
+                )
                 FlatHDivider()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    PixelLabUnderlinedField(
+                    CrispDarkNumericField(
                         value = hText,
                         onValueChange = { hText = it.filter { c -> c.isDigit() } },
-                        label = "Number of horizontal guides",
-                        keyboardType = KeyboardType.Number
+                        label = "Number of horizontal guides"
                     )
-                    PixelLabUnderlinedField(
+                    CrispDarkNumericField(
                         value = vText,
                         onValueChange = { vText = it.filter { c -> c.isDigit() } },
-                        label = "Number of vertical guides",
-                        keyboardType = KeyboardType.Number
+                        label = "Number of vertical guides"
                     )
                 }
                 PixelLabDialogActions(
                     onCancel = onDismiss,
                     onOk = { onConfirm(hText.toIntOrNull() ?: initialH, vText.toIntOrNull() ?: initialV) }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrispDarkNumericField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF1E222B))
+                .border(1.dp, Color.White.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                textStyle = TextStyle(
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                cursorBrush = SolidColor(Color.White),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+fun GuidePositionDialog(
+    initialFraction: Float,
+    isHorizontal: Boolean,
+    onLiveMove: (Float) -> Unit,
+    onDismissCancel: () -> Unit,
+    onConfirmOk: () -> Unit
+) {
+    var curFraction by remember(initialFraction) { mutableFloatStateOf(initialFraction.coerceIn(0f, 1f)) }
+    var editingText by remember { mutableStateOf(false) }
+    var inputStr by remember(initialFraction) {
+        mutableStateOf((initialFraction.coerceIn(0f, 1f) * 100f).roundToInt().toString())
+    }
+
+    fun applyPercent(pct: Float) {
+        val clamped = pct.coerceIn(0f, 100f)
+        val frac = clamped / 100f
+        curFraction = frac
+        inputStr = clamped.roundToInt().toString()
+        onLiveMove(frac)
+    }
+
+    fun cancelAndRestore() {
+        onLiveMove(initialFraction.coerceIn(0f, 1f))
+        onDismissCancel()
+    }
+
+    // Transparent non-dimming backdrop (dimAmount = 0f equivalent) so the canvas stays 100% bright!
+    RootFullScreenOverlay(onBack = ::cancelAndRestore, confirmOnBack = false) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Transparent)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(horizontal = 18.dp, vertical = 92.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xF212151C))
+                    .border(1.dp, Color(0xFF333A4A), RoundedCornerShape(12.dp))
+                    .clickable(enabled = false, onClick = {})
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isHorizontal) "Horizontal Guide" else "Vertical Guide",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "position :",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (editingText) {
+                            Box(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF1E222B))
+                                    .border(1.dp, Color.White, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                BasicTextField(
+                                    value = inputStr,
+                                    onValueChange = { s ->
+                                        val clean = s.filter { it.isDigit() }.take(3)
+                                        inputStr = clean
+                                        clean.toFloatOrNull()?.let { v ->
+                                            val clamped = v.coerceIn(0f, 100f)
+                                            curFraction = clamped / 100f
+                                            onLiveMove(curFraction)
+                                        }
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                                    cursorBrush = SolidColor(Color.White),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF1E222B))
+                                    .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        inputStr = (curFraction * 100f).roundToInt().toString()
+                                        editingText = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${(curFraction * 100f).roundToInt()}%",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // - / Slider (0%..100%) / +
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF1E222B))
+                            .border(1.dp, Color(0xFF333A4A), RoundedCornerShape(6.dp))
+                            .clickable {
+                                editingText = false
+                                applyPercent((curFraction * 100f).roundToInt() - 1f)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(LumaLabIcons.Minus, "Decrease", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+
+                    androidx.compose.material3.Slider(
+                        value = curFraction * 100f,
+                        onValueChange = { pct ->
+                            editingText = false
+                            applyPercent(pct)
+                        },
+                        valueRange = 0f..100f,
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = Color(0xFFFACC15),
+                            activeTrackColor = Color(0xFFFACC15),
+                            inactiveTrackColor = Color(0xFF333A4A)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF1E222B))
+                            .border(1.dp, Color(0xFF333A4A), RoundedCornerShape(6.dp))
+                            .clickable {
+                                editingText = false
+                                applyPercent((curFraction * 100f).roundToInt() + 1f)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(LumaLabIcons.Add, "Increase", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                FlatHDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "CANCEL",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clickable { cancelAndRestore() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "OK",
+                        color = LumaColors.AccentBlue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clickable(onClick = onConfirmOk)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
     }

@@ -451,18 +451,18 @@ fun TopGlassBar(
                 Row(
                     modifier = Modifier
                         .height(32.dp)
-                        .clip(RoundedCornerShape(5.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(if (isZoomMode) Color(0xFF162B4D) else Color.Transparent)
                         .border(
                             width = if (isZoomMode) 1.dp else 0.dp,
-                            color = if (isZoomMode) Color(0xFF2680EB) else Color.Transparent,
-                            shape = RoundedCornerShape(5.dp)
+                            color = if (isZoomMode) LumaColors.AccentBlue else Color.Transparent,
+                            shape = RoundedCornerShape(6.dp)
                         ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(27.dp)
+                            .size(28.dp)
                             .combinedClickable(
                                 onClick = onToggleZoom,
                                 onLongClick = onResetZoom
@@ -472,21 +472,29 @@ fun TopGlassBar(
                         PixelLabIcon(
                             R.drawable.pl_action_zoom,
                             "Zoom",
-                            if (isZoomMode) Color(0xFF2680EB) else Color.White,
+                            if (isZoomMode) LumaColors.AccentBlue else Color.White,
                             Modifier.size(17.dp)
                         )
                     }
                     if (isZoomMode || zoomPercent != 100) {
-                        Text(
-                            text = "$zoomPercent%",
-                            color = Color(0xFF2680EB),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                        Box(
                             modifier = Modifier
+                                .padding(end = 3.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isZoomMode) Color(0xFF2680EB) else Color(0xFF1E293B))
+                                .border(0.8.dp, Color(0xFF60A5FA).copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                                 .clickable(onClick = onResetZoom)
-                                .padding(end = 4.dp, top = 5.dp, bottom = 5.dp)
-                        )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "$zoomPercent%",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 

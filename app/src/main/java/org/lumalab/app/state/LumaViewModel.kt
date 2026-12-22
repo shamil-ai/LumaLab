@@ -99,12 +99,18 @@ data class LumaUiState(
     val isRulerEnabled: Boolean = false,
     val rulerUnit: RulerUnit = RulerUnit.PIXELS,
     val isGridEnabled: Boolean = false,
+    val isGridEditMode: Boolean = false,
     val gridConfig: GridConfig = GridConfig(),
-    val selectedGuideHorizontal: Boolean? = null,
-    val selectedGuideIndex: Int? = null,
+    val selectedGuide: SelectedGuide? = null,
+    val showGuidePositionDialog: Boolean = false,
+    val rulerVerticalGuides: List<Float> = emptyList(),
+    val rulerHorizontalGuides: List<Float> = emptyList(),
+    val selectedRulerGuide: SelectedRulerGuide? = null,
     val isLayerDrawerOpen: Boolean = false,
     val batchToolMode: BatchToolMode = BatchToolMode.NONE,
     val multiSelectedIds: Set<String> = emptySet(),
+    val isMultiSelectMode: Boolean = false,
+    val isBatchMenuExpanded: Boolean = false,
     val isFullscreenMode: Boolean = false,
     val isDrawMode: Boolean = false,
     val drawColor: Int = 0xFF38BDF8.toInt(),
@@ -572,8 +578,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private var autosaveJob: kotlinx.coroutines.Job? = null
 
     private fun pushHistory(snapshot: ProjectState) {
-        val uStack = curUndoStack(snapshot)
-        val rStack = curRedoStack(snapshot)
+        val targetPageId = activePageId(_project.value)
+        val uStack = pageUndoStacks.getOrPut(targetPageId) { ArrayDeque() }
+        val rStack = pageRedoStacks.getOrPut(targetPageId) { ArrayDeque() }
         if (uStack.lastOrNull() == snapshot) return
         if (uStack.size >= maxHistory) uStack.removeFirst()
         uStack.addLast(snapshot)
@@ -622,22 +629,22 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun undo() {
         _liveTransform.value = null
-        val uStack = curUndoStack()
-        val rStack = curRedoStack()
+        val before = _project.value
+        val uStack = curUndoStack(before)
         if (uStack.isEmpty()) return
         val prev = uStack.removeLast()
-        rStack.addLast(_project.value)
+        pageRedoStacks.getOrPut(activePageId(prev)) { ArrayDeque() }.addLast(before)
         _project.value = prev
         syncUndoFlags()
     }
 
     fun redo() {
         _liveTransform.value = null
-        val uStack = curUndoStack()
-        val rStack = curRedoStack()
+        val before = _project.value
+        val rStack = curRedoStack(before)
         if (rStack.isEmpty()) return
         val next = rStack.removeLast()
-        uStack.addLast(_project.value)
+        pageUndoStacks.getOrPut(activePageId(next)) { ArrayDeque() }.addLast(before)
         _project.value = next
         syncUndoFlags()
     }
@@ -745,7 +752,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun resetZoomTo100() {
         _ui.update { s ->
             s.copy(
-                isZoomMode = false,
                 zoomLevelPercent = 100,
                 resetZoomTrigger = s.resetZoomTrigger + 1,
                 isDrawMode = false
@@ -765,17 +771,115 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(rulerUnit = unit) }
     }
 
+    fun addRulerGuide(isHorizontal: Boolean, pos: Float): Int {
+        val p = pos.coerceIn(0.0f, 1.0f)
+        var newIdx = 0
+        _ui.update { s ->
+            if (isHorizontal) {
+                val next = s.rulerHorizontalGuides + p
+                newIdx = next.lastIndex
+                s.copy(
+                    rulerHorizontalGuides = next,
+                    selectedRulerGuide = SelectedRulerGuide.Horizontal(newIdx)
+                )
+            } else {
+                val next = s.rulerVerticalGuides + p
+                newIdx = next.lastIndex
+                s.copy(
+                    rulerVerticalGuides = next,
+                    selectedRulerGuide = SelectedRulerGuide.Vertical(newIdx)
+                )
+            }
+        }
+        return newIdx
+    }
+
+    fun moveRulerGuide(isHorizontal: Boolean, index: Int, pos: Float) {
+        val p = pos.coerceIn(0.0f, 1.0f)
+        _ui.update { s ->
+            if (isHorizontal) {
+                val list = s.rulerHorizontalGuides.toMutableList()
+                if (index in list.indices) list[index] = p
+                s.copy(rulerHorizontalGuides = list)
+            } else {
+                val list = s.rulerVerticalGuides.toMutableList()
+                if (index in list.indices) list[index] = p
+                s.copy(rulerVerticalGuides = list)
+            }
+        }
+    }
+
+    fun selectRulerGuide(guide: SelectedRulerGuide?) {
+        _ui.update { it.copy(selectedRulerGuide = guide) }
+    }
+
+    fun removeRulerGuide(isHorizontal: Boolean, index: Int, showToast: Boolean = false) {
+        _ui.update { s ->
+            if (isHorizontal) {
+                val list = s.rulerHorizontalGuides.toMutableList()
+                if (index in list.indices) list.removeAt(index)
+                s.copy(rulerHorizontalGuides = list, selectedRulerGuide = null)
+            } else {
+                val list = s.rulerVerticalGuides.toMutableList()
+                if (index in list.indices) list.removeAt(index)
+                s.copy(rulerVerticalGuides = list, selectedRulerGuide = null)
+            }
+        }
+        if (showToast) showMessage("Guide deleted")
+    }
+
+    fun removeSelectedRulerGuide() {
+        val sel = _ui.value.selectedRulerGuide ?: return
+        when (sel) {
+            is SelectedRulerGuide.Horizontal -> removeRulerGuide(true, sel.index, showToast = true)
+            is SelectedRulerGuide.Vertical -> removeRulerGuide(false, sel.index, showToast = true)
+        }
+    }
+
+    fun clearAllRulerGuides() {
+        _ui.update {
+            it.copy(
+                rulerVerticalGuides = emptyList(),
+                rulerHorizontalGuides = emptyList(),
+                selectedRulerGuide = null
+            )
+        }
+        showMessage("Cleared all ruler guides")
+    }
+
     fun updateZoomPercent(pct: Int) {
         _ui.update { it.copy(zoomLevelPercent = pct.coerceIn(100, 800)) }
     }
 
     fun toggleGrid() {
-        _ui.update { it.copy(isGridEnabled = !it.isGridEnabled) }
+        _ui.update { s ->
+            val next = !s.isGridEnabled
+            if (next) {
+                s.copy(isGridEnabled = true)
+            } else {
+                s.copy(
+                    isGridEnabled = false,
+                    isGridEditMode = false,
+                    selectedGuide = null,
+                    showGuidePositionDialog = false
+                )
+            }
+        }
+    }
+
+    fun toggleGridEditMode() {
+        _ui.update { s ->
+            val next = !s.isGridEditMode
+            s.copy(
+                isGridEditMode = next,
+                showGuidePositionDialog = if (next) s.showGuidePositionDialog else false
+            )
+        }
     }
 
     fun toggleMagnetSnap() {
         _ui.update {
-            it.copy(gridConfig = it.gridConfig.copy(magnetEnabled = !it.gridConfig.magnetEnabled))
+            it.copy(gridConfig = it.gridConfig.copy(isMagnetSnapEnabled = !it.gridConfig.isMagnetSnapEnabled))
         }
     }
 
@@ -789,110 +893,166 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 gridConfig = it.gridConfig.copy(
                     horizontalCount = hc,
                     verticalCount = vc,
-                    customHorizontal = hList,
-                    customVertical = vList
+                    horizontalGuides = hList,
+                    verticalGuides = vList
                 ),
+                selectedGuide = null,
                 showGridSettingsDialog = false
             )
         }
     }
 
+    private fun nextGuideInsertPos(existing: List<Float>): Float {
+        val candidates = floatArrayOf(0.5f, 0.55f, 0.45f, 0.6f, 0.4f, 0.65f, 0.35f, 0.7f, 0.3f, 0.8f, 0.2f, 0.52f)
+        for (c in candidates) {
+            if (existing.none { abs(it - c) < 0.015f }) return c
+        }
+        return 0.52f
+    }
+
     fun addHorizontalGuide() {
         _ui.update {
-            val next = it.gridConfig.customHorizontal + 0.5f
+            val pos = nextGuideInsertPos(it.gridConfig.horizontalGuides)
+            val next = it.gridConfig.horizontalGuides + pos
             it.copy(
-                gridConfig = it.gridConfig.copy(customHorizontal = next),
-                selectedGuideHorizontal = true,
-                selectedGuideIndex = next.lastIndex
+                gridConfig = it.gridConfig.copy(horizontalGuides = next, horizontalCount = next.size),
+                selectedGuide = SelectedGuide.Horizontal(next.lastIndex)
             )
         }
     }
 
     fun addVerticalGuide() {
         _ui.update {
-            val next = it.gridConfig.customVertical + 0.5f
+            val pos = nextGuideInsertPos(it.gridConfig.verticalGuides)
+            val next = it.gridConfig.verticalGuides + pos
             it.copy(
-                gridConfig = it.gridConfig.copy(customVertical = next),
-                selectedGuideHorizontal = false,
-                selectedGuideIndex = next.lastIndex
+                gridConfig = it.gridConfig.copy(verticalGuides = next, verticalCount = next.size),
+                selectedGuide = SelectedGuide.Vertical(next.lastIndex)
             )
         }
     }
 
-    fun selectGuide(isHorizontal: Boolean?, index: Int?) {
-        _ui.update { it.copy(selectedGuideHorizontal = isHorizontal, selectedGuideIndex = index) }
+    fun selectGuide(guide: SelectedGuide?) {
+        _ui.update { it.copy(selectedGuide = guide) }
     }
 
-    fun moveGuide(isHorizontal: Boolean, index: Int, pos: Float) {
-        val p = pos.coerceIn(0.02f, 0.98f)
+    fun moveGuide(guide: SelectedGuide, pos: Float) {
+        val p = pos.coerceIn(0.0f, 1.0f)
         _ui.update { s ->
-            if (isHorizontal) {
-                val list = s.gridConfig.customHorizontal.toMutableList()
-                if (index in list.indices) list[index] = p
-                s.copy(gridConfig = s.gridConfig.copy(customHorizontal = list))
-            } else {
-                val list = s.gridConfig.customVertical.toMutableList()
-                if (index in list.indices) list[index] = p
-                s.copy(gridConfig = s.gridConfig.copy(customVertical = list))
+            when (guide) {
+                is SelectedGuide.Horizontal -> {
+                    val list = s.gridConfig.horizontalGuides.toMutableList()
+                    if (guide.index in list.indices) list[guide.index] = p
+                    s.copy(gridConfig = s.gridConfig.copy(horizontalGuides = list))
+                }
+                is SelectedGuide.Vertical -> {
+                    val list = s.gridConfig.verticalGuides.toMutableList()
+                    if (guide.index in list.indices) list[guide.index] = p
+                    s.copy(gridConfig = s.gridConfig.copy(verticalGuides = list))
+                }
             }
         }
     }
 
     fun removeSelectedGuide() {
+        val cur = _ui.value.selectedGuide
+        if (cur == null) {
+            showMessage("Tap a guide line to select it")
+            return
+        }
         _ui.update { s ->
-            val isH = s.selectedGuideHorizontal ?: return@update s
-            val idx = s.selectedGuideIndex ?: return@update s
-            if (isH) {
-                val list = s.gridConfig.customHorizontal.toMutableList()
-                if (idx in list.indices) list.removeAt(idx)
-                s.copy(
-                    gridConfig = s.gridConfig.copy(customHorizontal = list),
-                    selectedGuideHorizontal = null,
-                    selectedGuideIndex = null
-                )
-            } else {
-                val list = s.gridConfig.customVertical.toMutableList()
-                if (idx in list.indices) list.removeAt(idx)
-                s.copy(
-                    gridConfig = s.gridConfig.copy(customVertical = list),
-                    selectedGuideHorizontal = null,
-                    selectedGuideIndex = null
-                )
+            when (cur) {
+                is SelectedGuide.Horizontal -> {
+                    val list = s.gridConfig.horizontalGuides.toMutableList()
+                    if (cur.index in list.indices) list.removeAt(cur.index)
+                    s.copy(
+                        gridConfig = s.gridConfig.copy(horizontalGuides = list, horizontalCount = list.size),
+                        selectedGuide = null,
+                        showGuidePositionDialog = false
+                    )
+                }
+                is SelectedGuide.Vertical -> {
+                    val list = s.gridConfig.verticalGuides.toMutableList()
+                    if (cur.index in list.indices) list.removeAt(cur.index)
+                    s.copy(
+                        gridConfig = s.gridConfig.copy(verticalGuides = list, verticalCount = list.size),
+                        selectedGuide = null,
+                        showGuidePositionDialog = false
+                    )
+                }
             }
         }
     }
 
-    fun centerSelectedGuide(horizontal: Boolean) {
-        _ui.update { s ->
-            val idx = s.selectedGuideIndex
-            if (horizontal && s.selectedGuideHorizontal == true && idx != null) {
-                val list = s.gridConfig.customHorizontal.toMutableList()
-                if (idx in list.indices) list[idx] = 0.5f
-                s.copy(gridConfig = s.gridConfig.copy(customHorizontal = list))
-            } else if (!horizontal && s.selectedGuideHorizontal == false && idx != null) {
-                val list = s.gridConfig.customVertical.toMutableList()
-                if (idx in list.indices) list[idx] = 0.5f
-                s.copy(gridConfig = s.gridConfig.copy(customVertical = list))
-            } else s
+    fun openGuidePositionDialog() {
+        if (_ui.value.selectedGuide == null) {
+            showMessage("Tap a guide line first")
+            return
         }
+        _ui.update { it.copy(showGuidePositionDialog = true) }
+    }
+
+    fun closeGuidePositionDialog() {
+        _ui.update { it.copy(showGuidePositionDialog = false) }
     }
 
     fun resetGuides() {
         _ui.update {
             it.copy(
-                gridConfig = GridConfig(),
-                selectedGuideHorizontal = null,
-                selectedGuideIndex = null
+                gridConfig = GridConfig(isMagnetSnapEnabled = it.gridConfig.isMagnetSnapEnabled),
+                selectedGuide = null,
+                showGuidePositionDialog = false
             )
         }
     }
 
     fun setLayerDrawerOpen(open: Boolean) {
-        _ui.update { it.copy(isLayerDrawerOpen = open) }
+        _ui.update {
+            it.copy(
+                isLayerDrawerOpen = open,
+                isBatchMenuExpanded = if (open) false else it.isBatchMenuExpanded
+            )
+        }
     }
 
     fun toggleLayerDrawer() {
-        _ui.update { it.copy(isLayerDrawerOpen = !it.isLayerDrawerOpen) }
+        _ui.update { s ->
+            val nextOpen = !s.isLayerDrawerOpen
+            s.copy(
+                isLayerDrawerOpen = nextOpen,
+                isBatchMenuExpanded = false
+            )
+        }
+    }
+
+    fun enterMultiSelectMode() {
+        _ui.update {
+            it.copy(
+                isMultiSelectMode = true,
+                isBatchMenuExpanded = false,
+                multiSelectedIds = emptySet()
+            )
+        }
+    }
+
+    fun exitMultiSelectMode() {
+        _ui.update {
+            it.copy(
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false,
+                multiSelectedIds = emptySet()
+            )
+        }
+    }
+
+    fun toggleBatchMenuExpanded() {
+        val valid = _ui.value.multiSelectedIds.isNotEmpty()
+        if (!valid) {
+            showMessage("You haven't selected anything!")
+            _ui.update { it.copy(isBatchMenuExpanded = false) }
+            return
+        }
+        _ui.update { it.copy(isBatchMenuExpanded = !it.isBatchMenuExpanded) }
     }
 
     fun setMultiSelectedLayerIds(ids: Set<String>) {
@@ -915,6 +1075,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update {
             it.copy(
                 isLayerDrawerOpen = false,
+                isBatchMenuExpanded = false,
                 batchToolMode = mode,
                 activeTool = ToolKey.NONE
             )
@@ -935,7 +1096,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         batchAlignStepSnapshots.clear()
         _canUndoBatchAlign.value = false
         endGestureBatch()
-        _ui.update { it.copy(batchToolMode = BatchToolMode.NONE) }
+        _ui.update {
+            it.copy(
+                batchToolMode = BatchToolMode.NONE,
+                multiSelectedIds = emptySet(),
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false
+            )
+        }
     }
 
     fun cancelBatchTool() {
@@ -947,7 +1115,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         if (snap != null) {
             _project.value = snap
         }
-        _ui.update { it.copy(batchToolMode = BatchToolMode.NONE) }
+        _ui.update {
+            it.copy(
+                batchToolMode = BatchToolMode.NONE,
+                multiSelectedIds = emptySet(),
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false
+            )
+        }
     }
 
     fun toggleFullscreen() {
@@ -2269,6 +2444,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             val nextSel = if (state.selectedLayerId in layerIds) filtered.lastOrNull()?.id else state.selectedLayerId
             state.copy(layers = filtered, selectedLayerId = nextSel)
         }
+        _ui.update {
+            it.copy(
+                multiSelectedIds = emptySet(),
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false
+            )
+        }
     }
 
     fun openEraseColorLoupe(ruleIndex: Int) {
@@ -2982,7 +3164,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 remaining.add(insertAt.coerceAtMost(remaining.size), mergedLayer)
                 cur.copy(layers = remaining, selectedLayerId = mergedLayer.id)
             }
-            _ui.update { it.copy(isBusy = false, snackbarMessage = "Merged ${toMerge.size} layers") }
+            _ui.update {
+                it.copy(
+                    isBusy = false,
+                    multiSelectedIds = emptySet(),
+                    isMultiSelectMode = false,
+                    isBatchMenuExpanded = false,
+                    snackbarMessage = "Merged ${toMerge.size} layers"
+                )
+            }
         }
     }
 
@@ -3130,6 +3320,27 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var pageReorderSnapshot: ProjectState? = null
+
+    private fun applyPagesAndSelect(
+        base: ProjectState,
+        nextPages: List<PageState>,
+        targetIndex: Int
+    ): ProjectState {
+        val idx = targetIndex.coerceIn(0, nextPages.lastIndex)
+        val p = nextPages[idx]
+        return base.copy(
+            canvasWidth = p.canvasWidth,
+            canvasHeight = p.canvasHeight,
+            background = p.background,
+            layers = p.layers,
+            selectedLayerId = p.selectedLayerId,
+            globalEffects = p.globalEffects,
+            pages = nextPages,
+            currentPageIndex = idx
+        )
+    }
+
     fun togglePageRail() {
         _ui.update { it.copy(isPageRailExpanded = !it.isPageRailExpanded) }
     }
@@ -3137,17 +3348,32 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun addPage() {
         val cur = _project.value
         val pages = cur.resolvedPages()
+        val curIdx = cur.currentPageIndex.coerceIn(0, pages.lastIndex)
+        val insertIdx = (curIdx + 1).coerceIn(0, pages.size)
         val newPage = PageState(
+            id = java.util.UUID.randomUUID().toString(),
             name = "Page ${pages.size + 1}",
             canvasWidth = cur.canvasWidth,
             canvasHeight = cur.canvasHeight,
-            background = CanvasBackground.SolidColor(0xFF1A1D24.toInt()),
-            layers = emptyList()
+            background = CanvasBackground.SolidColor(0xFFFFFFFF.toInt()),
+            layers = emptyList(),
+            selectedLayerId = null,
+            globalEffects = GlobalEffects()
         )
-        val nextPages = pages + newPage
-        val nextIdx = nextPages.lastIndex
-        _project.value = cur.copy(pages = nextPages, currentPageIndex = nextIdx).pageProjectState(nextIdx)
-        syncUndoFlags()
+        val nextPages = pages.toMutableList().apply { add(insertIdx, newPage) }
+        _project.value = applyPagesAndSelect(cur, nextPages, insertIdx)
+        _ui.update {
+            it.copy(
+                activeTool = ToolKey.NONE,
+                isDrawMode = false,
+                isMaskEditMode = false,
+                filterBrushActive = false,
+                multiSelectedIds = emptySet(),
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false
+            )
+        }
+        pushHistory(cur)
     }
 
     fun duplicateCurrentPage() {
@@ -3158,12 +3384,23 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val dup = src.copy(
             id = java.util.UUID.randomUUID().toString(),
             name = "${src.name} Copy",
-            layers = src.layers.map { it.duplicateLayer() }
+            layers = src.layers.map { it.duplicateLayer() },
+            selectedLayerId = null
         )
         val nextPages = pages.toMutableList().apply { add(idx + 1, dup) }
-        val nextIdx = idx + 1
-        _project.value = cur.copy(pages = nextPages, currentPageIndex = nextIdx).pageProjectState(nextIdx)
-        syncUndoFlags()
+        _project.value = applyPagesAndSelect(cur, nextPages, idx + 1)
+        _ui.update {
+            it.copy(
+                activeTool = ToolKey.NONE,
+                isDrawMode = false,
+                isMaskEditMode = false,
+                filterBrushActive = false,
+                multiSelectedIds = emptySet(),
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false
+            )
+        }
+        pushHistory(cur)
     }
 
     fun switchToPage(index: Int) {
@@ -3171,8 +3408,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val pages = cur.resolvedPages()
         val nextIdx = index.coerceIn(0, pages.lastIndex)
         if (nextIdx == cur.currentPageIndex && cur.pages.isNotEmpty()) return
-        _project.value = cur.copy(pages = pages).pageProjectState(nextIdx)
-        _ui.update { it.copy(activeTool = ToolKey.NONE, isDrawMode = false, isMaskEditMode = false) }
+        _project.value = applyPagesAndSelect(cur, pages, nextIdx)
+        _ui.update {
+            it.copy(
+                activeTool = ToolKey.NONE,
+                isDrawMode = false,
+                isMaskEditMode = false,
+                filterBrushActive = false,
+                multiSelectedIds = emptySet(),
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false
+            )
+        }
         syncUndoFlags()
     }
 
@@ -3183,13 +3430,31 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val removed = pages[index]
         pageUndoStacks.remove(removed.id)
         pageRedoStacks.remove(removed.id)
+        val curIdx = cur.currentPageIndex.coerceIn(0, pages.lastIndex)
         val nextPages = pages.filterIndexed { i, _ -> i != index }
-        val nextIdx = cur.currentPageIndex.coerceIn(0, nextPages.lastIndex)
-        _project.value = cur.copy(pages = nextPages).pageProjectState(nextIdx)
-        syncUndoFlags()
+        val nextIdx = when {
+            index < curIdx -> (curIdx - 1).coerceIn(0, nextPages.lastIndex)
+            else -> curIdx.coerceIn(0, nextPages.lastIndex)
+        }
+        _project.value = applyPagesAndSelect(cur, nextPages, nextIdx)
+        pushHistory(cur)
     }
 
-    fun movePage(fromIndex: Int, toIndex: Int) {
+    fun beginPageReorderGesture() {
+        if (pageReorderSnapshot == null) {
+            pageReorderSnapshot = _project.value
+        }
+    }
+
+    fun endPageReorderGesture() {
+        val snap = pageReorderSnapshot ?: return
+        pageReorderSnapshot = null
+        if (snap != _project.value) {
+            pushHistory(snap)
+        }
+    }
+
+    fun reorderPage(fromIndex: Int, toIndex: Int, recordHistory: Boolean = false) {
         val cur = _project.value
         val pages = cur.resolvedPages()
         if (fromIndex !in pages.indices || toIndex !in pages.indices || fromIndex == toIndex) return
@@ -3203,7 +3468,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             }
             else -> cur.currentPageIndex
         }.coerceIn(0, mutable.lastIndex)
-        _project.value = cur.copy(pages = mutable).pageProjectState(nextIdx)
+        _project.value = applyPagesAndSelect(cur, mutable, nextIdx)
+        if (recordHistory) {
+            pushHistory(cur)
+        }
+    }
+
+    fun movePage(fromIndex: Int, toIndex: Int) {
+        reorderPage(fromIndex, toIndex, recordHistory = true)
     }
 
     fun rotateCanvas90Step() {

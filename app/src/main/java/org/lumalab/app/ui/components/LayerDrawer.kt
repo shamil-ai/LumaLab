@@ -110,6 +110,11 @@ fun SlideOutLayerDrawer(
     layers: List<CanvasLayer>,
     selectedLayerId: String?,
     multiSelectedIds: Set<String> = emptySet(),
+    isMultiSelectMode: Boolean = false,
+    isBatchMenuExpanded: Boolean = false,
+    onEnterMultiSelect: () -> Unit = {},
+    onExitMultiSelect: () -> Unit = {},
+    onToggleBatchMenu: () -> Unit = {},
     onUpdateMultiSelectedIds: (Set<String>) -> Unit = {},
     onOpenBatchTool: (BatchToolMode) -> Unit = {},
     onSelectLayer: (String) -> Unit,
@@ -147,8 +152,6 @@ fun SlideOutLayerDrawer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var multiSelectMode by remember { mutableStateOf(false) }
-    var showBatchStrip by remember { mutableStateOf(false) }
     var showMergeConfirm by remember { mutableStateOf(false) }
     var showMultiBackConfirm by remember { mutableStateOf(false) }
     var renameTargetLayer by remember { mutableStateOf<CanvasLayer?>(null) }
@@ -156,14 +159,8 @@ fun SlideOutLayerDrawer(
     var showRenameBackConfirm by remember { mutableStateOf(false) }
     var showBlendMenu by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = visible && (multiSelectMode || showBatchStrip)) {
+    BackHandler(enabled = visible && (isMultiSelectMode || isBatchMenuExpanded)) {
         showMultiBackConfirm = true
-    }
-
-    LaunchedEffect(multiSelectedIds.size) {
-        if (multiSelectedIds.isNotEmpty() && !multiSelectMode) {
-            multiSelectMode = true
-        }
     }
 
     val layerMap = remember(layers) { layers.associateBy { it.id } }
@@ -244,12 +241,12 @@ fun SlideOutLayerDrawer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (multiSelectMode) "Select (${multiSelectedIds.size})" else "Layers (${layers.size})",
+                            text = if (isMultiSelectMode) "Select (${multiSelectedIds.size})" else "Layers (${layers.size})",
                             color = Color.White,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        if (multiSelectMode) {
+                        if (isMultiSelectMode) {
                             val hasValidMulti = multiSelectedIds.any { layerMap.containsKey(it) }
                             Row(
                                 modifier = Modifier
@@ -321,7 +318,7 @@ fun SlideOutLayerDrawer(
                         }
                     }
 
-                    if (selectedLayer != null && !multiSelectMode) {
+                    if (selectedLayer != null && !isMultiSelectMode) {
                         var showOpacityInput by remember { mutableStateOf(false) }
                         Row(
                             modifier = Modifier.fillMaxWidth().height(20.dp),
@@ -411,7 +408,7 @@ fun SlideOutLayerDrawer(
                                 isSelected = isSelected,
                                 isEffectivelyVisible = effVisible,
                                 isEffectivelyLocked = effLocked,
-                                multiSelectMode = multiSelectMode,
+                                multiSelectMode = isMultiSelectMode,
                                 isChecked = isChecked,
                                 rowHeightPx = rowHeightPx,
                                 onToggleCheck = {
@@ -475,7 +472,7 @@ fun SlideOutLayerDrawer(
                 FlatHDivider()
 
                 // Upward 3x3 Batch Actions Grid in Multi-Select Mode (no horizontal scrolling)
-                AnimatedVisibility(visible = multiSelectMode && showBatchStrip) {
+                AnimatedVisibility(visible = isMultiSelectMode && isBatchMenuExpanded) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -528,9 +525,7 @@ fun SlideOutLayerDrawer(
                                 BatchCompactChip(R.drawable.pl_controls_delete, "Delete", tint = Color(0xFFEF4444), modifier = Modifier.weight(1f)) {
                                     guardSelection { ids ->
                                         onBatchDelete(ids)
-                                        onUpdateMultiSelectedIds(emptySet())
-                                        multiSelectMode = false
-                                        showBatchStrip = false
+                                        onExitMultiSelect()
                                     }
                                 }
                             }
@@ -540,7 +535,7 @@ fun SlideOutLayerDrawer(
                 }
 
                 // Bottom Bar of Layer Drawer
-                if (!multiSelectMode) {
+                if (!isMultiSelectMode) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -555,11 +550,7 @@ fun SlideOutLayerDrawer(
                             resId = R.drawable.pl_layers_select_start,
                             desc = "Multi-Select",
                             tint = Color.White,
-                            onClick = {
-                                multiSelectMode = true
-                                showBatchStrip = true
-                                onUpdateMultiSelectedIds(emptySet())
-                            }
+                            onClick = { onEnterMultiSelect() }
                         )
 
                         // New Group
@@ -620,9 +611,7 @@ fun SlideOutLayerDrawer(
                             desc = "Exit Multi-Select",
                             tint = LumaColors.AccentBlue
                         ) {
-                            multiSelectMode = false
-                            showBatchStrip = false
-                            onUpdateMultiSelectedIds(emptySet())
+                            onExitMultiSelect()
                         }
 
                         // 2. Merge Selected (with PixelLab confirmation dialog)
@@ -643,17 +632,17 @@ fun SlideOutLayerDrawer(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
-                                .background(if (showBatchStrip) Color(0xFF1D2A3D) else Color(0xFF222228))
+                                .background(if (isBatchMenuExpanded) Color(0xFF1D2A3D) else Color(0xFF222228))
                                 .border(
                                     1.dp,
-                                    if (showBatchStrip) LumaColors.AccentBlue else Color(0xFF34343D),
+                                    if (isBatchMenuExpanded) LumaColors.AccentBlue else Color(0xFF34343D),
                                     RoundedCornerShape(5.dp)
                                 )
                                 .clickable {
                                     if (validCount == 0) {
                                         Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
                                     } else {
-                                        showBatchStrip = !showBatchStrip
+                                        onToggleBatchMenu()
                                     }
                                 }
                                 .padding(horizontal = 9.dp, vertical = 5.dp),
@@ -666,12 +655,12 @@ fun SlideOutLayerDrawer(
                                 PixelLabIcon(
                                     resId = R.drawable.pl_controls_edit,
                                     contentDescription = "Batch Edit",
-                                    tint = if (showBatchStrip) LumaColors.AccentBlue else Color.White,
+                                    tint = if (isBatchMenuExpanded) LumaColors.AccentBlue else Color.White,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = "Batch",
-                                    color = if (showBatchStrip) LumaColors.AccentBlue else Color.White,
+                                    color = if (isBatchMenuExpanded) LumaColors.AccentBlue else Color.White,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -700,9 +689,7 @@ fun SlideOutLayerDrawer(
                 TextButton(onClick = {
                     val toMerge = multiSelectedIds.filter { layerMap.containsKey(it) }.toSet()
                     showMergeConfirm = false
-                    multiSelectMode = false
-                    showBatchStrip = false
-                    onUpdateMultiSelectedIds(emptySet())
+                    onExitMultiSelect()
                     if (toMerge.size >= 2) {
                         onMergeLayers(toMerge)
                     }
@@ -778,9 +765,7 @@ fun SlideOutLayerDrawer(
             onDismissCancel = { showMultiBackConfirm = false },
             onConfirmBack = {
                 showMultiBackConfirm = false
-                multiSelectMode = false
-                showBatchStrip = false
-                onUpdateMultiSelectedIds(emptySet())
+                onExitMultiSelect()
             }
         )
     }

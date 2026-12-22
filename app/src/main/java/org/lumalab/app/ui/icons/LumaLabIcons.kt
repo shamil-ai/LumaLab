@@ -499,6 +499,36 @@ object LumaLabIcons {
         }
     }
 
+    val GuidePosition: ImageVector by lazy {
+        icon("GuidePosition") {
+            // |<->| icon for Exact Guide Position Slider
+            moveTo(4f, 4f); lineTo(4f, 20f)
+            moveTo(20f, 4f); lineTo(20f, 20f)
+            moveTo(7.5f, 12f); lineTo(16.5f, 12f)
+            moveTo(10f, 9.5f); lineTo(7.5f, 12f); lineTo(10f, 14.5f)
+            moveTo(14f, 9.5f); lineTo(16.5f, 12f); lineTo(14f, 14.5f)
+        }
+    }
+
+    val GridEditGear: ImageVector by lazy {
+        icon("GridEditGear") {
+            // Grid lines + gear/edit badge
+            moveTo(3f, 8f); lineTo(15f, 8f)
+            moveTo(3f, 14f); lineTo(12f, 14f)
+            moveTo(7f, 3f); lineTo(7f, 18f)
+            moveTo(12f, 3f); lineTo(12f, 12f)
+            moveTo(17.5f, 14.5f)
+            curveTo(19.2f, 14.5f, 20.5f, 15.8f, 20.5f, 17.5f)
+            curveTo(20.5f, 19.2f, 19.2f, 20.5f, 17.5f, 20.5f)
+            curveTo(15.8f, 20.5f, 14.5f, 19.2f, 14.5f, 17.5f)
+            curveTo(14.5f, 15.8f, 15.8f, 14.5f, 17.5f, 14.5f)
+            moveTo(17.5f, 12.8f); lineTo(17.5f, 14.2f)
+            moveTo(17.5f, 20.8f); lineTo(17.5f, 22f)
+            moveTo(12.8f, 17.5f); lineTo(14.2f, 17.5f)
+            moveTo(20.8f, 17.5f); lineTo(22f, 17.5f)
+        }
+    }
+
     val Fullscreen: ImageVector by lazy {
         icon("Fullscreen") {
             moveTo(4f, 9f); lineTo(4f, 4f); lineTo(9f, 4f)

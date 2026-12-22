@@ -89,6 +89,7 @@ private enum class ActiveHandle {
     RESIZE_CORNER, RESIZE_TOP, RESIZE_LEFT, RESIZE_RIGHT, RESIZE_BOTTOM,
     ROTATE,
     GUIDE_H, GUIDE_V,
+    RULER_GUIDE_H, RULER_GUIDE_V,
     MASK_MOVE, MASK_RESIZE, MASK_ROTATE, MASK_FEATHER, BEZIER_PT,
     BEZIER_LAYER_ANCHOR, BEZIER_LAYER_C1, BEZIER_LAYER_C2,
     BEZIER_PEN_DRAG_NEW, BEZIER_FREEFORM_DRAW, BEZIER_CONVERT_DRAG,
@@ -109,9 +110,12 @@ fun CanvasWorkspace(
     rulerUnit: RulerUnit = RulerUnit.PIXELS,
     onSelectRulerUnit: (RulerUnit) -> Unit = {},
     isGridEnabled: Boolean,
+    isGridEditMode: Boolean = false,
     gridConfig: GridConfig,
-    selectedGuideHorizontal: Boolean?,
-    selectedGuideIndex: Int?,
+    selectedGuide: SelectedGuide? = null,
+    rulerVerticalGuides: List<Float> = emptyList(),
+    rulerHorizontalGuides: List<Float> = emptyList(),
+    selectedRulerGuide: SelectedRulerGuide? = null,
     isDrawMode: Boolean,
     drawColor: Int,
     drawSize: Float,
@@ -147,8 +151,15 @@ fun CanvasWorkspace(
     isPerspectiveEditMode: Boolean = false,
     onUpdatePerspective: (PerspectiveConfig) -> Unit = {},
     vectorizePreview: VectorizeResult? = null,
-    onSelectGuide: (Boolean?, Int?) -> Unit,
-    onMoveGuide: (Boolean, Int, Float) -> Unit,
+    onSelectGuide: (SelectedGuide?) -> Unit,
+    onMoveGuide: (SelectedGuide, Float) -> Unit,
+    onAddRulerGuide: (isHorizontal: Boolean, pos: Float) -> Int = { _, _ -> 0 },
+    onMoveRulerGuide: (isHorizontal: Boolean, index: Int, pos: Float) -> Unit = { _, _, _ -> },
+    onSelectRulerGuide: (SelectedRulerGuide?) -> Unit = {},
+    onRemoveRulerGuide: (isHorizontal: Boolean, index: Int) -> Unit = { _, _ -> },
+    onRemoveSelectedRulerGuide: () -> Unit = {},
+    onClearAllRulerGuides: () -> Unit = {},
+    onToggleMagnetSnap: () -> Unit = {},
     onZoomPercentChanged: (Int) -> Unit,
     resetZoomTrigger: Int = 0,
     onSelectLayer: (String?) -> Unit,
@@ -222,9 +233,12 @@ fun CanvasWorkspace(
     var livePerspDragScreen by remember { mutableStateOf<Offset?>(null) }
     var livePerspNormPt by remember { mutableStateOf<Offset?>(null) }
     var liveBrushPointerScreen by remember { mutableStateOf<Offset?>(null) }
+    var draggedRulerGuide by remember { mutableStateOf<Triple<Boolean, Int, Float>?>(null) }
+    var draggedRulerDeleteCue by remember { mutableStateOf(false) }
+    var draggedRulerScreenPos by remember { mutableStateOf<Offset?>(null) }
 
-    LaunchedEffect(isZoomMode, isDrawMode, gridConfig.magnetEnabled) {
-        if (!gridConfig.magnetEnabled) {
+    LaunchedEffect(isZoomMode, isDrawMode, gridConfig.isMagnetSnapEnabled) {
+        if (!gridConfig.isMagnetSnapEnabled) {
             snapVerticalPos = null
             snapHorizontalPos = null
         }
@@ -268,8 +282,11 @@ fun CanvasWorkspace(
     val density = LocalDensity.current
     val handleHitRadiusPx = with(density) { 26.dp.toPx() }
     val minTouchTargetPx = with(density) { 44.dp.toPx() }
-    val snapThresholdPx = with(density) { 10.dp.toPx() }
+    val snapThresholdPx = with(density) { 12.dp.toPx() }
     val rulerThickPx = with(density) { 20.dp.toPx() }
+    val rulerHitPx = with(density) { 28.dp.toPx() }
+    val rulerCornerPx = with(density) { 24.dp.toPx() }
+    val gridEditHitPx = with(density) { 20.dp.toPx() }
     val rotateArcOffsetPx = with(density) { 32.dp.toPx() }
     val edgeMarginPx = with(density) { 3.dp.toPx() }
     val vertMarginPx = with(density) { 4.dp.toPx() }
@@ -347,9 +364,14 @@ fun CanvasWorkspace(
     var lastBezierNodeTapIdx by remember { mutableIntStateOf(-1) }
 
     val currentProject by rememberUpdatedState(project)
+    val currentZoomMode by rememberUpdatedState(isZoomMode)
     val currentToolActive by rememberUpdatedState(isToolActive)
     val currentGridOn by rememberUpdatedState(isGridEnabled)
+    val currentGridEditMode by rememberUpdatedState(isGridEditMode)
     val currentGridCfg by rememberUpdatedState(gridConfig)
+    val currentRulerOn by rememberUpdatedState(isRulerEnabled)
+    val currentRulerV by rememberUpdatedState(rulerVerticalGuides)
+    val currentRulerH by rememberUpdatedState(rulerHorizontalGuides)
     val currentMaskMode by rememberUpdatedState(isMaskEditMode)
     val currentBezierMode by rememberUpdatedState(maskEditTabIsBezier)
     val currentMaskEditTab by rememberUpdatedState(maskEditMode)
@@ -713,8 +735,8 @@ fun CanvasWorkspace(
         val safeCentX = if (centroid.x.isFinite()) centroid.x else vpNow.width / 2f
         val safeCentY = if (centroid.y.isFinite()) centroid.y else vpNow.height / 2f
         val newZoom = (oldZoom * safeFactor).coerceIn(1.0f, 8.0f)
-        if (newZoom <= 1.0f) {
-            userZoom = newZoom
+        if (newZoom <= 1.0f && safeFactor < 0.999f) {
+            userZoom = 1.0f
             userPan = Offset.Zero
             return
         }
@@ -882,8 +904,61 @@ fun CanvasWorkspace(
                     var activeBezierIdx = -1
                     var activeBezierLayerNodeIdx = -1
 
+                    // 0-grid. Grid Edit Mode pauses layer selection/dragging so grid lines drag cleanly (20.dp hit slop)
+                    if (currentGridOn && currentGridEditMode) {
+                        val orig = curArtboardOrigin()
+                        val sc = curTotalScale()
+                        var bestDist = gridEditHitPx
+                        var bestIsH = true
+                        var bestIdx = -1
+                        currentGridCfg.horizontalGuides.forEachIndexed { idx, frac ->
+                            val gy = orig.y + frac * ch * sc
+                            val d = abs(downScreen.y - gy)
+                            if (d <= bestDist) {
+                                bestDist = d; bestIsH = true; bestIdx = idx
+                            }
+                        }
+                        currentGridCfg.verticalGuides.forEachIndexed { idx, frac ->
+                            val gx = orig.x + frac * cw * sc
+                            val d = abs(downScreen.x - gx)
+                            if (d <= bestDist) {
+                                bestDist = d; bestIsH = false; bestIdx = idx
+                            }
+                        }
+                        if (bestIdx >= 0) {
+                            mode = if (bestIsH) ActiveHandle.GUIDE_H else ActiveHandle.GUIDE_V
+                            activeGuideIdx = bestIdx
+                            onSelectGuide(if (bestIsH) SelectedGuide.Horizontal(bestIdx) else SelectedGuide.Vertical(bestIdx))
+                        } else {
+                            onSelectGuide(null)
+                        }
+                    }
+
+                    // 0-ruler-spawn. Dragging out from top or left Ruler Bar spawns a NEW unlimited guide
+                    if (mode == ActiveHandle.NONE && currentRulerOn && !(currentGridOn && currentGridEditMode)) {
+                        val orig = curArtboardOrigin()
+                        val sc = curTotalScale().coerceAtLeast(0.001f)
+                        if (downScreen.y <= rulerHitPx && downScreen.x > rulerCornerPx) {
+                            val frac = ((downScreen.y - orig.y) / (ch * sc)).coerceIn(0.0f, 1.0f)
+                            val newIdx = onAddRulerGuide(true, frac)
+                            mode = ActiveHandle.RULER_GUIDE_H
+                            activeGuideIdx = newIdx
+                            draggedRulerGuide = Triple(true, newIdx, frac)
+                            draggedRulerDeleteCue = downScreen.y <= rulerThickPx
+                            draggedRulerScreenPos = downScreen
+                        } else if (downScreen.x <= rulerHitPx && downScreen.y > rulerCornerPx) {
+                            val frac = ((downScreen.x - orig.x) / (cw * sc)).coerceIn(0.0f, 1.0f)
+                            val newIdx = onAddRulerGuide(false, frac)
+                            mode = ActiveHandle.RULER_GUIDE_V
+                            activeGuideIdx = newIdx
+                            draggedRulerGuide = Triple(false, newIdx, frac)
+                            draggedRulerDeleteCue = downScreen.x <= rulerThickPx
+                            draggedRulerScreenPos = downScreen
+                        }
+                    }
+
                     // 0a-filter. Selective Filter Brush painting
-                    if (mode == ActiveHandle.NONE && currentFilterBrushInteractive && (currentFilterBrushGlobal || selected != null)) {
+                    if (mode == ActiveHandle.NONE && !(currentGridOn && currentGridEditMode) && currentFilterBrushInteractive && (currentFilterBrushGlobal || selected != null)) {
                         mode = ActiveHandle.FILTER_BRUSH_STROKE
                         activeLayer = selected
                         liveBrushPointerScreen = downScreen
@@ -1236,49 +1311,61 @@ fun CanvasWorkspace(
 
                     val downCanvas = toCanvas(downScreen)
 
-                    // 2. Check Layer hit (with >=44.dp canvas-space expansion for small TextLayer & ShapeLayer items)
-                    if (mode == ActiveHandle.NONE) {
+                    // 2. Check existing Ruler Guides & Layer hit
+                    if (mode == ActiveHandle.NONE && !(currentGridOn && currentGridEditMode)) {
                         val minHitCanvas = (minTouchTargetPx / curTotalScale().coerceAtLeast(0.05f)).coerceAtLeast(44f)
                         val hit = CanvasRenderer.hitTestLayer(proj.layers, downCanvas.x, downCanvas.y, minHitCanvas)
+
+                        fun tryHitExistingRulerGuide(): Boolean {
+                            if (!currentRulerOn) return false
+                            val rHit = 16.dp.toPx()
+                            val orig = curArtboardOrigin()
+                            val sc = curTotalScale()
+                            var bestD = rHit
+                            var bestIsH = true
+                            var bestIdx = -1
+                            currentRulerH.forEachIndexed { idx, frac ->
+                                val gy = orig.y + frac * ch * sc
+                                val d = abs(downScreen.y - gy)
+                                if (d <= bestD) { bestD = d; bestIsH = true; bestIdx = idx }
+                            }
+                            currentRulerV.forEachIndexed { idx, frac ->
+                                val gx = orig.x + frac * cw * sc
+                                val d = abs(downScreen.x - gx)
+                                if (d <= bestD) { bestD = d; bestIsH = false; bestIdx = idx }
+                            }
+                            if (bestIdx >= 0) {
+                                mode = if (bestIsH) ActiveHandle.RULER_GUIDE_H else ActiveHandle.RULER_GUIDE_V
+                                activeGuideIdx = bestIdx
+                                val curFrac = if (bestIsH) currentRulerH[bestIdx] else currentRulerV[bestIdx]
+                                onSelectRulerGuide(if (bestIsH) SelectedRulerGuide.Horizontal(bestIdx) else SelectedRulerGuide.Vertical(bestIdx))
+                                draggedRulerGuide = Triple(bestIsH, bestIdx, curFrac)
+                                draggedRulerDeleteCue = false
+                                draggedRulerScreenPos = downScreen
+                                return true
+                            }
+                            return false
+                        }
+
+                        val nearRulerEdge = currentRulerOn && (downScreen.x <= rulerHitPx + 24.dp.toPx() || downScreen.y <= rulerHitPx + 24.dp.toPx())
+                        val hitIsSelected = hit != null && selected != null && hit.id == selected.id
+
                         if (currentToolActive) {
                             // Tool-Lock: tapping/dragging empty space or other layers MUST NEVER deselect or dismiss the active tool
-                            if (hit != null && selected != null && hit.id == selected.id) {
+                            if (hitIsSelected) {
                                 mode = ActiveHandle.MOVE
                                 activeLayer = hit
                             }
+                        } else if ((nearRulerEdge || !hitIsSelected) && tryHitExistingRulerGuide()) {
+                            // Reposition existing ruler guide cleanly
                         } else if (hit != null) {
                             onSelectLayer(hit.id)
+                            onSelectRulerGuide(null)
                             mode = ActiveHandle.MOVE
                             activeLayer = hit
                         } else {
-                            // 3. Check custom Grid guide hit if grid is ON
-                            if (currentGridOn) {
-                                val gHitRadius = 14.dp.toPx()
-                                val orig = curArtboardOrigin()
-                                val sc = curTotalScale()
-                                currentGridCfg.customHorizontal.forEachIndexed { idx, frac ->
-                                    val gy = orig.y + frac * ch * sc
-                                    if (abs(downScreen.y - gy) <= gHitRadius) {
-                                        mode = ActiveHandle.GUIDE_H
-                                        activeGuideIdx = idx
-                                        onSelectGuide(true, idx)
-                                    }
-                                }
-                                if (mode == ActiveHandle.NONE) {
-                                    currentGridCfg.customVertical.forEachIndexed { idx, frac ->
-                                        val gx = orig.x + frac * cw * sc
-                                        if (abs(downScreen.x - gx) <= gHitRadius) {
-                                            mode = ActiveHandle.GUIDE_V
-                                            activeGuideIdx = idx
-                                            onSelectGuide(false, idx)
-                                        }
-                                    }
-                                }
-                            }
-                            if (mode == ActiveHandle.NONE) {
-                                onSelectLayer(null)
-                                onSelectGuide(null, null)
-                            }
+                            onSelectLayer(null)
+                            onSelectRulerGuide(null)
                         }
                     }
 
@@ -1447,8 +1534,12 @@ fun CanvasWorkspace(
                             prevPressedCount = pressedCount
                         }
 
-                        // Seamless 2-finger pinch-zoom & pan with pointer-transition lock (prevents layer/canvas jump)
+                        // Seamless 2-finger pinch-zoom & pan ONLY when Zoom Mode is ON; completely locked when OFF!
                         if (pressedCount >= 2) {
+                            if (!currentZoomMode) {
+                                event.changes.forEach { it.consume() }
+                                continue
+                            }
                             if (!multiTouchLocked) {
                                 multiTouchLocked = true
                                 isZoomPanGestureActive = true
@@ -1564,12 +1655,28 @@ fun CanvasWorkspace(
                                     }
                                 }
                                 ActiveHandle.GUIDE_H -> {
-                                    val frac = ((curScreen.y - curOriginNow.y) / (ch * curScaleNow)).coerceIn(0.02f, 0.98f)
-                                    onMoveGuide(true, activeGuideIdx, frac)
+                                    val frac = ((curScreen.y - curOriginNow.y) / (ch * curScaleNow)).coerceIn(0.0f, 1.0f)
+                                    onMoveGuide(SelectedGuide.Horizontal(activeGuideIdx), frac)
                                 }
                                 ActiveHandle.GUIDE_V -> {
-                                    val frac = ((curScreen.x - curOriginNow.x) / (cw * curScaleNow)).coerceIn(0.02f, 0.98f)
-                                    onMoveGuide(false, activeGuideIdx, frac)
+                                    val frac = ((curScreen.x - curOriginNow.x) / (cw * curScaleNow)).coerceIn(0.0f, 1.0f)
+                                    onMoveGuide(SelectedGuide.Vertical(activeGuideIdx), frac)
+                                }
+                                ActiveHandle.RULER_GUIDE_H -> {
+                                    val frac = ((curScreen.y - curOriginNow.y) / (ch * curScaleNow)).coerceIn(0.0f, 1.0f)
+                                    val overBar = curScreen.y <= rulerThickPx
+                                    draggedRulerDeleteCue = overBar
+                                    draggedRulerGuide = Triple(true, activeGuideIdx, frac)
+                                    draggedRulerScreenPos = curScreen
+                                    onMoveRulerGuide(true, activeGuideIdx, frac)
+                                }
+                                ActiveHandle.RULER_GUIDE_V -> {
+                                    val frac = ((curScreen.x - curOriginNow.x) / (cw * curScaleNow)).coerceIn(0.0f, 1.0f)
+                                    val overBar = curScreen.x <= rulerThickPx
+                                    draggedRulerDeleteCue = overBar
+                                    draggedRulerGuide = Triple(false, activeGuideIdx, frac)
+                                    draggedRulerScreenPos = curScreen
+                                    onMoveRulerGuide(false, activeGuideIdx, frac)
                                 }
                                 ActiveHandle.MASK_BRUSH_STROKE -> if (target != null) {
                                     liveBrushPointerScreen = curScreen
@@ -1648,32 +1755,58 @@ fun CanvasWorkspace(
                                     var nextY = startLayerY + deltaCanvas.y
                                     val snapDist = snapThresholdPx / scaleLive
                                     val gCfg = currentGridCfg
-                                    val visOffX = tightCenterCanvas.x - startLayerX
-                                    val visOffY = tightCenterCanvas.y - startLayerY
 
                                     var snappedV: Float? = null
                                     var snappedH: Float? = null
-                                    if (gCfg.magnetEnabled) {
+                                    if (gCfg.isMagnetSnapEnabled) {
                                         val vTargets = buildList {
                                             add(cw / 2f)
-                                            if (currentGridOn) gCfg.customVertical.forEach { add(it * cw) }
+                                            if (currentGridOn) gCfg.verticalGuides.forEach { add(it * cw) }
+                                            if (currentRulerOn) currentRulerV.forEach { add(it * cw) }
                                         }
                                         val hTargets = buildList {
                                             add(ch / 2f)
-                                            if (currentGridOn) gCfg.customHorizontal.forEach { add(it * ch) }
+                                            if (currentGridOn) gCfg.horizontalGuides.forEach { add(it * ch) }
+                                            if (currentRulerOn) currentRulerH.forEach { add(it * ch) }
                                         }
-                                        val visX = nextX + visOffX
-                                        val visY = nextY + visOffY
+                                        val dx = nextX - startLayerX
+                                        val dy = nextY - startLayerY
+                                        val startMinX = tightCornersCanvas?.minOfOrNull { it.x } ?: (startLayerX - target.width * abs(startScaleX) * 0.5f)
+                                        val startMaxX = tightCornersCanvas?.maxOfOrNull { it.x } ?: (startLayerX + target.width * abs(startScaleX) * 0.5f)
+                                        val startCtrX = (startMinX + startMaxX) * 0.5f
+                                        val startMinY = tightCornersCanvas?.minOfOrNull { it.y } ?: (startLayerY - target.height * abs(startScaleY) * 0.5f)
+                                        val startMaxY = tightCornersCanvas?.maxOfOrNull { it.y } ?: (startLayerY + target.height * abs(startScaleY) * 0.5f)
+                                        val startCtrY = (startMinY + startMaxY) * 0.5f
+
+                                        var bestVDelta = snapDist
+                                        var bestVShift = 0f
                                         for (vx in vTargets) {
-                                            if (abs(visX - vx) < snapDist) {
-                                                nextX = vx - visOffX; snappedV = vx; break
+                                            val anchors = floatArrayOf(startMinX + dx, startCtrX + dx, startMaxX + dx)
+                                            for (a in anchors) {
+                                                val d = abs(a - vx)
+                                                if (d < bestVDelta) {
+                                                    bestVDelta = d
+                                                    bestVShift = vx - a
+                                                    snappedV = vx
+                                                }
                                             }
                                         }
+                                        if (snappedV != null) nextX += bestVShift
+
+                                        var bestHDelta = snapDist
+                                        var bestHShift = 0f
                                         for (hy in hTargets) {
-                                            if (abs(visY - hy) < snapDist) {
-                                                nextY = hy - visOffY; snappedH = hy; break
+                                            val anchors = floatArrayOf(startMinY + dy, startCtrY + dy, startMaxY + dy)
+                                            for (a in anchors) {
+                                                val d = abs(a - hy)
+                                                if (d < bestHDelta) {
+                                                    bestHDelta = d
+                                                    bestHShift = hy - a
+                                                    snappedH = hy
+                                                }
                                             }
                                         }
+                                        if (snappedH != null) nextY += bestHShift
                                     }
                                     snapVerticalPos = snappedV
                                     snapHorizontalPos = snappedH
@@ -1757,7 +1890,29 @@ fun CanvasWorkspace(
                                     val deltaCanvas = (curScreen - downScreen) / curScaleNow
                                     val localDx = deltaCanvas.x * axisXx + deltaCanvas.y * axisXy
                                     val absSx = abs(startScaleX).coerceAtLeast(0.01f)
-                                    val nextW = (startWidth + localDx / absSx).coerceAtLeast(16f / absSx)
+                                    var nextW = (startWidth + localDx / absSx).coerceAtLeast(16f / absSx)
+                                    var snappedV: Float? = null
+                                    if (currentGridCfg.isMagnetSnapEnabled && abs(target.rotation % 180f) < 1f) {
+                                        val snapDist = snapThresholdPx / curScaleNow
+                                        val fixedLeft = startLayerX - startWidth * absSx * 0.5f
+                                        val movingRight = fixedLeft + nextW * absSx
+                                        var bestD = snapDist
+                                        val vTargets = buildList {
+                                            add(cw / 2f)
+                                            if (currentGridOn) currentGridCfg.verticalGuides.forEach { add(it * cw) }
+                                            if (currentRulerOn) currentRulerV.forEach { add(it * cw) }
+                                        }
+                                        for (vx in vTargets) {
+                                            val d = abs(movingRight - vx)
+                                            if (d < bestD) {
+                                                bestD = d
+                                                snappedV = vx
+                                                nextW = ((vx - fixedLeft) / absSx).coerceAtLeast(16f / absSx)
+                                            }
+                                        }
+                                    }
+                                    snapVerticalPos = snappedV
+                                    snapHorizontalPos = null
                                     val deltaVisW = (nextW - startWidth) * absSx
                                     val shiftLocalX = deltaVisW * 0.5f
                                     val nextX = startLayerX + axisXx * shiftLocalX
@@ -1777,7 +1932,29 @@ fun CanvasWorkspace(
                                     val l0 = startTightLocal?.let { minOf(it.left * startScaleX, it.right * startScaleX) } ?: (-startWidth * abs(startScaleX) * 0.5f)
                                     val r0 = startTightLocal?.let { maxOf(it.left * startScaleX, it.right * startScaleX) } ?: (startWidth * abs(startScaleX) * 0.5f)
                                     val w0 = (r0 - l0).coerceAtLeast(1f)
-                                    val newW = (w0 + localDx).coerceAtLeast(16f)
+                                    var newW = (w0 + localDx).coerceAtLeast(16f)
+                                    var snappedV: Float? = null
+                                    if (currentGridCfg.isMagnetSnapEnabled && abs(target.rotation % 180f) < 1f) {
+                                        val snapDist = snapThresholdPx / curScaleNow
+                                        val fixedLeft = startLayerX + l0
+                                        val movingRight = fixedLeft + newW
+                                        var bestD = snapDist
+                                        val vTargets = buildList {
+                                            add(cw / 2f)
+                                            if (currentGridOn) currentGridCfg.verticalGuides.forEach { add(it * cw) }
+                                            if (currentRulerOn) currentRulerV.forEach { add(it * cw) }
+                                        }
+                                        for (vx in vTargets) {
+                                            val d = abs(movingRight - vx)
+                                            if (d < bestD) {
+                                                bestD = d
+                                                snappedV = vx
+                                                newW = (vx - fixedLeft).coerceAtLeast(16f)
+                                            }
+                                        }
+                                    }
+                                    snapVerticalPos = snappedV
+                                    snapHorizontalPos = null
                                     val ratio = (newW / w0).coerceAtLeast(0.02f)
                                     val shiftLocalX = l0 * (1f - ratio)
                                     val nextX = startLayerX + axisXx * shiftLocalX
@@ -1793,7 +1970,29 @@ fun CanvasWorkspace(
                                     val deltaCanvas = (curScreen - downScreen) / curScaleNow
                                     val localDx = -(deltaCanvas.x * axisXx + deltaCanvas.y * axisXy)
                                     val absSx = abs(startScaleX).coerceAtLeast(0.01f)
-                                    val nextW = (startWidth + localDx / absSx).coerceAtLeast(16f / absSx)
+                                    var nextW = (startWidth + localDx / absSx).coerceAtLeast(16f / absSx)
+                                    var snappedV: Float? = null
+                                    if (currentGridCfg.isMagnetSnapEnabled && abs(target.rotation % 180f) < 1f) {
+                                        val snapDist = snapThresholdPx / curScaleNow
+                                        val fixedRight = startLayerX + startWidth * absSx * 0.5f
+                                        val movingLeft = fixedRight - nextW * absSx
+                                        var bestD = snapDist
+                                        val vTargets = buildList {
+                                            add(cw / 2f)
+                                            if (currentGridOn) currentGridCfg.verticalGuides.forEach { add(it * cw) }
+                                            if (currentRulerOn) currentRulerV.forEach { add(it * cw) }
+                                        }
+                                        for (vx in vTargets) {
+                                            val d = abs(movingLeft - vx)
+                                            if (d < bestD) {
+                                                bestD = d
+                                                snappedV = vx
+                                                nextW = ((fixedRight - vx) / absSx).coerceAtLeast(16f / absSx)
+                                            }
+                                        }
+                                    }
+                                    snapVerticalPos = snappedV
+                                    snapHorizontalPos = null
                                     val deltaVisW = (nextW - startWidth) * absSx
                                     val shiftLocalX = -deltaVisW * 0.5f
                                     val nextX = startLayerX + axisXx * shiftLocalX
@@ -1813,7 +2012,29 @@ fun CanvasWorkspace(
                                     val l0 = startTightLocal?.let { minOf(it.left * startScaleX, it.right * startScaleX) } ?: (-startWidth * abs(startScaleX) * 0.5f)
                                     val r0 = startTightLocal?.let { maxOf(it.left * startScaleX, it.right * startScaleX) } ?: (startWidth * abs(startScaleX) * 0.5f)
                                     val w0 = (r0 - l0).coerceAtLeast(1f)
-                                    val newW = (w0 + localDx).coerceAtLeast(16f)
+                                    var newW = (w0 + localDx).coerceAtLeast(16f)
+                                    var snappedV: Float? = null
+                                    if (currentGridCfg.isMagnetSnapEnabled && abs(target.rotation % 180f) < 1f) {
+                                        val snapDist = snapThresholdPx / curScaleNow
+                                        val fixedRight = startLayerX + r0
+                                        val movingLeft = fixedRight - newW
+                                        var bestD = snapDist
+                                        val vTargets = buildList {
+                                            add(cw / 2f)
+                                            if (currentGridOn) currentGridCfg.verticalGuides.forEach { add(it * cw) }
+                                            if (currentRulerOn) currentRulerV.forEach { add(it * cw) }
+                                        }
+                                        for (vx in vTargets) {
+                                            val d = abs(movingLeft - vx)
+                                            if (d < bestD) {
+                                                bestD = d
+                                                snappedV = vx
+                                                newW = (fixedRight - vx).coerceAtLeast(16f)
+                                            }
+                                        }
+                                    }
+                                    snapVerticalPos = snappedV
+                                    snapHorizontalPos = null
                                     val ratio = (newW / w0).coerceAtLeast(0.02f)
                                     val shiftLocalX = r0 * (1f - ratio)
                                     val nextX = startLayerX + axisXx * shiftLocalX
@@ -1829,7 +2050,29 @@ fun CanvasWorkspace(
                                     val deltaCanvas = (curScreen - downScreen) / curScaleNow
                                     val localDy = deltaCanvas.x * axisYx + deltaCanvas.y * axisYy
                                     val absSy = abs(startScaleY).coerceAtLeast(0.01f)
-                                    val nextH = (startShapeHeight + localDy / absSy).coerceAtLeast(16f / absSy)
+                                    var nextH = (startShapeHeight + localDy / absSy).coerceAtLeast(16f / absSy)
+                                    var snappedH: Float? = null
+                                    if (currentGridCfg.isMagnetSnapEnabled && abs(target.rotation % 180f) < 1f) {
+                                        val snapDist = snapThresholdPx / curScaleNow
+                                        val fixedTop = startLayerY - startShapeHeight * absSy * 0.5f
+                                        val movingBottom = fixedTop + nextH * absSy
+                                        var bestD = snapDist
+                                        val hTargets = buildList {
+                                            add(ch / 2f)
+                                            if (currentGridOn) currentGridCfg.horizontalGuides.forEach { add(it * ch) }
+                                            if (currentRulerOn) currentRulerH.forEach { add(it * ch) }
+                                        }
+                                        for (hy in hTargets) {
+                                            val d = abs(movingBottom - hy)
+                                            if (d < bestD) {
+                                                bestD = d
+                                                snappedH = hy
+                                                nextH = ((hy - fixedTop) / absSy).coerceAtLeast(16f / absSy)
+                                            }
+                                        }
+                                    }
+                                    snapVerticalPos = null
+                                    snapHorizontalPos = snappedH
                                     val deltaVisH = (nextH - startShapeHeight) * absSy
                                     val shiftLocalY = deltaVisH * 0.5f
                                     val nextX = startLayerX + axisYx * shiftLocalY
@@ -1849,7 +2092,29 @@ fun CanvasWorkspace(
                                     val t0 = startTightLocal?.let { minOf(it.top * startScaleY, it.bottom * startScaleY) } ?: (-target.height * abs(startScaleY) * 0.5f)
                                     val b0 = startTightLocal?.let { maxOf(it.top * startScaleY, it.bottom * startScaleY) } ?: (target.height * abs(startScaleY) * 0.5f)
                                     val h0 = (b0 - t0).coerceAtLeast(1f)
-                                    val newH = (h0 + localDy).coerceAtLeast(16f)
+                                    var newH = (h0 + localDy).coerceAtLeast(16f)
+                                    var snappedH: Float? = null
+                                    if (currentGridCfg.isMagnetSnapEnabled && abs(target.rotation % 180f) < 1f) {
+                                        val snapDist = snapThresholdPx / curScaleNow
+                                        val fixedTop = startLayerY + t0
+                                        val movingBottom = fixedTop + newH
+                                        var bestD = snapDist
+                                        val hTargets = buildList {
+                                            add(ch / 2f)
+                                            if (currentGridOn) currentGridCfg.horizontalGuides.forEach { add(it * ch) }
+                                            if (currentRulerOn) currentRulerH.forEach { add(it * ch) }
+                                        }
+                                        for (hy in hTargets) {
+                                            val d = abs(movingBottom - hy)
+                                            if (d < bestD) {
+                                                bestD = d
+                                                snappedH = hy
+                                                newH = (hy - fixedTop).coerceAtLeast(16f)
+                                            }
+                                        }
+                                    }
+                                    snapVerticalPos = null
+                                    snapHorizontalPos = snappedH
                                     val ratio = (newH / h0).coerceAtLeast(0.02f)
                                     val shiftLocalY = t0 * (1f - ratio)
                                     val nextX = startLayerX + axisYx * shiftLocalY
@@ -1865,7 +2130,29 @@ fun CanvasWorkspace(
                                     val deltaCanvas = (curScreen - downScreen) / curScaleNow
                                     val localDy = -(deltaCanvas.x * axisYx + deltaCanvas.y * axisYy)
                                     val absSy = abs(startScaleY).coerceAtLeast(0.01f)
-                                    val nextH = (startShapeHeight + localDy / absSy).coerceAtLeast(16f / absSy)
+                                    var nextH = (startShapeHeight + localDy / absSy).coerceAtLeast(16f / absSy)
+                                    var snappedH: Float? = null
+                                    if (currentGridCfg.isMagnetSnapEnabled && abs(target.rotation % 180f) < 1f) {
+                                        val snapDist = snapThresholdPx / curScaleNow
+                                        val fixedBottom = startLayerY + startShapeHeight * absSy * 0.5f
+                                        val movingTop = fixedBottom - nextH * absSy
+                                        var bestD = snapDist
+                                        val hTargets = buildList {
+                                            add(ch / 2f)
+                                            if (currentGridOn) currentGridCfg.horizontalGuides.forEach { add(it * ch) }
+                                            if (currentRulerOn) currentRulerH.forEach { add(it * ch) }
+                                        }
+                                        for (hy in hTargets) {
+                                            val d = abs(movingTop - hy)
+                                            if (d < bestD) {
+                                                bestD = d
+                                                snappedH = hy
+                                                nextH = ((fixedBottom - hy) / absSy).coerceAtLeast(16f / absSy)
+                                            }
+                                        }
+                                    }
+                                    snapVerticalPos = null
+                                    snapHorizontalPos = snappedH
                                     val deltaVisH = (nextH - startShapeHeight) * absSy
                                     val shiftLocalY = -deltaVisH * 0.5f
                                     val nextX = startLayerX + axisYx * shiftLocalY
@@ -2135,6 +2422,14 @@ fun CanvasWorkspace(
                         snapVerticalPos = null
                         snapHorizontalPos = null
                         liveRotationDeg = null
+                        if ((mode == ActiveHandle.RULER_GUIDE_H || mode == ActiveHandle.RULER_GUIDE_V) && activeGuideIdx >= 0) {
+                            if (draggedRulerDeleteCue) {
+                                onRemoveRulerGuide(mode == ActiveHandle.RULER_GUIDE_H, activeGuideIdx)
+                            }
+                        }
+                        draggedRulerGuide = null
+                        draggedRulerDeleteCue = false
+                        draggedRulerScreenPos = null
                         if (isDirectTransformMode) {
                             val committedTextW = liveTextWidth
                             val committedTextH = liveTextHeight
@@ -2445,38 +2740,89 @@ fun CanvasWorkspace(
                 style = Stroke(width = 1.dp.toPx())
             )
 
-            // 4. Thin white Grid Guides & Magnet Snap lines
+            // 4. PixelLab Grid Guides, Ruler Guides & Bright Red Magnet Snap Lines
             if (isGridEnabled) {
-                gridConfig.customHorizontal.forEachIndexed { idx, frac ->
+                gridConfig.horizontalGuides.forEachIndexed { idx, frac ->
                     val gy = artboardOrigin.y + frac * artboardScreenH
-                    val isSel = selectedGuideHorizontal == true && selectedGuideIndex == idx
+                    val isSel = selectedGuide == SelectedGuide.Horizontal(idx)
+                    val isSnapped = gridConfig.isMagnetSnapEnabled && snapHorizontalPos?.let { abs(it - frac * project.canvasHeight) < 0.75f } == true
                     drawLine(
-                        color = if (isSel) Color(0xFF2680EB) else Color(0x99FFFFFF),
+                        color = when {
+                            isSnapped -> Color(0xFFEF4444)
+                            isSel -> Color(0xFFFACC15)
+                            else -> Color(0x99FFFFFF)
+                        },
                         start = Offset(artboardOrigin.x, gy),
                         end = Offset(artboardOrigin.x + artboardScreenW, gy),
-                        strokeWidth = if (isSel) 2.5f else 1.1f
+                        strokeWidth = when {
+                            isSnapped || isSel -> 2.8.dp.toPx()
+                            else -> 1.1.dp.toPx()
+                        }
                     )
                 }
-                gridConfig.customVertical.forEachIndexed { idx, frac ->
+                gridConfig.verticalGuides.forEachIndexed { idx, frac ->
                     val gx = artboardOrigin.x + frac * artboardScreenW
-                    val isSel = selectedGuideHorizontal == false && selectedGuideIndex == idx
+                    val isSel = selectedGuide == SelectedGuide.Vertical(idx)
+                    val isSnapped = gridConfig.isMagnetSnapEnabled && snapVerticalPos?.let { abs(it - frac * project.canvasWidth) < 0.75f } == true
                     drawLine(
-                        color = if (isSel) Color(0xFF2680EB) else Color(0x99FFFFFF),
+                        color = when {
+                            isSnapped -> Color(0xFFEF4444)
+                            isSel -> Color(0xFFFACC15)
+                            else -> Color(0x99FFFFFF)
+                        },
                         start = Offset(gx, artboardOrigin.y),
                         end = Offset(gx, artboardOrigin.y + artboardScreenH),
-                        strokeWidth = if (isSel) 2.5f else 1.1f
+                        strokeWidth = when {
+                            isSnapped || isSel -> 2.8.dp.toPx()
+                            else -> 1.1.dp.toPx()
+                        }
                     )
                 }
             }
 
-            if (gridConfig.magnetEnabled) {
+            if (isRulerEnabled) {
+                rulerHorizontalGuides.forEachIndexed { idx, frac ->
+                    val gy = artboardOrigin.y + frac * artboardScreenH
+                    val isDeleting = draggedRulerDeleteCue && draggedRulerGuide?.let { it.first && it.second == idx } == true
+                    val isSel = selectedRulerGuide == SelectedRulerGuide.Horizontal(idx)
+                    val isSnapped = gridConfig.isMagnetSnapEnabled && snapHorizontalPos?.let { abs(it - frac * project.canvasHeight) < 0.75f } == true
+                    drawLine(
+                        color = when {
+                            isDeleting || isSnapped -> Color(0xFFEF4444)
+                            isSel -> Color(0xFF38BDF8)
+                            else -> Color(0xFF06B6D4)
+                        },
+                        start = Offset(0f, gy),
+                        end = Offset(size.width, gy),
+                        strokeWidth = if (isDeleting || isSel || isSnapped) 2.5.dp.toPx() else 1.4.dp.toPx()
+                    )
+                }
+                rulerVerticalGuides.forEachIndexed { idx, frac ->
+                    val gx = artboardOrigin.x + frac * artboardScreenW
+                    val isDeleting = draggedRulerDeleteCue && draggedRulerGuide?.let { !it.first && it.second == idx } == true
+                    val isSel = selectedRulerGuide == SelectedRulerGuide.Vertical(idx)
+                    val isSnapped = gridConfig.isMagnetSnapEnabled && snapVerticalPos?.let { abs(it - frac * project.canvasWidth) < 0.75f } == true
+                    drawLine(
+                        color = when {
+                            isDeleting || isSnapped -> Color(0xFFEF4444)
+                            isSel -> Color(0xFF38BDF8)
+                            else -> Color(0xFF06B6D4)
+                        },
+                        start = Offset(gx, 0f),
+                        end = Offset(gx, size.height),
+                        strokeWidth = if (isDeleting || isSel || isSnapped) 2.5.dp.toPx() else 1.4.dp.toPx()
+                    )
+                }
+            }
+
+            if (gridConfig.isMagnetSnapEnabled) {
                 snapVerticalPos?.let { vx ->
                     val sx = artboardOrigin.x + vx * totalScale
-                    drawLine(Color(0xFF2680EB), Offset(sx, artboardOrigin.y), Offset(sx, artboardOrigin.y + artboardScreenH), 2.5f)
+                    drawLine(Color(0xFFEF4444), Offset(sx, artboardOrigin.y), Offset(sx, artboardOrigin.y + artboardScreenH), 2.6.dp.toPx())
                 }
                 snapHorizontalPos?.let { hy ->
                     val sy = artboardOrigin.y + hy * totalScale
-                    drawLine(Color(0xFF2680EB), Offset(artboardOrigin.x, sy), Offset(artboardOrigin.x + artboardScreenW, sy), 2.5f)
+                    drawLine(Color(0xFFEF4444), Offset(artboardOrigin.x, sy), Offset(artboardOrigin.x + artboardScreenW, sy), 2.6.dp.toPx())
                 }
             }
 
@@ -3012,10 +3358,10 @@ fun CanvasWorkspace(
                                         val panDelta = event.calculatePan()
                                         val rawCentroid = event.calculateCentroid(useCurrent = true)
                                         totalMove += panDelta.getDistance()
-                                        val pastDeadband = (pressed >= 2 && abs(zoomFactor - 1f) >= 0.0032f) || panDelta.getDistance() >= 1.5f
+                                        val pastDeadband = (pressed >= 2 && abs(zoomFactor - 1f) >= 0.0012f) || panDelta.getDistance() >= 0.25f
                                         if (rawCentroid != Offset.Unspecified && pastDeadband) {
                                             val stab = if (pressed >= 2) {
-                                                (smoothedCentroid?.let { lerp(it, rawCentroid, 0.35f) } ?: rawCentroid).also {
+                                                (smoothedCentroid?.let { lerp(it, rawCentroid, 0.55f) } ?: rawCentroid).also {
                                                     smoothedCentroid = it
                                                 }
                                             } else rawCentroid
@@ -3102,7 +3448,7 @@ fun CanvasWorkspace(
             }
         }
 
-        // Top-left clickable Ruler Unit corner box
+        // Top-left clickable Ruler Unit corner box + Compact Ruler Guide Control Pill
         if (isRulerEnabled) {
             Box(
                 modifier = Modifier
@@ -3160,6 +3506,137 @@ fun CanvasWorkspace(
                         )
                     }
                 }
+            }
+
+            val totalRulerGuides = rulerVerticalGuides.size + rulerHorizontalGuides.size
+            if (totalRulerGuides > 0 && draggedRulerGuide == null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 26.dp, top = 26.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xE614171F))
+                        .border(1.dp, Color(0xFF2D3342), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF06B6D4))
+                    )
+                    Text(
+                        text = "$totalRulerGuides",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(if (gridConfig.isMagnetSnapEnabled) Color(0xFF162B4D) else Color.Transparent)
+                            .clickable(onClick = onToggleMagnetSnap),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        org.lumalab.app.ui.icons.PixelLabIcon(
+                            resId = org.lumalab.app.R.drawable.pl_magnet_24,
+                            contentDescription = "Snap",
+                            tint = if (gridConfig.isMagnetSnapEnabled) LumaColors.AccentBlue else Color(0xFF94A3B8),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    if (selectedRulerGuide != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF2A181B))
+                                .border(0.8.dp, Color(0xFFEF4444).copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .clickable(onClick = onRemoveSelectedRulerGuide)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LumaLabIcons.Close,
+                                contentDescription = "Delete Guide",
+                                tint = Color(0xFFF87171),
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1E222B))
+                            .clickable(onClick = onClearAllRulerGuides)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = LumaLabIcons.Delete,
+                            contentDescription = "Clear Guides",
+                            tint = Color(0xFFF87171),
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Clear",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Live coordinate tooltip while dragging a ruler guide
+        val dragGuideInfo = draggedRulerGuide
+        val dragGuideScr = draggedRulerScreenPos
+        if (isRulerEnabled && dragGuideInfo != null && dragGuideScr != null && viewportSize.width > 0) {
+            val (isH, _, frac) = dragGuideInfo
+            val dimPx = if (isH) project.canvasHeight else project.canvasWidth
+            val pxVal = (frac * dimPx).roundToInt()
+            val pctVal = (frac * 100f).roundToInt()
+            val labelText = if (draggedRulerDeleteCue) {
+                "Release to delete"
+            } else {
+                val axis = if (isH) "Y" else "X"
+                val unitStr = when (rulerUnit) {
+                    RulerUnit.PIXELS -> "${pxVal}px"
+                    RulerUnit.PERCENT -> "${pctVal}%"
+                    RulerUnit.INCHES -> String.format(Locale.US, "%.2fin", pxVal / 300f)
+                    RulerUnit.CENTIMETERS -> String.format(Locale.US, "%.1fcm", (pxVal / 300f) * 2.54f)
+                    RulerUnit.MILLIMETERS -> String.format(Locale.US, "%.0fmm", (pxVal / 300f) * 25.4f)
+                    RulerUnit.POINTS -> "${((pxVal / 300f) * 72f).roundToInt()}pt"
+                    RulerUnit.PICAS -> String.format(Locale.US, "%.1fpc", (pxVal / 300f) * 6f)
+                }
+                if (rulerUnit == RulerUnit.PERCENT) "$axis: $pctVal%" else "$axis: $unitStr · $pctVal%"
+            }
+            val tipX = (dragGuideScr.x - with(density) { 54.dp.toPx() })
+                .coerceIn(with(density) { 28.dp.toPx() }, (viewportSize.width - with(density) { 140.dp.toPx() }).coerceAtLeast(30f))
+            val tipY = (dragGuideScr.y - with(density) { 46.dp.toPx() })
+                .coerceIn(with(density) { 26.dp.toPx() }, (viewportSize.height - with(density) { 44.dp.toPx() }).coerceAtLeast(30f))
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(tipX.roundToInt(), tipY.roundToInt()) }
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (draggedRulerDeleteCue) Color(0xEE7F1D1D) else Color(0xEE12151C))
+                    .border(
+                        1.dp,
+                        if (draggedRulerDeleteCue) Color(0xFFEF4444) else Color(0xFF06B6D4),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 9.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = labelText,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 

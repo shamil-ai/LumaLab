@@ -13,12 +13,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -36,9 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -774,9 +782,12 @@ fun LumaLabScreen(
                         rulerUnit = ui.rulerUnit,
                         onSelectRulerUnit = { vm.setRulerUnit(it) },
                         isGridEnabled = ui.isGridEnabled,
+                        isGridEditMode = ui.isGridEditMode,
                         gridConfig = ui.gridConfig,
-                        selectedGuideHorizontal = ui.selectedGuideHorizontal,
-                        selectedGuideIndex = ui.selectedGuideIndex,
+                        selectedGuide = ui.selectedGuide,
+                        rulerVerticalGuides = ui.rulerVerticalGuides,
+                        rulerHorizontalGuides = ui.rulerHorizontalGuides,
+                        selectedRulerGuide = ui.selectedRulerGuide,
                         isDrawMode = ui.isDrawMode,
                         drawColor = ui.drawColor,
                         drawSize = ui.drawSize,
@@ -817,8 +828,15 @@ fun LumaLabScreen(
                         isPerspectiveEditMode = (ui.activeTool == ToolKey.LAYER_PERSPECTIVE || ui.activeTool == ToolKey.TEXT_PERSPECTIVE),
                         onUpdatePerspective = { pCfg -> vm.updateSelectedLayer(false) { l -> l.withCommon(perspective = pCfg) } },
                         vectorizePreview = ui.vectorizePreview,
-                        onSelectGuide = { isH, idx -> vm.selectGuide(isH, idx) },
-                        onMoveGuide = { isH, idx, pos -> vm.moveGuide(isH, idx, pos) },
+                        onSelectGuide = { vm.selectGuide(it) },
+                        onMoveGuide = { guide, pos -> vm.moveGuide(guide, pos) },
+                        onAddRulerGuide = { isH, pos -> vm.addRulerGuide(isH, pos) },
+                        onMoveRulerGuide = { isH, idx, pos -> vm.moveRulerGuide(isH, idx, pos) },
+                        onSelectRulerGuide = { vm.selectRulerGuide(it) },
+                        onRemoveRulerGuide = { isH, idx -> vm.removeRulerGuide(isH, idx) },
+                        onRemoveSelectedRulerGuide = { vm.removeSelectedRulerGuide() },
+                        onClearAllRulerGuides = { vm.clearAllRulerGuides() },
+                        onToggleMagnetSnap = { vm.toggleMagnetSnap() },
                         onZoomPercentChanged = { vm.updateZoomPercent(it) },
                         resetZoomTrigger = ui.resetZoomTrigger,
                         onSelectLayer = { vm.selectLayer(it) },
@@ -891,6 +909,9 @@ fun LumaLabScreen(
                                 onAddPage = { vm.addPage() },
                                 onDuplicatePage = { vm.duplicateCurrentPage() },
                                 onMovePage = { from, to -> vm.movePage(from, to) },
+                                onBeginPageReorder = { vm.beginPageReorderGesture() },
+                                onReorderPage = { from, to -> vm.reorderPage(from, to, recordHistory = false) },
+                                onEndPageReorder = { vm.endPageReorderGesture() },
                                 onDeletePage = { vm.deletePage(it) },
                                 onClose = { vm.togglePageRail() },
                                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -920,6 +941,11 @@ fun LumaLabScreen(
                         layers = project.layers,
                         selectedLayerId = project.selectedLayerId,
                         multiSelectedIds = ui.multiSelectedIds,
+                        isMultiSelectMode = ui.isMultiSelectMode,
+                        isBatchMenuExpanded = ui.isBatchMenuExpanded,
+                        onEnterMultiSelect = { vm.enterMultiSelectMode() },
+                        onExitMultiSelect = { vm.exitMultiSelectMode() },
+                        onToggleBatchMenu = { vm.toggleBatchMenuExpanded() },
                         onUpdateMultiSelectedIds = { vm.setMultiSelectedLayerIds(it) },
                         onOpenBatchTool = { vm.openBatchTool(it) },
                         onSelectLayer = { vm.selectLayer(it) },
@@ -967,18 +993,19 @@ fun LumaLabScreen(
                 }
 
                 // 3. GRID & MAGNET SNAP BAR
-                if (!ui.isFullscreenMode) {
+                if (!ui.isFullscreenMode && ui.batchToolMode == BatchToolMode.NONE) {
                     FloatingGridControlBar(
                         visible = ui.isGridEnabled,
-                        magnetEnabled = ui.gridConfig.magnetEnabled,
-                        hasSelectedGuide = ui.selectedGuideIndex != null,
+                        isGridEditMode = ui.isGridEditMode,
+                        magnetEnabled = ui.gridConfig.isMagnetSnapEnabled,
+                        hasSelectedGuide = ui.selectedGuide != null,
                         onToggleMagnet = { vm.toggleMagnetSnap() },
-                        onOpenSettings = { vm.setDialogFlags(showGridSettingsDialog = true) },
-                        onAddHGuide = { vm.addHorizontalGuide() },
+                        onToggleGridEditMode = { vm.toggleGridEditMode() },
                         onAddVGuide = { vm.addVerticalGuide() },
+                        onAddHGuide = { vm.addHorizontalGuide() },
                         onRemoveGuide = { vm.removeSelectedGuide() },
-                        onCenterH = { vm.centerSelectedGuide(true) },
-                        onCenterV = { vm.centerSelectedGuide(false) },
+                        onOpenPositionDialog = { vm.openGuidePositionDialog() },
+                        onOpenSettings = { vm.setDialogFlags(showGridSettingsDialog = true) },
                         onResetGuides = { vm.resetGuides() }
                     )
                 }
@@ -1377,6 +1404,27 @@ fun LumaLabScreen(
         )
     }
 
+    val selGuideForPos = ui.selectedGuide
+    if (ui.showGuidePositionDialog && selGuideForPos != null) {
+        val originalFrac = remember(ui.showGuidePositionDialog, selGuideForPos) {
+            when (selGuideForPos) {
+                is SelectedGuide.Horizontal -> ui.gridConfig.horizontalGuides.getOrNull(selGuideForPos.index)
+                is SelectedGuide.Vertical -> ui.gridConfig.verticalGuides.getOrNull(selGuideForPos.index)
+            }
+        }
+        if (originalFrac != null) {
+            GuidePositionDialog(
+                initialFraction = originalFrac,
+                isHorizontal = selGuideForPos is SelectedGuide.Horizontal,
+                onLiveMove = { frac -> vm.moveGuide(selGuideForPos, frac) },
+                onDismissCancel = { vm.closeGuidePositionDialog() },
+                onConfirmOk = { vm.closeGuidePositionDialog() }
+            )
+        } else {
+            vm.closeGuidePositionDialog()
+        }
+    }
+
     if (ui.showQuoteDialog) {
         QuotesPickerDialog(
             onPickQuote = { q ->
@@ -1669,10 +1717,24 @@ private fun MultiPageRail(
     onAddPage: () -> Unit,
     onDuplicatePage: () -> Unit,
     onMovePage: (Int, Int) -> Unit,
+    onBeginPageReorder: () -> Unit,
+    onReorderPage: (Int, Int) -> Unit,
+    onEndPageReorder: () -> Unit,
     onDeletePage: (Int) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val cardWidthDp = 64.dp
+    val spacingDp = 8.dp
+    val stepPx = with(density) { (cardWidthDp + spacingDp).toPx() }
+
+    val thumbCache = remember(project.projectId) { mutableStateMapOf<String, android.graphics.Bitmap>() }
+    var draggingPageId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    val currentPages by rememberUpdatedState(pages)
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1689,10 +1751,13 @@ private fun MultiPageRail(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(LumaLabIcons.PagesIcon, null, tint = Color(0xFF2680EB), modifier = Modifier.size(15.dp))
                 Text("Pages (${pages.size})", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                if (pages.size > 1) {
+                    Text("Hold & drag", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                SmallPageActionBtn(LumaLabIcons.Add, "Add") { onAddPage() }
-                SmallPageActionBtn(LumaLabIcons.Copy, "Duplicate") { onDuplicatePage() }
+                SmallPageActionBtn(LumaLabIcons.Add, "Add Blank Page") { onAddPage() }
+                SmallPageActionBtn(LumaLabIcons.Copy, "Duplicate Page") { onDuplicatePage() }
                 if (currentIndex > 0) {
                     SmallPageActionBtn(LumaLabIcons.ArrowLeft, "Move Left") { onMovePage(currentIndex, currentIndex - 1) }
                 }
@@ -1709,48 +1774,141 @@ private fun MultiPageRail(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .horizontalScroll(rememberScrollState(), enabled = draggingPageId == null)
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacingDp)
         ) {
             pages.forEachIndexed { idx, p ->
-                val active = idx == currentIndex
-                val thumb by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = p.hashCode()) {
-                    value = runCatching {
-                        CanvasRenderer.renderProjectThumbnail(project.pageProjectState(idx), 96)
-                    }.getOrNull()
-                }
-                Column(
-                    modifier = Modifier
-                        .width(62.dp)
-                        .background(if (active) Color(0xFF162B4D) else Color(0xFF1E1E1E))
-                        .border(1.5.dp, if (active) Color(0xFF2680EB) else Color(0xFF3A3A3A))
-                        .clickable { onSelectPage(idx) }
-                        .padding(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .background(Color(0xFF141414)),
-                        contentAlignment = Alignment.Center
+                key(p.id) {
+                    val active = idx == currentIndex
+                    val isDragging = draggingPageId == p.id
+                    val scale by animateFloatAsState(
+                        targetValue = if (isDragging) 1.06f else 1f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "pageCardScale"
+                    )
+                    val renderThumbState by produceState<android.graphics.Bitmap?>(
+                        initialValue = thumbCache[p.id],
+                        key1 = p.id,
+                        key2 = p.canvasWidth,
+                        key3 = listOf(p.canvasHeight, p.background, p.layers, p.globalEffects)
                     ) {
-                        val bmp = thumb
-                        if (bmp != null && !bmp.isRecycled) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "Page ${idx + 1}",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        val rendered = withContext(Dispatchers.Default) {
+                            runCatching {
+                                val pageProj = project.copy(
+                                    canvasWidth = p.canvasWidth,
+                                    canvasHeight = p.canvasHeight,
+                                    background = p.background,
+                                    layers = p.layers,
+                                    selectedLayerId = null,
+                                    globalEffects = p.globalEffects,
+                                    pages = currentPages,
+                                    currentPageIndex = idx
+                                )
+                                CanvasRenderer.renderProjectThumbnail(pageProj, 96)
+                            }.getOrNull()
+                        }
+                        if (rendered != null) {
+                            thumbCache[p.id] = rendered
+                            value = rendered
                         }
                     }
-                    Text(
-                        text = "${idx + 1}",
-                        color = if (active) Color(0xFF2680EB) else Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+
+                    val borderCol = when {
+                        isDragging -> Color(0xFF3B82F6)
+                        active -> Color(0xFF2680EB)
+                        else -> Color(0xFF3A3A3A)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .zIndex(if (isDragging) 10f else 0f)
+                            .graphicsLayer {
+                                translationX = if (isDragging) dragOffsetX else 0f
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .width(cardWidthDp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isDragging) Color(0xFF1D3557) else if (active) Color(0xFF162B4D) else Color(0xFF1E1E1E))
+                            .border(if (isDragging) 2.dp else 1.5.dp, borderCol, RoundedCornerShape(6.dp))
+                            .pointerInput(p.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingPageId = p.id
+                                        dragOffsetX = 0f
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onBeginPageReorder()
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (draggingPageId != p.id) return@detectDragGesturesAfterLongPress
+                                        dragOffsetX += dragAmount.x
+                                        val listNow = currentPages
+                                        var curIdx = listNow.indexOfFirst { it.id == p.id }
+                                        if (curIdx < 0) return@detectDragGesturesAfterLongPress
+
+                                        while (dragOffsetX > stepPx * 0.5f && curIdx < listNow.lastIndex) {
+                                            onReorderPage(curIdx, curIdx + 1)
+                                            dragOffsetX -= stepPx
+                                            curIdx++
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        while (dragOffsetX < -stepPx * 0.5f && curIdx > 0) {
+                                            onReorderPage(curIdx, curIdx - 1)
+                                            dragOffsetX += stepPx
+                                            curIdx--
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        val minBound = if (curIdx == 0) -stepPx * 0.35f else -stepPx
+                                        val maxBound = if (curIdx == listNow.lastIndex) stepPx * 0.35f else stepPx
+                                        dragOffsetX = dragOffsetX.coerceIn(minBound, maxBound)
+                                    },
+                                    onDragEnd = {
+                                        if (draggingPageId == p.id) {
+                                            draggingPageId = null
+                                            dragOffsetX = 0f
+                                            onEndPageReorder()
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        if (draggingPageId == p.id) {
+                                            draggingPageId = null
+                                            dragOffsetX = 0f
+                                            onEndPageReorder()
+                                        }
+                                    }
+                                )
+                            }
+                            .clickable(enabled = draggingPageId == null) { onSelectPage(idx) }
+                            .padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF141414)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val bmp = renderThumbState ?: thumbCache[p.id]
+                            if (bmp != null && !bmp.isRecycled) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Page ${idx + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${idx + 1}",
+                            color = if (isDragging || active) Color(0xFF60A5FA) else Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
