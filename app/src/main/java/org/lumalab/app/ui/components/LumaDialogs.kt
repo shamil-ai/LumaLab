@@ -1173,18 +1173,23 @@ fun AssetLibraryBrowserBody(
     selectedImagePath: String? = null,
     selectedImageName: String? = null,
     onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
-    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
     onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
     compactMode: Boolean = false,
     onRequestExpandFull: (() -> Unit)? = null
 ) {
     val dlgCtx = LocalContext.current
     var myStickers by remember { mutableStateOf(CustomAssetLibrary.listStickers(dlgCtx)) }
-    val galleryStickerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            CustomAssetLibrary.importStickerFromUri(dlgCtx, uri, "Sticker")?.let {
+    val galleryMultiStickerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) {
+            var addedCount = 0
+            uris.forEach { uri ->
+                if (CustomAssetLibrary.importStickerFromUri(dlgCtx, uri, "Icon") != null) {
+                    addedCount++
+                }
+            }
+            if (addedCount > 0) {
                 myStickers = CustomAssetLibrary.listStickers(dlgCtx)
-                Toast.makeText(dlgCtx, "Added to My Stickers!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(dlgCtx, "Added $addedCount item(s) to My Library!", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1232,7 +1237,7 @@ fun AssetLibraryBrowserBody(
     }
 
     val searchQuery = stickerSearchQuery.trim().lowercase()
-    val isShowingFolderGrid = (tab == 2 || tab == 3) && quickMode == "Folders" && openFolder == null && searchQuery.isEmpty()
+    val isShowingFolderGrid = (tab == 0 || tab == 2 || tab == 3) && quickMode == "Folders" && openFolder == null && searchQuery.isEmpty()
 
     val displayedItems = remember(rawTabItems, searchQuery, quickMode, openFolder, favoriteIds, recentIds) {
         if (searchQuery.isNotEmpty()) {
@@ -1409,7 +1414,7 @@ fun AssetLibraryBrowserBody(
                 }
 
                 // 3. Folders / Favorites / Recent OR Back-to-Folders bar
-                if (tab == 2 || tab == 3) {
+                if (tab == 0 || tab == 2 || tab == 3) {
                 item(key = "hdr_chips", span = { GridItemSpan(maxLineSpan) }) {
                     if (openFolder != null && searchQuery.isEmpty() && quickMode == "Folders") {
                         Row(
@@ -1498,8 +1503,8 @@ fun AssetLibraryBrowserBody(
                             }
                         }
                     }
-                    PixelLabFlatButton("+ Gallery PNG", false, icon = LumaLabIcons.Add) {
-                        galleryStickerPicker.launch("image/*")
+                    PixelLabFlatButton("+ Gallery PNG/SVG", false, icon = LumaLabIcons.Add) {
+                        galleryMultiStickerPicker.launch("image/*")
                         tab = 4
                     }
                 }
@@ -1507,16 +1512,7 @@ fun AssetLibraryBrowserBody(
             }
 
             // 5. Grid Content
-            if (tab == 0) {
-                item(key = "typo_catalog", span = { GridItemSpan(maxLineSpan) }) {
-                    TypographyStickerGrid(
-                        searchQuery = stickerSearchQuery,
-                        compactMode = compactMode,
-                        onSelectPreset = onPickTypographySticker,
-                        modifier = Modifier.fillMaxWidth().height(if (compactMode) 150.dp else 380.dp)
-                    )
-                }
-            } else if (tab == 1) {
+            if (tab == 1) {
                 item(key = "designer_icons", span = { GridItemSpan(maxLineSpan) }) {
                     DesignerIconsGrid(
                         searchQuery = stickerSearchQuery,
@@ -1530,7 +1526,7 @@ fun AssetLibraryBrowserBody(
                     item(key = "empty_my", span = { GridItemSpan(maxLineSpan) }) {
                         Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
                             Text(
-                                "Select a PNG on canvas or tap + Gallery PNG to add stickers.",
+                                "Tap + Gallery PNG/SVG to import multiple icons/stickers from Gallery, or select a PNG on canvas.",
                                 color = LumaColors.TextMuted,
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center
@@ -1549,7 +1545,7 @@ fun AssetLibraryBrowserBody(
                                 .background(Color(0xFF171922))
                                 .border(1.dp, Color(0xFF282D3D), RoundedCornerShape(10.dp))
                                 .clickable { onPickCustomSticker(st.path, st.name) }
-                                .padding(6.dp),
+                                .padding(8.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             val curBmp = bmp
@@ -1618,7 +1614,7 @@ fun AssetLibraryBrowserBody(
                             modifier = Modifier.fillMaxSize(),
                             bgColor = Color(0xFF737B8C),
                             contentScale = ContentScale.Fit,
-                            innerPadding = 6.dp,
+                            innerPadding = 8.dp,
                             cornerRadius = 10.dp
                         )
                         val isFav = item.id in favoriteIds
@@ -1655,7 +1651,6 @@ fun StickerEmojiBrowserDialog(
     selectedImagePath: String? = null,
     selectedImageName: String? = null,
     onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
-    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
     onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
     initialFraction: Float = 0.62f
 ) {
@@ -1759,7 +1754,6 @@ fun StickerEmojiBrowserDialog(
                     selectedImagePath = selectedImagePath,
                     selectedImageName = selectedImageName,
                     onPickCustomSticker = onPickCustomSticker,
-                    onPickTypographySticker = onPickTypographySticker,
                     onPickDesignerIcon = onPickDesignerIcon
                 )
             }
@@ -2187,7 +2181,7 @@ fun StorageFilePickerDialog(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(entries, key = { it.absolutePath }) { f ->
+                    items(entries, key = { it.absolutePath }, contentType = { if (it.isDirectory) "dir" else "file" }) { f ->
                         val isProjectFolder = f.isDirectory && (java.io.File(f, "data.plab").exists() || java.io.File(f, "lumalab_ext.json").exists())
                         Row(
                             modifier = Modifier
@@ -2733,7 +2727,7 @@ fun QuotesPickerDialog(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filtered, key = { "${it.language}_${it.category}_${it.text.hashCode()}" }) { q ->
+                items(filtered, key = { "${it.language}_${it.category}_${it.text.hashCode()}" }, contentType = { "quote_item" }) { q ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

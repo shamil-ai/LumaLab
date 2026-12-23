@@ -417,7 +417,10 @@ object CanvasRenderer {
         val sc = canvas.save()
         canvas.clipRect(0f, 0f, w, h)
         val dst = scratch.rectF.apply { set(0f, 0f, w, h) }
-        val blitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val blitPaint = scratch.paint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+        }
 
         // Tier 1: Below background + layers
         if (!cache.belowBitmap.isRecycled) {
@@ -513,7 +516,10 @@ object CanvasRenderer {
                     canvas.drawBitmap(liveBgSmall, null, cache.liveDstRect, cache.livePaint)
                 }
             } else {
-                val activePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                val activePaint = scratch.paint2.apply {
+                    reset()
+                    flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+                }
                 canvas.save()
                 canvas.translate(liveX, liveY)
                 canvas.rotate(liveRotation)
@@ -546,7 +552,10 @@ object CanvasRenderer {
             val sc = canvas.save()
             canvas.clipRect(0f, 0f, w, h)
             val dst = scratch.rectF2.apply { set(0f, 0f, w, h) }
-            val blitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val blitPaint = scratch.paint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+            }
             if (liveLayer.blendMode != LayerBlendMode.NORMAL && !cache.belowBitmap.isRecycled) {
                 val cw = cache.belowBitmap.width.coerceAtLeast(16)
                 val ch = cache.belowBitmap.height.coerceAtLeast(16)
@@ -1029,7 +1038,9 @@ object CanvasRenderer {
             maskCanvas.drawBitmap(baseBmp, 0f, 0f, maskPaint)
             if (!baseBmp.isRecycled) baseBmp.recycle()
 
-            val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            val drawPaint = scratch.paint3.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
                 xfermode = null
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     blendMode = if (base.blendMode != LayerBlendMode.NORMAL) {

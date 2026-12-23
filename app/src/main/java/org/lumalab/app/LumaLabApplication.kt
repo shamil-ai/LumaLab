@@ -37,6 +37,7 @@ class LumaLabApplication : Application() {
         runCatching { org.lumalab.app.engine.BundledAssetManager.onTrimMemory(level) }
         runCatching { org.lumalab.app.engine.MyProjectsRepository.onTrimMemory(level) }
         runCatching { org.lumalab.app.engine.CanvasRenderer.onTrimMemory(level) }
+        runCatching { org.lumalab.app.engine.UniversalLayerEffectRenderer.onTrimMemory(level) }
     }
 
     override fun onLowMemory() {
@@ -45,6 +46,7 @@ class LumaLabApplication : Application() {
         runCatching { org.lumalab.app.engine.BundledAssetManager.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL) }
         runCatching { org.lumalab.app.engine.MyProjectsRepository.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL) }
         runCatching { org.lumalab.app.engine.CanvasRenderer.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL) }
+        runCatching { org.lumalab.app.engine.UniversalLayerEffectRenderer.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL) }
     }
 
     private fun installCrashHandler() {

@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -86,7 +87,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.*
 import org.lumalab.app.R
 import org.lumalab.app.engine.CustomAssetLibrary
@@ -95,6 +98,7 @@ import org.lumalab.app.engine.AssetMediaItem
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.BuiltInPresets
 import org.lumalab.app.engine.CanvasRenderer
+import org.lumalab.app.engine.OfflineBgRemover
 import org.lumalab.app.engine.PlabPreset
 import org.lumalab.app.engine.PosterPreset
 import org.lumalab.app.engine.ProAdjustmentEngine
@@ -212,8 +216,8 @@ fun BottomGlassDock(
     onSelectParentGroup: (String) -> Unit = {},
     onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit = {},
     onConvertTextToPath: () -> Unit = {},
-    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
     onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
+    onCommitEditedImageBitmap: (String, Bitmap) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val selectedLayer = project.selectedLayer
@@ -441,8 +445,9 @@ fun BottomGlassDock(
                                 onUpdateFilterBrush = onUpdateFilterBrush,
                                 onClearFilterBrush = onClearFilterBrush,
                         onAddCustomSticker = onAddCustomSticker,
-                        onPickTypographySticker = onPickTypographySticker,
-                        onPickDesignerIcon = onPickDesignerIcon
+                        onPickDesignerIcon = onPickDesignerIcon,
+                        onOpenProSuiteDialog = onOpenProSuiteDialog,
+                        onCommitEditedImageBitmap = onCommitEditedImageBitmap
                     )
                             }
                         }
@@ -527,7 +532,6 @@ fun BottomGlassDock(
                             onOpenMask = { onOpenMaskMode(false) },
                             onSelectParentGroup = onSelectParentGroup,
                             onConvertTextToPath = onConvertTextToPath,
-                            onOpenProSuiteDialog = onOpenProSuiteDialog,
                             onDuplicate = onDuplicateSelected,
                             onDelete = onDeleteSelected,
                             onToFront = onToFrontSelected,
@@ -558,10 +562,6 @@ fun BottomGlassDock(
                             onUngroupLayer = onUngroupLayer,
                             onEditInsideGroup = onEditInsideGroup,
                             onSelectParentGroup = onSelectParentGroup,
-                            onOpenProSuiteDialog = onOpenProSuiteDialog,
-                            onToggleClipMask = {
-                                onUpdateLayer(true) { l -> l.withCommon(isClippedToBelow = !l.isClippedToBelow) }
-                            },
                             onDuplicate = onDuplicateSelected,
                             onDelete = onDeleteSelected,
                             onToFront = onToFrontSelected,
@@ -1687,7 +1687,6 @@ private fun TextToolsStrip(
     onOpenMask: () -> Unit,
     onSelectParentGroup: (String) -> Unit,
     onConvertTextToPath: () -> Unit,
-    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToFront: () -> Unit,
@@ -1745,9 +1744,6 @@ private fun TextToolsStrip(
             ToolStripButton("reflection", R.drawable.pl_controls_reflection, activeTool == ToolKey.TEXT_REFLECTION || selectedText.reflectionEnabled) { onToggleTool(ToolKey.TEXT_REFLECTION) }
             ToolStripVectorButton("text path", LumaLabIcons.Curve, activeTool == ToolKey.TEXT_CURVE || selectedText.textPathPreset != TextPathPreset.NONE) { onToggleTool(ToolKey.TEXT_CURVE) }
             ToolStripVectorButton("to path", LumaLabIcons.NodePoint, false, onClick = onConvertTextToPath)
-            ToolStripVectorButton("animate", LumaLabIcons.VideoPlay, selectedText.animEntrance != LayerAnimationType.NONE) {
-                onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.ANIMATION_STUDIO)
-            }
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         }
     }
@@ -1785,8 +1781,6 @@ private fun ElementToolsStrip(
     onUngroupLayer: (String) -> Unit,
     onEditInsideGroup: (String) -> Unit,
     onSelectParentGroup: (String) -> Unit,
-    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit,
-    onToggleClipMask: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToFront: () -> Unit,
@@ -1906,7 +1900,6 @@ private fun ElementToolsStrip(
                 }
             }
             ToolStripButton("rel size", R.drawable.pl_controls_relative_size, activeTool == ToolKey.LAYER_SIZE) { onToggleTool(ToolKey.LAYER_SIZE) }
-            ToolStripVectorButton("clip mask", LumaLabIcons.ClippingMask, selectedLayer.isClippedToBelow, onClick = onToggleClipMask)
             ToolStripVectorButton("link", LumaLabIcons.Link, activeTool == ToolKey.LAYER_LINK || !selectedLayer.linkUrl.isNullOrBlank()) { onToggleTool(ToolKey.LAYER_LINK) }
             if (selectedLayer is ShapeLayer || selectedLayer is BezierLayer || selectedLayer is ArrowLayer || selectedLayer is VectorLayer) {
                 ToolStripButton("color", R.drawable.pl_controls_color, activeTool == ToolKey.LAYER_COLOR) { onToggleTool(ToolKey.LAYER_COLOR) }
@@ -1943,12 +1936,6 @@ private fun ElementToolsStrip(
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                 }
-                ToolStripVectorButton("4k upscale", LumaLabIcons.RenderSun, false) {
-                    onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.UPSCALE_4K)
-                }
-                ToolStripVectorButton("bg remove", LumaLabIcons.AutoAiPerson, false) {
-                    onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.OFFLINE_BG_REMOVE)
-                }
             }
             ToolStripButton("stroke", R.drawable.pl_controls_stroke, activeTool == ToolKey.LAYER_STROKE) { onToggleTool(ToolKey.LAYER_STROKE) }
             if (selectedLayer is ImageLayer) {
@@ -1974,9 +1961,6 @@ private fun ElementToolsStrip(
             ToolStripButton("shadow", R.drawable.pl_controls_shadow, activeTool == ToolKey.LAYER_SHADOW) { onToggleTool(ToolKey.LAYER_SHADOW) }
             ToolStripButton("inner shadow", R.drawable.pl_controls_shadow_inner, activeTool == ToolKey.LAYER_INNER_SHADOW) { onToggleTool(ToolKey.LAYER_INNER_SHADOW) }
             ToolStripButton("emboss", R.drawable.pl_controls_emboss, activeTool == ToolKey.LAYER_EMBOSS) { onToggleTool(ToolKey.LAYER_EMBOSS) }
-            ToolStripVectorButton("animate", LumaLabIcons.VideoPlay, selectedLayer.animEntrance != LayerAnimationType.NONE) {
-                onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.ANIMATION_STUDIO)
-            }
         }
     }
 }
@@ -2242,8 +2226,9 @@ private fun ToolParameterContent(
     onUpdateFilterBrush: (size: Float?, eraser: Boolean?) -> Unit = { _, _ -> },
     onClearFilterBrush: (isGlobal: Boolean) -> Unit = {},
     onAddCustomSticker: (String, String) -> Unit = { _, _ -> },
-    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
     onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
+    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit = {},
+    onCommitEditedImageBitmap: (String, Bitmap) -> Unit = { _, _ -> },
 ) {
     val selected = project.selectedLayer
     val textLayer = selected as? TextLayer
@@ -3063,7 +3048,6 @@ private fun ToolParameterContent(
                 selectedImagePath = (project.selectedLayer as? ImageLayer)?.imagePath,
                 selectedImageName = (project.selectedLayer as? ImageLayer)?.name,
                 onPickCustomSticker = onAddCustomSticker,
-                onPickTypographySticker = onPickTypographySticker,
                 onPickDesignerIcon = onPickDesignerIcon
             )
         }
@@ -3442,7 +3426,9 @@ private fun ToolParameterContent(
                 renderEyedropperBitmap = renderEyedropperBitmap,
                 buildEyedropperSources = buildEyedropperSources,
                 onOpenCanvasLoupe = onOpenEraseColorLoupe,
-                onUpdateLayer = onUpdateLayer
+                onUpdateLayer = onUpdateLayer,
+                onOpenAutoBgRefineDialog = { onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.OFFLINE_BG_REMOVE) },
+                onCommitEditedImageBitmap = onCommitEditedImageBitmap
             )
         }
         ToolKey.LAYER_SIZE -> if (selected != null) {
@@ -3699,7 +3685,6 @@ private fun StickerEmojiDrawerContent(
     selectedImagePath: String? = null,
     selectedImageName: String? = null,
     onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
-    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
     onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {}
 ) {
     var expandedFullSheet by remember { mutableStateOf(false) }
@@ -3712,7 +3697,6 @@ private fun StickerEmojiDrawerContent(
         selectedImagePath = selectedImagePath,
         selectedImageName = selectedImageName,
         onPickCustomSticker = onPickCustomSticker,
-        onPickTypographySticker = onPickTypographySticker,
         onPickDesignerIcon = onPickDesignerIcon,
         compactMode = true,
         onRequestExpandFull = { expandedFullSheet = true }
@@ -3728,10 +3712,6 @@ private fun StickerEmojiDrawerContent(
             selectedImageName = selectedImageName,
             onPickCustomSticker = { path, name ->
                 onPickCustomSticker(path, name)
-                expandedFullSheet = false
-            },
-            onPickTypographySticker = {
-                onPickTypographySticker(it)
                 expandedFullSheet = false
             },
             onPickDesignerIcon = {
@@ -4347,8 +4327,41 @@ private fun EraseColorDrawerContent(
     renderEyedropperBitmap: () -> Bitmap?,
     buildEyedropperSources: () -> List<EyedropperSource>,
     onOpenCanvasLoupe: (Int) -> Unit,
-    onUpdateLayer: (Boolean, (CanvasLayer) -> CanvasLayer) -> Unit
+    onUpdateLayer: (Boolean, (CanvasLayer) -> CanvasLayer) -> Unit,
+    onOpenAutoBgRefineDialog: () -> Unit = {},
+    onCommitEditedImageBitmap: (String, Bitmap) -> Unit = { _, _ -> }
 ) {
+    val isImgLayer = layer is ImageLayer
+    var eraseTab by remember(layer.id) { mutableIntStateOf(0) } // 0 = Manual Color, 1 = Auto Remove BG
+    val scope = rememberCoroutineScope()
+    var autoBgSoftness by remember(layer.id) { mutableFloatStateOf(2.5f) }
+    var autoBgBusy by remember(layer.id) { mutableStateOf(false) }
+    var autoBgResult by remember(layer.id) { mutableStateOf<Bitmap?>(null) }
+    var autoBgUndoStack by remember(layer.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
+
+    fun triggerAutoRemoveBg(img: ImageLayer) {
+        if (autoBgBusy) return
+        scope.launch {
+            autoBgBusy = true
+            val src = withContext(Dispatchers.IO) {
+                BitmapUtils.getCachedBitmap(img.imagePath, 1440, allowSyncDecode = true)
+            }
+            if (src != null && !src.isRecycled) {
+                val prev = autoBgResult
+                val res = OfflineBgRemover.removeBackground(src, autoBgSoftness)
+                res.onSuccess { cutout ->
+                    if (prev != null && !prev.isRecycled) {
+                        autoBgUndoStack = (autoBgUndoStack + prev).takeLast(5)
+                    } else {
+                        autoBgUndoStack = (autoBgUndoStack + src).takeLast(5)
+                    }
+                    autoBgResult = cutout
+                }
+            }
+            autoBgBusy = false
+        }
+    }
+
     val (eraseEnabled, curRules) = UniversalLayerToolHelper.getEraseColor(layer)
     val rules = curRules.ifEmpty {
         listOf(EraseColorRule(color = 0xFFFFFFFF.toInt(), tolerance = 10f, smoothEdges = 0f))
@@ -4369,6 +4382,140 @@ private fun EraseColorDrawerContent(
     val swatchOpaque = Color((0xFF shl 24) or (activeRule.color and 0x00FFFFFF))
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (isImgLayer) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF141722))
+                    .border(1.dp, Color(0xFF293042), RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf("Manual Erase" to 0, "Auto Remove BG" to 1).forEach { (label, idx) ->
+                    val active = eraseTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (active) plBlue else Color.Transparent)
+                            .clickable {
+                                eraseTab = idx
+                                if (idx == 1 && autoBgResult == null && !autoBgBusy) {
+                                    triggerAutoRemoveBg(layer as ImageLayer)
+                                }
+                            }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isImgLayer && eraseTab == 1) {
+            val imgLayer = layer as ImageLayer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF141722))
+                        .border(1.dp, Color(0xFF2C3448), RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val preview = autoBgResult
+                    if (preview != null && !preview.isRecycled) {
+                        Image(
+                            bitmap = preview.asImageBitmap(),
+                            contentDescription = "Cutout Preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(4.dp)
+                        )
+                    } else if (!autoBgBusy) {
+                        Text("BG", color = Color(0xFF64748B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (autoBgBusy) {
+                        CircularProgressIndicator(
+                            color = Color(0xFF38BDF8),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        PixelLabFlatButton(
+                            text = if (autoBgBusy) "Running..." else "Auto Cut",
+                            active = !autoBgBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            triggerAutoRemoveBg(imgLayer)
+                        }
+                        PixelLabFlatButton(
+                            text = "Keep/Erase",
+                            active = false,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            onOpenAutoBgRefineDialog()
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        PixelLabFlatButton(
+                            text = "Undo",
+                            active = autoBgUndoStack.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (autoBgUndoStack.isNotEmpty()) {
+                                autoBgResult = autoBgUndoStack.last()
+                                autoBgUndoStack = autoBgUndoStack.dropLast(1)
+                            }
+                        }
+                        PixelLabFlatButton(
+                            text = "Apply ✓",
+                            active = autoBgResult != null && !autoBgBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val cutout = autoBgResult ?: return@PixelLabFlatButton
+                            if (!cutout.isRecycled && !autoBgBusy) {
+                                onCommitEditedImageBitmap(imgLayer.id, cutout)
+                            }
+                        }
+                    }
+                }
+            }
+            PixelLabSlider(
+                label = "Edge Softness",
+                value = autoBgSoftness,
+                valueRange = 0f..10f,
+                displayValue = String.format(Locale.US, "%.1f px", autoBgSoftness),
+                nudgeStep = 0.5f,
+                resetValue = 2.5f,
+                onValueChangeFinished = { triggerAutoRemoveBg(imgLayer) }
+            ) { s ->
+                autoBgSoftness = s.coerceIn(0f, 10f)
+            }
+        } else {
         // Row 1 — PixelLab Enable Toggle (centered clean row: "Enabled :" + Material Switch)
         Row(
             modifier = Modifier
@@ -4544,6 +4691,7 @@ private fun EraseColorDrawerContent(
             ) { s ->
                 updateRule { it.copy(smoothEdges = s.coerceIn(0f, 10f)) }
             }
+        }
         }
     }
 
@@ -6935,7 +7083,7 @@ private fun Material3DBrowserDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filtered, key = { it.name }) { mat ->
+                items(filtered, key = { it.name }, contentType = { "mat3d_grid" }) { mat ->
                     Material3DSwatchCard(
                         material = mat,
                         selected = selectedMaterial == mat,
@@ -7038,7 +7186,7 @@ private fun Material3DStudioSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            lazyRowItems(materials, key = { it.name }) { mat ->
+            lazyRowItems(materials, key = { it.name }, contentType = { "mat3d_row" }) { mat ->
                 val isSel = matConfig.enabled && matConfig.material == mat
                 Material3DSwatchCard(
                     material = mat,

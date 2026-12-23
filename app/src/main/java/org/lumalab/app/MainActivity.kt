@@ -1210,8 +1210,8 @@ fun LumaLabScreen(
                         onSaveTextStyle = { vm.saveCurrentTextStyle() },
                         onOpenProSuiteDialog = { activeProSuiteDialog = it },
                         onConvertTextToPath = { vm.convertSelectedTextToVectorPath() },
-                        onPickTypographySticker = { vm.addTypographySticker(it) },
-                        onPickDesignerIcon = { vm.addDesignerVectorIcon(it) }
+                        onPickDesignerIcon = { vm.addDesignerVectorIcon(it) },
+                        onCommitEditedImageBitmap = { lid, bmp -> vm.commitEditedImageBitmap(lid, bmp) }
                     )
                 }
             }
@@ -1290,10 +1290,6 @@ fun LumaLabScreen(
             selectedImageName = (project.selectedLayer as? ImageLayer)?.name,
             onPickCustomSticker = { path, title ->
                 vm.addImageAssetLayer(path, title)
-                vm.setDialogFlags(showStickerBrowserDialog = false)
-            },
-            onPickTypographySticker = { preset ->
-                vm.addTypographySticker(preset)
                 vm.setDialogFlags(showStickerBrowserDialog = false)
             },
             onPickDesignerIcon = { icon ->
@@ -1523,20 +1519,23 @@ fun LumaLabScreen(
     if (ui.showAiStudioDialog) {
         AiStudioDialog(
             ui = ui,
+            project = project,
             hasSelectedImage = project.selectedLayer is ImageLayer,
-                        selectedLayer = project.selectedLayer,
+            selectedLayer = project.selectedLayer,
             onDismiss = { vm.setDialogFlags(showAiStudioDialog = false) },
             onRunDesignPrompt = { p, cfg, img, fromSel -> vm.runAiDesignCommand(p, cfg, img, fromSel) },
             onGenerateImage = { p, cfg -> vm.generateAiImageLayer(p, cfg) },
             onRemoveBgApi = { cfg -> vm.removeSelectedBgWithApi(cfg) },
             onApplyBlur = { r -> vm.blurSelectedImageForAi(r) },
-                        onNewChat = { vm.startNewAiChat() },
-                        onLoadChatSession = { s -> vm.loadAiChatSession(s) },
-                    onCancelAi = { vm.cancelAiCommand() },
+            onNewChat = { vm.startNewAiChat() },
+            onLoadChatSession = { s -> vm.loadAiChatSession(s) },
+            onCancelAi = { vm.cancelAiCommand() },
             onOpenUpscale4K = { activeProSuiteDialog = ProSuiteDialogType.UPSCALE_4K },
             onOpenExtractPosterBg = { activeProSuiteDialog = ProSuiteDialogType.EXTRACT_POSTER_BG },
             onInsertVectorIcon = { vm.addDesignerVectorIcon(it) },
-            onAddTextFromAi = { txt -> vm.addTextLayer(initialText = txt, openEditor = false) }
+            onAddTextFromAi = { txt -> vm.addTextLayer(initialText = txt, openEditor = false) },
+            onApply4KToCanvas = { path, lid -> vm.applyAi4KUpscaledToCanvas(path, lid) },
+            onDownload4K = { path -> vm.downloadAi4KToGallery(path) }
         )
     }
     if (ui.showAboutDialog) {
@@ -2026,6 +2025,7 @@ private fun LumaLayerDrawerHost(
         onToggleVisibility = { vm.toggleLayerVisibility(it) },
         onToggleLock = { vm.toggleLayerLock(it) },
         onToggleClippingMask = { vm.toggleLayerClippingMask(it) },
+        onUpdateLayerClipAdjust = { lid, px, py, z, rec -> vm.updateLayerClipAdjust(lid, px, py, z, rec) },
         onDuplicateLayer = { vm.duplicateLayer(it) },
         onOpenLayerSize = { lid ->
             val target = project.layers.firstOrNull { it.id == lid }

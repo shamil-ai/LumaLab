@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.7] - 2026-12-23
+
+### Restored & Fixed
+- **Restored Original Malayalam Typography & Clean Centered Icons (`LumaDialogs.kt`, `DesignerIconCatalog.kt`, `StickerTypographyTab.kt`, `CustomAssetLibrary.kt`):** Restored the **Typography** tab strictly to the original 713 bundled Malayalam Typography assets (`v1.0.5`), removed the clipped Travel/Food/Eco icon entries and synthetic multilingual text pills, fixed `fitCenter` + `Offset.Zero` vector preview centering so no icon is clipped at the top edge, and added multi-select PNG/SVG import in **My**.
+
+### Improved
+- **Minimal Bottom Toolbar & Smart Organization (`BottomGlassDock.kt`, `LayerDrawer.kt`):** Removed `4k upscale`, `bg remove`, `clip mask`, and `animate` clutter from the main bottom toolbar; integrated upgraded 5-iteration OpenCV GrabCut **Auto Remove BG** (with `Edge Softness`, `Keep/Erase`, `Undo`, `Apply ✓`) directly inside the Remove/Erase drawer; moved **Clip Mask** (`Clip`/`Unclip` toggle, downward-arrow indent indicator, and Pan/Zoom controls) strictly inside **LayerDrawer**.
+- **+ AI Smart Command Center (`AiStudioDialog.kt`, `LumaViewModel.kt`, `AiStudioEngine.kt`):** Sending `"upscale 4k"`, `"4k"`, `"make 4k"`, `"4k ആക്കുക"`, or `"enhance quality"` runs the tiled 4K upscaler with inline **Apply to Canvas** and **Download 4K** (`Pictures/LumaLab/4K`) buttons; sending `"animate"`, `"fade animation"`, `"slide animation"`, `"reels video"`, or `"ആനിമേഷൻ"` applies entrance animations with live preview and an inline **Export MP4** button.
+- **60fps Smoothness Rescue (`CanvasRenderer.kt`, `UniversalLayerEffectRenderer.kt`, `CanvasWorkspace.kt`, `LumaViewModel.kt`):** Zero-overhead direct GPU fast path when no raster effect is active, structural integer cache keys with bounded `min(maxMemory / 8, 64 MB)` LRU cache and `onTrimMemory` eviction, zero-allocation snap/drag paths, `>= 30s` debounced `Dispatchers.IO` autosave, and `key` + `contentType` on all lazy lists.
+
 ## [v1.0.6] - 2026-12-23
 
 ### Added

@@ -480,7 +480,7 @@ fun ColorSwatchStrip(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            items(colorOptions, key = { it }) { argb ->
+            items(colorOptions, key = { it }, contentType = { "color_dot" }) { argb ->
                 val isSelected = selectedColor == argb
                 Box(
                     modifier = Modifier
@@ -677,7 +677,7 @@ fun ColorOrGradientSelector(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(colorOptions, key = { it }) { argb ->
+                    items(colorOptions, key = { it }, contentType = { "solid_dot" }) { argb ->
                         val isSel = selectedGradient == null && selectedColor == argb
                         Box(
                             modifier = Modifier
@@ -699,7 +699,7 @@ fun ColorOrGradientSelector(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(gradientOptions.indices.toList(), key = { idx -> gradientOptions[idx].hashCode() * 31 + idx }) { idx ->
+                    items(gradientOptions.indices.toList(), key = { idx -> gradientOptions[idx].hashCode() * 31 + idx }, contentType = { "grad_dot" }) { idx ->
                         val grad = gradientOptions[idx]
                         val isSel = selectedGradient == grad
                         val cols = grad.resolvedStops().map { Color(it.color) }

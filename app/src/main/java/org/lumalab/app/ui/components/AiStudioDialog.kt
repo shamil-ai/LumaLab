@@ -64,6 +64,7 @@ import org.lumalab.app.state.LumaUiState
 @Composable
 fun AiStudioDialog(
     ui: LumaUiState,
+    project: ProjectState = ProjectState(),
     hasSelectedImage: Boolean,
     selectedLayer: CanvasLayer? = null,
     onDismiss: () -> Unit,
@@ -77,7 +78,9 @@ fun AiStudioDialog(
     onOpenUpscale4K: () -> Unit = {},
     onOpenExtractPosterBg: () -> Unit = {},
     onInsertVectorIcon: (DesignerVectorIcon) -> Unit = {},
-    onAddTextFromAi: (String) -> Unit = {}
+    onAddTextFromAi: (String) -> Unit = {},
+    onApply4KToCanvas: (String, String?) -> Unit = { _, _ -> },
+    onDownload4K: (String) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -791,10 +794,26 @@ fun AiStudioDialog(
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(Color(0xFF14223A))
                                                     .border(1.dp, Color(0xFF26436E), RoundedCornerShape(10.dp))
-                                                    .clickable { onDismiss(); onOpenUpscale4K() }
+                                                    .clickable {
+                                                        AiStudioEngine.saveConfig(ctx, cfg)
+                                                        onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
+                                                    }
                                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                             ) {
                                                 Text("✦ 4K Upscale", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFF1D1836))
+                                                    .border(1.dp, Color(0xFF3E3170), RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        AiStudioEngine.saveConfig(ctx, cfg)
+                                                        onRunDesignPrompt("animate", cfg, null, false)
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("▶ Animate Reels", color = Color(0xFFC4B5FD), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                             }
                                             Box(
                                                 modifier = Modifier
@@ -821,7 +840,7 @@ fun AiStudioDialog(
                                 }
                             }
 
-                            items(ui.aiChatMessages, key = { it.id }) { msg ->
+                            items(ui.aiChatMessages, key = { it.id }, contentType = { if (it.isUser) "ai_user" else "ai_bot" }) { msg ->
                                 if (msg.isUser) {
                                     Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         msg.previewBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
@@ -854,6 +873,135 @@ fun AiStudioDialog(
                                             color = if (msg.isError) Color(0xFFFCA5A5) else Color(0xFFE8EAED),
                                             fontSize = 14.sp, lineHeight = 20.sp
                                         )
+                                        if (msg.actionType == "upscale_4k" && !msg.actionBitmapPath.isNullOrBlank()) {
+                                            msg.previewBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = "4K Preview",
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 160.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(Color(0xFF0E1017))
+                                                        .border(1.dp, Color(0xFF26436E), RoundedCornerShape(10.dp))
+                                                )
+                                            }
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .background(Color(0xFF2563EB))
+                                                        .clickable {
+                                                            onApply4KToCanvas(msg.actionBitmapPath, msg.actionTargetLayerId)
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                                ) {
+                                                    Text("Apply to Canvas", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .background(Color(0xFF142238))
+                                                        .border(1.dp, Color(0xFF2D4B7A), RoundedCornerShape(9.dp))
+                                                        .clickable { onDownload4K(msg.actionBitmapPath) }
+                                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                                ) {
+                                                    Text("Download 4K", color = Color(0xFF93C5FD), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                        if (msg.actionType == "animation_ready") {
+                                            var animPlaying by remember(msg.id) { mutableStateOf(true) }
+                                            var animBmp by remember(msg.id) { mutableStateOf<Bitmap?>(null) }
+                                            var mp4Busy by remember(msg.id) { mutableStateOf(false) }
+                                            var mp4Prog by remember(msg.id) { mutableFloatStateOf(0f) }
+                                            var mp4Status by remember(msg.id) { mutableStateOf("") }
+
+                                            LaunchedEffect(animPlaying, project) {
+                                                if (animPlaying) {
+                                                    val tStart = System.currentTimeMillis()
+                                                    while (animPlaying) {
+                                                        val elapsed = (System.currentTimeMillis() - tStart) % 4500L
+                                                        val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                                            val frame = PosterAnimatorEngine.computeAnimatedState(project, elapsed)
+                                                            val pw = 320
+                                                            val ph = ((320f * frame.canvasHeight) / frame.canvasWidth.coerceAtLeast(1)).toInt().coerceIn(160, 480)
+                                                            val out = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+                                                            val c = android.graphics.Canvas(out)
+                                                            c.scale(pw.toFloat() / frame.canvasWidth.coerceAtLeast(1), ph.toFloat() / frame.canvasHeight.coerceAtLeast(1))
+                                                            CanvasRenderer.renderProject(c, frame, 420, synchronous = true)
+                                                            out
+                                                        }
+                                                        animBmp = bmp
+                                                        kotlinx.coroutines.delay(42L)
+                                                    }
+                                                }
+                                            }
+
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFF10131C))
+                                                    .border(1.dp, Color(0xFF2D3348), RoundedCornerShape(10.dp))
+                                                    .padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                                            ) {
+                                                animBmp?.takeIf { !it.isRecycled }?.let { bmp ->
+                                                    Image(
+                                                        bitmap = bmp.asImageBitmap(),
+                                                        contentDescription = "Animation Preview",
+                                                        contentScale = ContentScale.Fit,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(135.dp)
+                                                            .clip(RoundedCornerShape(7.dp))
+                                                            .background(Color.Black)
+                                                    )
+                                                }
+                                                if (mp4Busy) {
+                                                    LinearProgressIndicator(progress = { mp4Prog }, modifier = Modifier.fillMaxWidth(), color = geminiBlue)
+                                                }
+                                                if (mp4Status.isNotBlank()) {
+                                                    Text(mp4Status, color = Color(0xFF86EFAC), fontSize = 10.5.sp)
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(Color(0xFF1E2536))
+                                                            .clickable { animPlaying = !animPlaying }
+                                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Text(if (animPlaying) "Pause Preview" else "Play Preview", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(if (mp4Busy) Color(0xFF334155) else Color(0xFF2563EB))
+                                                            .clickable(enabled = !mp4Busy) {
+                                                                animPlaying = false
+                                                                scope.launch {
+                                                                    mp4Busy = true
+                                                                    val res = PosterAnimatorEngine.exportMp4(ctx, project, 5, 1280) { p, s ->
+                                                                        mp4Prog = p; mp4Status = s
+                                                                    }
+                                                                    mp4Busy = false
+                                                                    mp4Status = res.getOrNull()?.let { "Saved MP4: $it" }
+                                                                        ?: (res.exceptionOrNull()?.message ?: "Export failed")
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Text(if (mp4Busy) "Exporting MP4..." else "Export MP4", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if (!msg.isError && msg.text.isNotBlank()) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1014,7 +1162,24 @@ fun AiStudioDialog(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(Color(0xFF131D2E))
-                                            .clickable { onDismiss(); onOpenUpscale4K() }
+                                            .clickable {
+                                                AiStudioEngine.saveConfig(ctx, cfg)
+                                                onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                    Text(
+                                        "▶ Animate",
+                                        color = Color(0xFFC4B5FD),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF1D1836))
+                                            .clickable {
+                                                AiStudioEngine.saveConfig(ctx, cfg)
+                                                onRunDesignPrompt("animate", cfg, null, false)
+                                            }
                                             .padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                     Text(
@@ -1141,7 +1306,7 @@ fun AiStudioDialog(
                     if (chatHistory.isEmpty()) {
                         item { Text("No past chats yet.", color = Color(0xFF525866), fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
                     }
-                    items(chatHistory, key = { it.id }) { sess ->
+                    items(chatHistory, key = { it.id }, contentType = { "chat_sess" }) { sess ->
                         val active = sess.id == ui.currentAiSessionId
                         Row(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))

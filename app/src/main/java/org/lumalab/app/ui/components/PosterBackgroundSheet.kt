@@ -148,7 +148,7 @@ fun PosterBackgroundDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(PosterBackgroundEngine.offlinePresets, key = { it.id }) { preset ->
+                        items(PosterBackgroundEngine.offlinePresets, key = { it.id }, contentType = { "bg_preset" }) { preset ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -249,7 +249,7 @@ fun PosterBackgroundDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(onlineResults, key = { it.id }) { item ->
+                                items(onlineResults, key = { it.id }, contentType = { "bg_online" }) { item ->
                                     val isSel = selectedOnline?.id == item.id
                                     Column(
                                         modifier = Modifier

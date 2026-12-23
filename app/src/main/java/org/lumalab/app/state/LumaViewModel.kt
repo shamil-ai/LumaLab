@@ -591,13 +591,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         rStack.clear()
         syncUndoFlags()
         val ctx = getApplication<Application>()
-        val latest = _project.value
         autosaveJob?.cancel()
         hasUserEditedSession = true
-        autosaveJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(400L)
+        autosaveJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(32_000L)
+            if (gestureSnapshot != null) return@launch
+            val latest = _project.value
             ProjectSerializer.saveAutosave(ctx, latest)
-            kotlinx.coroutines.delay(19_600L)
             AutoSaveManager.saveRecoverySnapshot(ctx, latest)
         }
     }
@@ -2387,64 +2387,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(activeTab = nextTab, activeTool = ToolKey.NONE) }
     }
 
-    fun addTypographySticker(preset: org.lumalab.app.assets.TypographyStickerPreset) {
-        val state = _project.value
-        val cw = state.canvasWidth.toFloat()
-        val ch = state.canvasHeight.toFloat()
-        if (preset.svgPaths.isNotEmpty()) {
-            val dim = minOf(cw, ch) * 0.42f
-            addDirectLayer(
-                VectorLayer(
-                    name = preset.title,
-                    x = cw / 2f,
-                    y = ch / 2f,
-                    width = dim,
-                    height = dim,
-                    paths = preset.svgPaths,
-                    sourceWidth = 24f,
-                    sourceHeight = 24f,
-                    fillColorOverride = preset.primaryColor
-                )
-            )
-            return
-        }
-        val ctx = getApplication<Application>()
-        val isRtl = preset.language == org.lumalab.app.assets.TypographyLanguageFilter.ISLAMIC ||
-            preset.language == org.lumalab.app.assets.TypographyLanguageFilter.ARABIC ||
-            preset.language == org.lumalab.app.assets.TypographyLanguageFilter.URDU
-        val fontHint = when (preset.language) {
-            org.lumalab.app.assets.TypographyLanguageFilter.MALAYALAM -> "malayalam"
-            org.lumalab.app.assets.TypographyLanguageFilter.ISLAMIC,
-            org.lumalab.app.assets.TypographyLanguageFilter.ARABIC,
-            org.lumalab.app.assets.TypographyLanguageFilter.URDU -> "arabic"
-            else -> null
-        }
-        val resolvedFont = fontHint?.let { FontManager.resolveFontKeyFuzzy(ctx, it) } ?: "system:sans-bold"
-        val fs = (minOf(cw, ch) * 0.082f).coerceIn(36f, 120f)
-        val tl = TextLayer(
-            name = preset.title,
-            x = cw / 2f,
-            y = ch / 2f,
-            width = cw * 0.78f,
-            height = fs * 2.2f,
-            text = preset.displayText,
-            fontKey = resolvedFont,
-            fontSize = fs,
-            color = preset.primaryColor,
-            gradient = preset.gradient,
-            textBgColor = preset.bgColor,
-            textBgRadius = 22f,
-            paddingH = if (preset.bgColor != null) 28f else 12f,
-            paddingV = if (preset.bgColor != null) 16f else 8f,
-            isBold = preset.isBold,
-            isItalic = preset.isItalic,
-            letterSpacing = preset.letterSpacing,
-            textDirection = if (isRtl) TextDirectionMode.RTL else TextDirectionMode.AUTO,
-            stroke = preset.strokeColor?.let { StrokeConfig(true, it, 4f) } ?: StrokeConfig()
-        )
-        addDirectLayer(tl.copy(height = maxOf(tl.height, CanvasRenderer.measureTextLayerHeight(tl))))
-    }
-
     fun addDesignerVectorIcon(icon: org.lumalab.app.assets.DesignerVectorIcon) {
         val state = _project.value
         val dim = minOf(state.canvasWidth, state.canvasHeight) * 0.24f
@@ -2729,6 +2671,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 layers = state.layers.mapIndexed { i, l ->
                     if (i == idx) l.withCommon(isClippedToBelow = !l.isClippedToBelow) else l
+                }
+            )
+        }
+    }
+
+    fun updateLayerClipAdjust(layerId: String, panX: Float, panY: Float, zoom: Float, recordHistory: Boolean) {
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id == layerId) {
+                        org.lumalab.app.ui.components.UniversalLayerToolHelper.setClipAdjust(l, panX, panY, zoom)
+                    } else l
                 }
             )
         }
@@ -5626,6 +5580,121 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             try {
+                val lowPrompt = prompt.trim().lowercase()
+                val is4KUpscaleIntent = listOf(
+                    "upscale 4k", "4k", "make 4k", "4k ആക്കുക", "enhance quality", "upscale"
+                ).any { it in lowPrompt }
+                val isAnimationIntent = listOf(
+                    "animate", "fade animation", "slide animation", "pop animation", "zoom animation",
+                    "reels video", "status video", "ആനിമേഷൻ", "അനിമേഷൻ"
+                ).any { it in lowPrompt }
+
+                if (is4KUpscaleIntent) {
+                    _ui.update { it.copy(aiStatusMessage = "Preparing 4K Upscaler...") }
+                    val selectedImg = st.selectedLayer as? ImageLayer
+                    val srcBmp: Bitmap? = attachedImage ?: withContext(Dispatchers.IO) {
+                        if (selectedImg != null) {
+                            BitmapUtils.getCachedBitmap(selectedImg.imagePath, 2048, allowSyncDecode = true)
+                        } else {
+                            val w = st.canvasWidth.coerceIn(256, 1600)
+                            val h = ((w.toFloat() * st.canvasHeight) / st.canvasWidth.coerceAtLeast(1)).roundToInt().coerceIn(256, 1600)
+                            val snap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            val c = android.graphics.Canvas(snap)
+                            c.scale(w.toFloat() / st.canvasWidth.coerceAtLeast(1), h.toFloat() / st.canvasHeight.coerceAtLeast(1))
+                            CanvasRenderer.renderProject(c, st, maxOf(w, h), synchronous = true)
+                            snap
+                        }
+                    }
+                    if (srcBmp == null || srcBmp.isRecycled) {
+                        appendAiChat(AiChatMessage(isUser = false, text = "Could not load an image to upscale. Select an Image layer or attach one with +.", isError = true))
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                        return@launch
+                    }
+                    val upRes = Tiled4KUpscaler.upscaleTo4K(ctx, srcBmp, 3840) { p, msg ->
+                        _ui.update { it.copy(aiStatusMessage = "${(p * 100).roundToInt()}% • $msg") }
+                    }
+                    val outBmp = upRes.getOrNull()
+                    if (outBmp == null || outBmp.isRecycled) {
+                        val err = upRes.exceptionOrNull()?.message ?: "4K Upscale failed"
+                        appendAiChat(AiChatMessage(isUser = false, text = err, isError = true))
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                        return@launch
+                    }
+                    val outFile = withContext(Dispatchers.IO) {
+                        val f = File(ctx.cacheDir, "ai_4k_${System.currentTimeMillis()}.png")
+                        java.io.FileOutputStream(f).use { outBmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
+                        f
+                    }
+                    val thumb = withContext(Dispatchers.Default) {
+                        val sc = minOf(1f, 260f / maxOf(outBmp.width, outBmp.height).coerceAtLeast(1))
+                        Bitmap.createScaledBitmap(outBmp, (outBmp.width * sc).roundToInt().coerceAtLeast(1), (outBmp.height * sc).roundToInt().coerceAtLeast(1), true)
+                    }
+                    val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+                    appendAiChat(
+                        AiChatMessage(
+                            isUser = false,
+                            text = "4K Upscale complete (${outBmp.width}×${outBmp.height})! Tap Apply to Canvas or Download 4K:",
+                            steps = listOf(AiChatStep("4K Tiled Upscaler", elapsed)),
+                            previewBitmap = thumb,
+                            actionType = "upscale_4k",
+                            actionBitmapPath = outFile.absolutePath,
+                            actionTargetLayerId = if (attachedImage == null) selectedImg?.id else null
+                        )
+                    )
+                    if (!outBmp.isRecycled) outBmp.recycle()
+                    _ui.update { it.copy(aiBusy = false, aiStatusMessage = "4K Upscale Ready") }
+                    return@launch
+                }
+
+                if (isAnimationIntent) {
+                    val chosenPool: List<LayerAnimationType> = when {
+                        "fade" in lowPrompt -> listOf(LayerAnimationType.FADE_IN)
+                        "slide up" in lowPrompt -> listOf(LayerAnimationType.SLIDE_UP)
+                        "slide down" in lowPrompt -> listOf(LayerAnimationType.SLIDE_DOWN)
+                        "slide left" in lowPrompt -> listOf(LayerAnimationType.SLIDE_LEFT)
+                        "slide right" in lowPrompt -> listOf(LayerAnimationType.SLIDE_RIGHT)
+                        "slide" in lowPrompt -> listOf(LayerAnimationType.SLIDE_UP, LayerAnimationType.SLIDE_LEFT, LayerAnimationType.SLIDE_RIGHT)
+                        "pop" in lowPrompt || "zoom" in lowPrompt -> listOf(LayerAnimationType.POP_ZOOM)
+                        else -> listOf(LayerAnimationType.POP_ZOOM, LayerAnimationType.SLIDE_UP, LayerAnimationType.FADE_IN)
+                    }
+                    var animCount = 0
+                    commitProjectChange(recordHistory = true) { state ->
+                        var idx = 0
+                        state.copy(
+                            layers = state.layers.map { l ->
+                                if (l is GroupLayer || !l.isVisible) l else {
+                                    val a = chosenPool[idx % chosenPool.size]
+                                    val delayMs = idx * 220
+                                    idx++
+                                    animCount++
+                                    when (l) {
+                                        is TextLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
+                                        is ImageLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
+                                        is ShapeLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
+                                        is VectorLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
+                                        is DrawingLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
+                                        is BezierLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
+                                        is ArrowLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
+                                        is GroupLayer -> l
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+                    appendAiChat(
+                        AiChatMessage(
+                            isUser = false,
+                            text = if (animCount > 0) "Animated $animCount layer(s) with smooth entrance effects! Preview playing below — tap Export MP4 to save video:"
+                            else "Add at least 1 visible layer to animate.",
+                            steps = listOf(AiChatStep("Layer Animation Setup", elapsed)),
+                            actionType = if (animCount > 0) "animation_ready" else null
+                        )
+                    )
+                    _ui.update { it.copy(aiBusy = false, aiStatusMessage = "Animation Ready") }
+                    return@launch
+                }
+
                 val isEditableReq = AiStudioEngine.isFullEditableIntent(prompt)
                 val selectedImgLayer = st.selectedLayer as? ImageLayer
                 val decomposeTargetLayer = if (isEditableReq && selectedImgLayer != null && (fromSelectedLayer || attachedImage == null)) {
@@ -6178,6 +6247,51 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun generateAiImageLayer(prompt: String, config: AiConfig) {
         runAiDesignCommand("generate image: $prompt", config, null)
+    }
+
+    fun applyAi4KUpscaledToCanvas(bitmapPath: String, targetLayerId: String?) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                val bmp = BitmapUtils.decodeFileSafe(bitmapPath, 3840) ?: return@withContext null
+                val res = BitmapUtils.saveBitmapAsProjectAsset(ctx, bmp)
+                if (!bmp.isRecycled) bmp.recycle()
+                res
+            }
+            if (savedPath != null) {
+                val targetExists = targetLayerId != null && _project.value.layers.any { it.id == targetLayerId && it is ImageLayer }
+                if (targetExists && targetLayerId != null) {
+                    commitProjectChange(recordHistory = true) { state ->
+                        state.copy(
+                            layers = state.layers.map { l ->
+                                if (l.id == targetLayerId && l is ImageLayer) l.copy(imagePath = savedPath) else l
+                            }
+                        )
+                    }
+                } else {
+                    addImageAssetLayer(savedPath, "4K Upscaled")
+                }
+                BitmapUtils.notifyAsyncUpdate()
+                showMessage("4K Upscaled image applied to canvas!")
+            } else {
+                showMessage("Could not load 4K file")
+            }
+        }
+    }
+
+    fun downloadAi4KToGallery(bitmapPath: String) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                val bmp = BitmapUtils.decodeFileSafe(bitmapPath, 3840)
+                    ?: return@withContext Result.failure<String>(IllegalStateException("4K file not found"))
+                val saved = Tiled4KUpscaler.save4KToPictures(ctx, bmp)
+                if (!bmp.isRecycled) bmp.recycle()
+                saved
+            }
+            val msg = res.getOrNull()?.let { "Saved 4K: $it" } ?: (res.exceptionOrNull()?.message ?: "Save failed")
+            showMessage(msg)
+        }
     }
 
     fun blurSelectedImageForAi(radius: Int = 16) {

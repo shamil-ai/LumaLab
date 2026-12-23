@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
@@ -32,7 +34,9 @@ import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -405,7 +409,7 @@ fun QrCodeGeneratorDialog(
                             Canvas(Modifier.size(140.dp)) {
                                 val sx = size.width / vl.sourceWidth.coerceAtLeast(1f)
                                 val sy = size.height / vl.sourceHeight.coerceAtLeast(1f)
-                                withTransform({ scale(sx, sy) }) {
+                                withTransform({ scale(sx, sy, pivot = androidx.compose.ui.geometry.Offset.Zero) }) {
                                     vl.paths.forEach { vp ->
                                         val p = runCatching { PathParser.createPathFromPathData(vp.svgPathData).asComposePath() }.getOrNull()
                                         if (p != null) drawPath(p, color = Color(vp.fillColor))
@@ -552,7 +556,7 @@ fun BrandKitDialog(
     }
 }
 
-// 5. Offline 1-Tap Background Remover Dialog
+// 5. Offline 1-Tap Background Remover Dialog with Keep/Erase Touch Refinement + Undo + Edge Softness
 @Composable
 fun OfflineBgRemoveDialog(
     sourceBitmap: Bitmap,
@@ -563,11 +567,43 @@ fun OfflineBgRemoveDialog(
     var feather by remember { mutableFloatStateOf(2.5f) }
     var resultBmp by remember { mutableStateOf<Bitmap?>(null) }
     var busy by remember { mutableStateOf(false) }
+    // 0 = view, 1 = Keep (FG), 2 = Erase (BG)
+    var refineMode by remember { mutableIntStateOf(0) }
+    var brushSizeNorm by remember { mutableFloatStateOf(0.055f) }
 
-    fun runCutout() {
+    val hintW = 160
+    val hintH = ((160f * sourceBitmap.height) / sourceBitmap.width.coerceAtLeast(1)).roundToInt().coerceIn(64, 240)
+    var hintMask by remember(sourceBitmap) { mutableStateOf(ByteArray(hintW * hintH)) }
+    val hintHistory = remember(sourceBitmap) { mutableStateListOf<ByteArray>() }
+
+    fun paintHintPoint(nx: Float, ny: Float, mode: Int, workingMask: ByteArray) {
+        if (mode != 1 && mode != 2) return
+        val cx = (nx * hintW).toInt()
+        val cy = (ny * hintH).toInt()
+        val rad = (brushSizeNorm * maxOf(hintW, hintH)).roundToInt().coerceIn(2, 26)
+        val r2 = rad * rad
+        for (y in (cy - rad).coerceAtLeast(0)..(cy + rad).coerceAtMost(hintH - 1)) {
+            val dy = y - cy
+            for (x in (cx - rad).coerceAtLeast(0)..(cx + rad).coerceAtMost(hintW - 1)) {
+                val dx = x - cx
+                if (dx * dx + dy * dy <= r2) {
+                    workingMask[y * hintW + x] = mode.toByte()
+                }
+            }
+        }
+    }
+
+    fun runCutout(hints: ByteArray = hintMask) {
         scope.launch {
             busy = true
-            val res = OfflineBgRemover.removeBackground(sourceBitmap, feather)
+            val hasAny = hints.any { it.toInt() != 0 }
+            val res = OfflineBgRemover.removeBackground(
+                source = sourceBitmap,
+                featherPx = feather,
+                userMaskHints = if (hasAny) hints else null,
+                maskHintW = hintW,
+                maskHintH = hintH
+            )
             busy = false
             res.onSuccess { resultBmp = it }
         }
@@ -580,9 +616,9 @@ fun OfflineBgRemoveDialog(
             Modifier.fillMaxSize().background(Color(0xAA000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(14.dp),
             contentAlignment = Alignment.Center
         ) {
-            PixelLabDialogBox(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
-                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("1-Tap Offline BG Remover", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+            PixelLabDialogBox(Modifier.fillMaxWidth().heightIn(max = 620.dp)) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto Remove BG + Refine", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                     Text("✕", color = Color(0xFF94A3B8), fontSize = 16.sp, modifier = Modifier.clickable(onClick = onDismiss).padding(4.dp))
                 }
                 FlatHDivider()
@@ -590,20 +626,74 @@ fun OfflineBgRemoveDialog(
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    var boxW by remember { mutableFloatStateOf(1f) }
+                    var boxH by remember { mutableFloatStateOf(1f) }
                     Box(
-                        Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1A1E28)),
+                        Modifier
+                            .fillMaxWidth()
+                            .height(230.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1A1E28))
+                            .onSizeChanged {
+                                boxW = it.width.toFloat().coerceAtLeast(1f)
+                                boxH = it.height.toFloat().coerceAtLeast(1f)
+                            }
+                            .pointerInput(refineMode, brushSizeNorm, sourceBitmap) {
+                                if (refineMode == 0) return@pointerInput
+                                detectDragGestures(
+                                    onDragStart = { pos ->
+                                        hintHistory.add(hintMask.copyOf())
+                                        if (hintHistory.size > 20) hintHistory.removeAt(0)
+                                        val next = hintMask.copyOf()
+                                        paintHintPoint((pos.x / boxW).coerceIn(0f, 1f), (pos.y / boxH).coerceIn(0f, 1f), refineMode, next)
+                                        hintMask = next
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        val next = hintMask.copyOf()
+                                        paintHintPoint((change.position.x / boxW).coerceIn(0f, 1f), (change.position.y / boxH).coerceIn(0f, 1f), refineMode, next)
+                                        hintMask = next
+                                    },
+                                    onDragEnd = { runCutout(hintMask) }
+                                )
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         val show = resultBmp ?: sourceBitmap
                         if (!show.isRecycled) {
                             Image(show.asImageBitmap(), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                         }
+                        if (busy) {
+                            Box(
+                                Modifier.fillMaxSize().background(Color(0x66000000)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = Color(0xFF38BDF8), strokeWidth = 2.5.dp)
+                            }
+                        }
                     }
-                    Text("Edge Feathering: ${String.format(java.util.Locale.US, "%.1f", feather)} px", color = Color(0xFFCBD5E1), fontSize = 11.sp)
-                    Slider(value = feather, onValueChange = { feather = it }, valueRange = 0f..8f, onValueChangeFinished = { runCutout() })
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PixelLabFlatButton("Keep", refineMode == 1, Modifier.weight(1f)) {
+                            refineMode = if (refineMode == 1) 0 else 1
+                        }
+                        PixelLabFlatButton("Erase", refineMode == 2, Modifier.weight(1f)) {
+                            refineMode = if (refineMode == 2) 0 else 2
+                        }
+                        PixelLabFlatButton("Undo", hintHistory.isNotEmpty(), Modifier.weight(1f)) {
+                            if (hintHistory.isNotEmpty()) {
+                                val prev = hintHistory.removeAt(hintHistory.lastIndex)
+                                hintMask = prev
+                                runCutout(prev)
+                            }
+                        }
+                    }
+
+                    Text("Edge Softness: ${String.format(java.util.Locale.US, "%.1f", feather)} px", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                    Slider(value = feather, onValueChange = { feather = it }, valueRange = 0f..10f, onValueChangeFinished = { runCutout() })
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PixelLabFlatButton(if (busy) "Removing..." else "Re-Run Cutout", !busy, Modifier.weight(1f)) { runCutout() }
-                        PixelLabFlatButton("Apply Cutout", resultBmp != null && !busy, Modifier.weight(1f)) {
+                        PixelLabFlatButton(if (busy) "Processing..." else "Re-Run", !busy, Modifier.weight(1f)) { runCutout() }
+                        PixelLabFlatButton("Apply ✓", resultBmp != null && !busy, Modifier.weight(1f)) {
                             resultBmp?.let { onApplyCutout(it); onDismiss() }
                         }
                     }

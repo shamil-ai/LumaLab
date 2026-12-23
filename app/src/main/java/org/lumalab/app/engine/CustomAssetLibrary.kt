@@ -78,13 +78,25 @@ object CustomAssetLibrary {
 
     fun importStickerFromUri(ctx: Context, uri: Uri, label: String = "Sticker"): CustomStickerPreset? {
         return runCatching {
-            val safe = label.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24).ifBlank { "Sticker" }
-            val id = "custom__${safe}_${UUID.randomUUID().toString().take(6)}.png"
+            val cr = ctx.contentResolver
+            val mime = cr.getType(uri).orEmpty().lowercase()
+            var displayName: String? = null
+            runCatching {
+                cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) displayName = c.getString(0)
+                }
+            }
+            val rawName = displayName?.takeIf { it.isNotBlank() }
+            val isSvg = mime.contains("svg") || rawName?.endsWith(".svg", ignoreCase = true) == true
+            val ext = if (isSvg) "svg" else "png"
+            val effectiveLabel = rawName?.substringBeforeLast('.')?.replace('_', ' ')?.trim()?.ifBlank { label } ?: label
+            val safe = effectiveLabel.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24).ifBlank { "Sticker" }
+            val id = "custom__${safe}_${UUID.randomUUID().toString().take(6)}.$ext"
             val dst = File(stickerDir(ctx), id)
-            ctx.contentResolver.openInputStream(uri)?.use { ins ->
+            cr.openInputStream(uri)?.use { ins ->
                 dst.outputStream().use { outs -> ins.copyTo(outs) }
             }
-            if (dst.exists() && dst.length() > 0) CustomStickerPreset(id, label, dst.absolutePath, "custom") else null
+            if (dst.exists() && dst.length() > 0) CustomStickerPreset(id, effectiveLabel, dst.absolutePath, "custom") else null
         }.getOrNull()
     }
 

@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `23 Dec 2026, 04:11 PM IST` | **Version:** `v1.0.6` | **APK Size:** `164.1 MB` | **SHA-256:** `94b50ea1a99e…`
+> **Last Updated:** `23 Dec 2026, 05:33 PM IST` | **Version:** `v1.0.7` | **APK Size:** `164.2 MB` | **SHA-256:** `3e3d3d8fb6fe…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -38,7 +38,7 @@
 </div>
 
 > [!TIP]
-> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.6.apk` and verify it against `checksums.sha256`.
+> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.7.apk` and verify it against `checksums.sha256`.
 
 ---
 
@@ -55,7 +55,8 @@ Most mobile design apps lock pro-grade typography, vector paths, and layered exp
 <a name="features"></a>
 ## Key Features & Latest Fixes
 
-- **v1.0.6 Ultimate Pro Suite:** Multilingual Vector Typography Stickers (**Islamic, Arabic, Malayalam, English, Hindi, Urdu**), 100+ Commercial Vector Icons, Poster Background Search & OCR+GrabCut Cleaner, Universal Layer Effects across Vector/Drawing/Shape/Bezier/Arrow layers, Stacked Group/Merge Popup, Tiled 4K Upscaler, Offline 1-Tap BG Remover, Vector QR & UPI Generator, Brand Kit, Palette Extractor, Text-to-Path & Curved Text Presets, Bulk CSV PDF Generator, Smart PDF Size Targets + 3mm Print Bleed, 4 Procedural Mockups, Atomic Crash Recovery, Magic Resize, Free GitHub Template Store, Spec PSD/PSB v2 Decoding, and Native H.264 `MP4` Animation Export.
+- **v1.0.7 Unified Refinement & 60fps Rescue:** Restored all 713 original bundled **Malayalam Typography** assets + clean centered **Icons** (`Contact`, `Social`, `Business`, `Arrows`) with multi-select PNG/SVG **My** import; decluttered the bottom toolbar (`Auto Remove BG` inside the Erase drawer with 5-iteration GrabCut + `Edge Softness` + `Keep/Erase`, **Clip Mask** inside `LayerDrawer`, and **4K Upscale** / **Animation -> MP4** driven directly via **+ AI**); plus zero-overhead direct GPU rendering, integer-keyed bounded `LruCache`, and `>= 30s` `Dispatchers.IO` autosave.
+- **v1.0.6 Ultimate Pro Suite:** Poster Background Search & OCR+GrabCut Cleaner, Universal Layer Effects across Vector/Drawing/Shape/Bezier/Arrow layers, Stacked Group/Merge Popup, Tiled 4K Upscaler, Offline 1-Tap BG Remover, Vector QR & UPI Generator, Brand Kit, Palette Extractor, Text-to-Path & Curved Text Presets, Bulk CSV PDF Generator, Smart PDF Size Targets + 3mm Print Bleed, 4 Procedural Mockups, Atomic Crash Recovery, Magic Resize, Free GitHub Template Store, Spec PSD/PSB v2 Decoding, and Native H.264 `MP4` Animation Export.
 
 - **Layer Drawer Folder / Group Box & Expandable Tree (`LayerDrawer.kt` + `LumaViewModel.kt` + `CanvasRenderer.kt`):** Dedicated **Folder** button in `Select (N)` multi-select bar (Create New Folder or Add to existing Folder while preserving exact world coordinates), high-contrast blue selected checkboxes + `All`/`Clear` toggle, crisp Folder Box rows with real composited group thumbnails (`renderGroupThumbnail`), `▸`/`▾` expand/collapse browsing, and one-tap **Remove from Folder**.
 - **PixelLab Persistent Active Tool on Layer Switch (`LumaViewModel.kt` + `CanvasWorkspace.kt`):** Switching from Layer A to Layer B directly on the canvas or in the Layer Drawer commits active edits and keeps any supported tool drawer open and immediately re-bound to Layer B (`isToolSupportedForLayer`), resetting only on empty-canvas deselection or incompatible layer types.

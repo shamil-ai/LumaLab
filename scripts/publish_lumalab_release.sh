@@ -188,7 +188,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 git add -A
 git reset -- '*.apk' '*.jks' '*.keystore' '*.lpatch' '.release_tmp' '.release_tmp/*' 2>/dev/null || true
 if ! git diff --cached --quiet; then
-    git commit -m "Release ${TAG}: Live Internet-On Auto-Updater, Multi-Baseline Delta History & Guaranteed Updates"
+    git commit -m "Release ${TAG}: Restored Malayalam Typography & Icons, Minimal Toolbar, AI 4K/Animation, Clean Remove BG & 60fps Rescue"
 fi
 git tag -f "$TAG"
 git push origin "$BRANCH"
@@ -388,27 +388,27 @@ done
 cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
 ### മലയാളം
-- **തത്സമയ Internet-On ഓട്ടോ-അപ്‌ഡേറ്റ് ലിസണർ (`ConnectivityManager.NetworkCallback`):** ഓഫ്‌ലൈനായി ആപ്പ് തുറന്ന് പിന്നീട് Wi-Fi / Mobile Data ഓൺ ആക്കുമ്പോഴും ആപ്പ് തുറക്കുമ്പോഴും (> 30 മിനിറ്റിന് ശേഷം തിരികെ വരുമ്പോഴും) അപ്‌ഡേറ്റ് തനിയെ പരിശോധിക്കും (`Update Now` / `Later`).
-- **മൾട്ടി-ബേസ്‌ലൈൻ സ്മാർട്ട് ഡെൽറ്റ അപ്‌ഡേറ്റുകൾ (`v1.0.2` – `v1.0.4`):** പഴയ എല്ലാ വേർഷനുകളിൽ നിന്നും ~3–5 MB `.lpatch` വഴി വേഗത്തിലുള്ള അപ്‌ഡേറ്റ് & SHA-256 പരിശോധന.
-- **ടോപ്പ് `⋮` മെനു & About ഡയലോഗ്:** `Check for Updates`, `Auto-Check Updates` ടോഗിൾ, ഇൻസ്റ്റാൾ ചെയ്ത വേർഷൻ വിവരം, `+91 6238986403` WhatsApp സപ്പോർട്ട്.
+- **ഒറിജിനൽ മലയാളം ടൈപ്പോഗ്രഫി & ക്ലീൻ Icons (`Stickers`):** 713 ഒറിജിനൽ മലയാളം ടൈപ്പോഗ്രഫി അസറ്റുകൾ പൂർണ്ണമായും തിരികെ കൊണ്ടുവന്നു; `Icons` ടാബിലെ ക്ലിപ്പ് ആകുന്ന പ്രശ്നം പരിഹരിച്ചു (`fitCenter`), `My` ടാബിൽ ഒന്നിലധികം PNG/SVG ഐക്കണുകൾ ഒരുമിച്ച് ഇംപോർട്ട് ചെയ്യാം.
+- **മിനിമൽ ടൂൾബാർ & സ്മാർട്ട് Placement:** പ്രധാന ബോട്ടം ടൂൾബാറിൽ നിന്ന് `4k upscale`, `bg remove`, `clip mask`, `animate` എന്നിവ ഒഴിവാക്കി; **Auto Remove BG** ഇറേസ് ഡ്രോയറിലും, **Clip Mask** `LayerDrawer`-ലും, **4K Upscale** & **Animation -> MP4** കമാൻഡുകൾ **+ AI** സ്റ്റുഡിയോയിലും സജ്ജമാക്കി.
+- **60fps സ്മൂത്ത്‌നസ് & സ്മാർട്ട് ഡെൽറ്റ:** സീറോ-ഓവർഹെഡ് ഡയറക്ട് GPU റെൻഡറിംഗ്, `v1.0.6`/`v1.0.5`/`v1.0.4` വേർഷനുകളിൽ നിന്നുള്ള ചെറിയ `.lpatch` ഡെൽറ്റ അപ്‌ഡേറ്റ്, `+91 6238986403` WhatsApp സപ്പോർട്ട്.
 
 <!-- LANG:EN -->
 ### English
-- **Live "Internet-On" Auto-Update Listener (`GitHubAutoUpdater.kt` + `MainActivity.kt`):** Registers a `ConnectivityManager.NetworkCallback` (`NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_VALIDATED`) that triggers silent `Dispatchers.IO` update checks (`Cache-Control: no-cache` + `?t=...`) on launch with net ON, when turning Mobile Data / Wi-Fi ON while using the app (`onAvailable` / `onCapabilitiesChanged`), and on `ON_RESUME` after offline or > 30 minutes.
-- **Session-Aware `"Later"` & Controls (`TopGlassBar.kt` + `LumaDialogs.kt`):** Respects `"Later"` per `tag`/`sha256` for the active session without nagging, adds **Auto-Check Updates** toggle (ON by default) + live status & installed version in the `⋮` menu and About dialog, and preserves clickable `+91 6238986403` WhatsApp support.
-- **Multi-Baseline Smart Delta History (`publish_lumalab_release.sh`):** Keeps the last 6 release baselines (`v1.0.4`, `v1.0.3`, `v1.0.2`, etc.) so users on any recent version get tiny ~3–5 MB `.lpatch` updates with SHA-256 verification and automatic full-APK fallback.
+- **Restored Original Malayalam Typography & Clean Centered Icons:** Restored all 713 original bundled Malayalam Typography assets (`Typography`), fixed top-edge icon clipping with centered `fitCenter` previews (`Icons` — Contact/Social/Business/Arrows), and added multi-select PNG/SVG import in `My`.
+- **Minimal Bottom Toolbar & Smart AI/Drawer Integration:** Removed `4k upscale`, `bg remove`, `clip mask`, and `animate` clutter from the bottom toolbar; integrated upgraded 5-iteration OpenCV GrabCut **Auto Remove BG** (with `Edge Softness`, `Keep/Erase`, `Undo`, `Apply ✓`) inside the Remove/Erase drawer; moved **Clip Mask** strictly inside `LayerDrawer`; and made **+ AI** execute `"upscale 4k"` / `"4k ആക്കുക"` (with inline **Apply to Canvas** + **Download 4K**) and `"animate"` / `"reels video"` (with live preview + inline **Export MP4**).
+- **60fps Smoothness Rescue & Multi-Baseline Smart Delta:** Direct GPU fast path without redundant `saveLayer` or offscreen bitmaps, structural integer cache keys with bounded LRU + `onTrimMemory`, `>= 30s` `Dispatchers.IO` autosave, and tiny `.lpatch` delta updates from `v1.0.6` / `v1.0.5` / `v1.0.4`.
 
 <!-- LANG:AR -->
 ### العربية
-- **مراقب التحديث التلقائي المباشر عند تشغيل الإنترنت (`NetworkCallback`):** يفحص التحديثات تلقائياً في الخلفية عند الفتح مع الإنترنت أو عند تشغيل الواي فاي / بيانات الهاتف أثناء الاستخدام أو عند العودة للتطبيق بعد عدم الاتصال أو مرور 30 دقيقة.
-- **التحكم بالتحديثات ودعم الواتساب:** خيار **Auto-Check Updates** في القائمة `⋮` ونافذة حول التطبيق مع احترام زر **Later** خلال الجلسة والدعم المباشر عبر واتساب (`+91 6238986403`).
-- **تحديثات دلتا ذكية متعددة الإصدارات (`~3–5 MB`):** تحافظ على آخر 6 إصدارات سابقة مع التحقق الكامل من SHA-256.
+- **استعادة الخطوط الأصلية وأيقونات متمركزة:** استعادة جميع أصول Malayalam Typography الأصلية (713)، إصلاح قص الأيقونات في الحافة العلوية، ودعم استيراد متعدد لملفات PNG/SVG في تبويب `My`.
+- **شريط أدوات نظيف وأوامر ذكية عبر + AI:** دمج **Auto Remove BG** داخل درج الممحاة، ونقل **Clip Mask** داخل **LayerDrawer**، وتشغيل تكبير **4K** وتصدير **Animation MP4** مباشرة عبر أوامر **+ AI**.
+- **أداء 60fps وتحديثات دلتا ذكية:** مسار رسم GPU مباشر وسريع مع تحديثات `.lpatch` صغيرة الحجم والتحقق الكامل من SHA-256.
 
 <!-- LANG:HI -->
 ### हिन्दी
-- **लाइव "Internet-On" ऑटो-अपडेट लिसनर (`NetworkCallback`):** ऑफ़लाइन ऐप खोलकर बाद में Wi-Fi / Mobile Data ऑन करने पर, ऐप लॉन्च पर, और 30 मिनट बाद या ऑफ़लाइन से वापस आने पर (`ON_RESUME`) बैकग्राउंड में अपने आप अपडेट जाँचता है।
-- **कंट्रोल और WhatsApp सपोर्ट:** `⋮` मेन्यू और About डायलॉग में **Check for Updates**, **Auto-Check Updates** टॉगल, इंस्टॉल वर्ज़न और `+91 6238986403` WhatsApp सपोर्ट; सेशन में **Later** दबाने पर दोबारा परेशान नहीं करता।
-- **मल्टी-बेसलाइन स्मार्ट डेल्टा अपडेट (`~3–5 MB`):** पिछले 6 रिलीज़ बेसलाइन से छोटा `.lpatch` अपडेट और सटीक SHA-256 सत्यापन।
+- **मूल मलयालम टाइपोग्राफ़ी और साफ़ सेंटर्ड आइकन बहाल:** सभी 713 मूल मलयालम टाइपोग्राफ़ी एसेट्स बहाल, आइकन क्लिपिंग फिक्स (`fitCenter`), और `My` टैब में मल्टी-सेलेक्ट PNG/SVG इम्पोर्ट।
+- **मिनिमल टूलबार और + AI स्मार्ट कमांड:** इरेज़र ड्रॉअर में अपग्रेडेड **Auto Remove BG**, लेयर ड्रॉअर में **Clip Mask**, और **+ AI** से सीधे **4K Upscale** (`Apply to Canvas` / `Download 4K`) व **Animation -> MP4** (`Export MP4`)।
+- **60fps स्मूदनेस और स्मार्ट डेल्टा अपडेट:** डायरेक्ट GPU फ़ास्ट पाथ, बाउंडेड LRU कैश, और पिछले वर्ज़नों से छोटा `.lpatch` अपडेट।
 
 ---
 **Release Info:** `__APK_NAME__` · `__NEW_MB__ MB` · Updated `__IST_TIME__` · SHA-256: `__NEW_SHORT12__…`
@@ -438,7 +438,7 @@ with open(notes_path, "r", encoding="utf-8") as f:
     body = f.read()
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump({
-        "name": f"LumaLab {tag} — Live Internet-On Auto-Updater & Multi-Baseline Delta Updates",
+        "name": f"LumaLab {tag} — Restored Typography & Icons, AI 4K/Animation & 60fps Rescue",
         "body": body,
         "draft": False,
         "make_latest": "true"
@@ -450,7 +450,7 @@ EDIT_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-time
     "https://api.github.com/repos/${REPO}/releases/${REL_ID}")"
 if [ "$EDIT_CODE" != "200" ]; then
     gh release edit "$TAG" --repo "$REPO" \
-        --title "LumaLab ${TAG} — Live Internet-On Auto-Updater & Multi-Baseline Delta Updates" \
+        --title "LumaLab ${TAG} — Restored Typography & Icons, AI 4K/Animation & 60fps Rescue" \
         --notes-file "$NOTES_FILE" \
         --latest --draft=false
 fi

@@ -1794,16 +1794,6 @@ fun CanvasWorkspace(
                                     var snappedV: Float? = null
                                     var snappedH: Float? = null
                                     if (gCfg.isMagnetSnapEnabled) {
-                                        val vTargets = buildList {
-                                            add(cw / 2f)
-                                            if (currentGridOn) gCfg.verticalGuides.forEach { add(it * cw) }
-                                            if (currentRulerOn) currentRulerV.forEach { add(it * cw) }
-                                        }
-                                        val hTargets = buildList {
-                                            add(ch / 2f)
-                                            if (currentGridOn) gCfg.horizontalGuides.forEach { add(it * ch) }
-                                            if (currentRulerOn) currentRulerH.forEach { add(it * ch) }
-                                        }
                                         val dx = rawX - startLayerX
                                         val dy = rawY - startLayerY
                                         val startMinX = tightCornersCanvas?.minOfOrNull { it.x } ?: (startLayerX - target.width * abs(startScaleX) * 0.5f)
@@ -1813,25 +1803,34 @@ fun CanvasWorkspace(
                                         val startMaxY = tightCornersCanvas?.maxOfOrNull { it.y } ?: (startLayerY + target.height * abs(startScaleY) * 0.5f)
                                         val startCtrY = (startMinY + startMaxY) * 0.5f
 
-                                        val anchorsX = floatArrayOf(startMinX + dx, startCtrX + dx, startMaxX + dx)
+                                        val aX0 = startMinX + dx
+                                        val aX1 = startCtrX + dx
+                                        val aX2 = startMaxX + dx
                                         var bestVShift = 0f
                                         val prevLockV = lockedSnapV
-                                        if (prevLockV != null && prevLockV in vTargets) {
-                                            var minLockDist = snapOutDist
-                                            for (a in anchorsX) {
-                                                val d = abs(a - prevLockV)
-                                                if (d < minLockDist) {
-                                                    minLockDist = d
-                                                    bestVShift = prevLockV - a
-                                                    snappedV = prevLockV
+                                        if (prevLockV != null) {
+                                            val validLockV = abs(prevLockV - cw * 0.5f) < 0.01f ||
+                                                (currentGridOn && gCfg.verticalGuides.any { abs(it * cw - prevLockV) < 0.01f }) ||
+                                                (currentRulerOn && currentRulerV.any { abs(it * cw - prevLockV) < 0.01f })
+                                            if (validLockV) {
+                                                var minLockDist = snapOutDist
+                                                for (k in 0..2) {
+                                                    val a = if (k == 0) aX0 else if (k == 1) aX1 else aX2
+                                                    val d = abs(a - prevLockV)
+                                                    if (d < minLockDist) {
+                                                        minLockDist = d
+                                                        bestVShift = prevLockV - a
+                                                        snappedV = prevLockV
+                                                    }
                                                 }
                                             }
                                             if (snappedV == null) lockedSnapV = null
                                         }
                                         if (snappedV == null) {
                                             var bestVDelta = snapInDist
-                                            for (vx in vTargets) {
-                                                for (a in anchorsX) {
+                                            fun checkVx(vx: Float) {
+                                                for (k in 0..2) {
+                                                    val a = if (k == 0) aX0 else if (k == 1) aX1 else aX2
                                                     val d = abs(a - vx)
                                                     if (d < bestVDelta) {
                                                         bestVDelta = d
@@ -1840,29 +1839,41 @@ fun CanvasWorkspace(
                                                     }
                                                 }
                                             }
+                                            checkVx(cw * 0.5f)
+                                            if (currentGridOn) for (g in gCfg.verticalGuides) checkVx(g * cw)
+                                            if (currentRulerOn) for (g in currentRulerV) checkVx(g * cw)
                                             lockedSnapV = snappedV
                                         }
                                         if (snappedV != null) nextX = rawX + bestVShift
 
-                                        val anchorsY = floatArrayOf(startMinY + dy, startCtrY + dy, startMaxY + dy)
+                                        val aY0 = startMinY + dy
+                                        val aY1 = startCtrY + dy
+                                        val aY2 = startMaxY + dy
                                         var bestHShift = 0f
                                         val prevLockH = lockedSnapH
-                                        if (prevLockH != null && prevLockH in hTargets) {
-                                            var minLockDist = snapOutDist
-                                            for (a in anchorsY) {
-                                                val d = abs(a - prevLockH)
-                                                if (d < minLockDist) {
-                                                    minLockDist = d
-                                                    bestHShift = prevLockH - a
-                                                    snappedH = prevLockH
+                                        if (prevLockH != null) {
+                                            val validLockH = abs(prevLockH - ch * 0.5f) < 0.01f ||
+                                                (currentGridOn && gCfg.horizontalGuides.any { abs(it * ch - prevLockH) < 0.01f }) ||
+                                                (currentRulerOn && currentRulerH.any { abs(it * ch - prevLockH) < 0.01f })
+                                            if (validLockH) {
+                                                var minLockDist = snapOutDist
+                                                for (k in 0..2) {
+                                                    val a = if (k == 0) aY0 else if (k == 1) aY1 else aY2
+                                                    val d = abs(a - prevLockH)
+                                                    if (d < minLockDist) {
+                                                        minLockDist = d
+                                                        bestHShift = prevLockH - a
+                                                        snappedH = prevLockH
+                                                    }
                                                 }
                                             }
                                             if (snappedH == null) lockedSnapH = null
                                         }
                                         if (snappedH == null) {
                                             var bestHDelta = snapInDist
-                                            for (hy in hTargets) {
-                                                for (a in anchorsY) {
+                                            fun checkHy(hy: Float) {
+                                                for (k in 0..2) {
+                                                    val a = if (k == 0) aY0 else if (k == 1) aY1 else aY2
                                                     val d = abs(a - hy)
                                                     if (d < bestHDelta) {
                                                         bestHDelta = d
@@ -1871,6 +1882,9 @@ fun CanvasWorkspace(
                                                     }
                                                 }
                                             }
+                                            checkHy(ch * 0.5f)
+                                            if (currentGridOn) for (g in gCfg.horizontalGuides) checkHy(g * ch)
+                                            if (currentRulerOn) for (g in currentRulerH) checkHy(g * ch)
                                             lockedSnapH = snappedH
                                         }
                                         if (snappedH != null) nextY = rawY + bestHShift
@@ -1937,12 +1951,18 @@ fun CanvasWorkspace(
                                     val nextW = (startWidth + localDx / absSx).coerceAtLeast(maxOf(minWordW, 48f))
                                     val deltaDocW = nextW - startWidth
                                     val shiftPx = deltaDocW * absSx * 0.5f
-                                    onTransformLayer(
-                                        startLayerX - axisXx * shiftPx,
-                                        startLayerY - axisXy * shiftPx,
-                                        null, null, null
-                                    )
-                                    onUpdateTextBox(nextW, null)
+                                    val nextX = startLayerX - axisXx * shiftPx
+                                    val nextY = startLayerY - axisXy * shiftPx
+                                    if (liveGestureLayerId == target.id) {
+                                        val nextH = CanvasRenderer.measureTextLayerHeight(target.copy(width = nextW))
+                                        liveX = nextX
+                                        liveY = nextY
+                                        liveTextWidth = nextW
+                                        liveTextHeight = nextH
+                                    } else {
+                                        onTransformLayer(nextX, nextY, null, null, null)
+                                        onUpdateTextBox(nextW, null)
+                                    }
                                 }
                                 ActiveHandle.RESIZE_CORNER -> if (target != null && cornerAnchorCanvas != null) {
                                     val curCanvas = toCanvas(curScreen)

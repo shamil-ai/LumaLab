@@ -1,5 +1,6 @@
 package org.lumalab.app.engine
 
+import android.content.ComponentCallbacks2
 import android.graphics.*
 import android.util.LruCache
 import kotlinx.coroutines.CoroutineScope
@@ -9,31 +10,58 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.lumalab.app.model.*
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Unified Universal Effects Renderer for ALL non-text visual layers (VectorLayer, DrawingLayer,
  * BezierLayer, ArrowLayer, ShapeLayer).
  * - Fast path: if no raster-only effect is active, native crisp vector rendering runs directly.
- * - Effect path: renders base layer into a visual-only cached bitmap (keyed NEVER by x/y/scale/rotation)
- *   and applies eraserStrokes, eraseColor, colorOverlay/texture, Emboss, PhotoshopFilter/3D Materials,
- *   ProAdjustments, and cropRect at 60fps with Stale-While-Revalidate zero-blink caching.
+ * - Effect path: renders base layer into a visual-only cached bitmap (keyed purely by structural
+ *   integer hash, NEVER by x/y/scale/rotation) with bounded LRU cache + Stale-While-Revalidate.
  */
 object UniversalLayerEffectRenderer {
 
-    private val effectCache = object : LruCache<String, Bitmap>(28 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int =
-            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    private data class EffectCacheKey(
+        val layerIdHash: Int,
+        val bw: Int,
+        val bh: Int,
+        val visualHash: Int
+    )
+
+    private val maxCacheKb: Int by lazy {
+        val maxMemKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(16 * 1024)
+        minOf(maxMemKb / 8, 64 * 1024).coerceAtLeast(8 * 1024)
     }
+
+    private val effectCache: LruCache<EffectCacheKey, Bitmap> by lazy {
+        object : LruCache<EffectCacheKey, Bitmap>(maxCacheKb) {
+            override fun sizeOf(key: EffectCacheKey, value: Bitmap): Int =
+                (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+
+    private class ScratchRenderObjs {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val dst = RectF()
+    }
+
+    private val scratchObjs = ThreadLocal.withInitial(::ScratchRenderObjs)
     private val staleByLayerId = ConcurrentHashMap<String, Bitmap>()
-    private val pendingKeys = ConcurrentHashMap<String, Boolean>()
+    private val pendingKeys = ConcurrentHashMap<EffectCacheKey, Boolean>()
     private val jobsByLayerId = ConcurrentHashMap<String, Job>()
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    fun onTrimMemory() {
-        effectCache.evictAll()
-        staleByLayerId.clear()
+    fun onTrimMemory(level: Int = ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            effectCache.evictAll()
+            staleByLayerId.clear()
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            effectCache.trimToSize(effectCache.maxSize() / 3)
+        }
     }
 
     fun hasActiveUniversalEffects(layer: CanvasLayer): Boolean {
@@ -58,7 +86,7 @@ object UniversalLayerEffectRenderer {
                 layer.eraserStrokes, layer.emboss, layer.layer3d, layer.texturePath,
                 layer.colorOverlay, layer.colorOverlayGradient, layer.innerShadow, layer.cropRect
             )
-            is ShapeLayer -> layer.eraseColorEnabled && layer.eraseColorRules.isNotEmpty() ||
+            is ShapeLayer -> (layer.eraseColorEnabled && layer.eraseColorRules.isNotEmpty()) ||
                 layer.eraserStrokes.isNotEmpty() ||
                 layer.colorOverlay != null || layer.colorOverlayGradient != null ||
                 !isIdentityCrop(layer.cropRect)
@@ -114,8 +142,12 @@ object UniversalLayerEffectRenderer {
         val bh = (h * scale).roundToInt().coerceIn(32, cap)
 
         val key = buildVisualCacheKey(layer, bw, bh)
-        val dst = RectF(-hw, -hh, hw, hh)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val scratch = scratchObjs.get() ?: ScratchRenderObjs()
+        val dst = scratch.dst.apply { set(-hw, -hh, hw, hh) }
+        val paint = scratch.paint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+        }
 
         if (synchronous) {
             val built = buildEffectBitmap(layer, bw, bh, drawBaseLocal)
@@ -159,16 +191,87 @@ object UniversalLayerEffectRenderer {
         }
     }
 
-    private fun buildVisualCacheKey(layer: CanvasLayer, bw: Int, bh: Int): String {
-        val coreSig = when (layer) {
-            is VectorLayer -> "${layer.paths.hashCode()}|${layer.fillColorOverride}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${layer.eraseColorEnabled}|${layer.eraseColorRules.hashCode()}|${layer.eraserStrokes.hashCode()}|${layer.emboss.hashCode()}|${layer.layer3d.hashCode()}|${layer.texturePath}|${layer.textureScale}|${layer.colorOverlay}|${layer.colorOverlayGradient?.hashCode()}|${layer.cropRect.hashCode()}"
-            is DrawingLayer -> "${layer.strokes.hashCode()}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${layer.eraseColorEnabled}|${layer.eraseColorRules.hashCode()}|${layer.eraserStrokes.hashCode()}|${layer.emboss.hashCode()}|${layer.layer3d.hashCode()}|${layer.texturePath}|${layer.colorOverlay}|${layer.cropRect.hashCode()}"
-            is BezierLayer -> "${layer.nodes.hashCode()}|${layer.fillColor}|${layer.pathText}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${layer.eraseColorEnabled}|${layer.eraseColorRules.hashCode()}|${layer.eraserStrokes.hashCode()}|${layer.emboss.hashCode()}|${layer.layer3d.hashCode()}|${layer.texturePath}|${layer.colorOverlay}|${layer.cropRect.hashCode()}"
-            is ArrowLayer -> "${layer.headStyle}|${layer.tailStyle}|${layer.fillColor}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${layer.eraseColorEnabled}|${layer.eraseColorRules.hashCode()}|${layer.eraserStrokes.hashCode()}|${layer.emboss.hashCode()}|${layer.layer3d.hashCode()}|${layer.texturePath}|${layer.colorOverlay}|${layer.cropRect.hashCode()}"
-            is ShapeLayer -> "${layer.shapeType}|${layer.fillColor}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${layer.eraseColorEnabled}|${layer.eraseColorRules.hashCode()}|${layer.eraserStrokes.hashCode()}|${layer.emboss.hashCode()}|${layer.layer3d.hashCode()}|${layer.texturePath}|${layer.colorOverlay}|${layer.cropRect.hashCode()}"
-            else -> "${layer.hashCode()}"
+    private fun mixHash(h: Int, v: Int): Int = h * 31 + v
+
+    private fun buildVisualCacheKey(layer: CanvasLayer, bw: Int, bh: Int): EffectCacheKey {
+        var vh = 17
+        when (layer) {
+            is VectorLayer -> {
+                vh = mixHash(vh, layer.paths.hashCode())
+                vh = mixHash(vh, layer.fillColorOverride ?: 0)
+                vh = mixHash(vh, layer.psFilter.hashCode())
+                vh = mixHash(vh, layer.adjustments.hashCode())
+                vh = mixHash(vh, if (layer.eraseColorEnabled) 1 else 0)
+                vh = mixHash(vh, layer.eraseColorRules.hashCode())
+                vh = mixHash(vh, layer.eraserStrokes.hashCode())
+                vh = mixHash(vh, layer.emboss.hashCode())
+                vh = mixHash(vh, layer.layer3d.hashCode())
+                vh = mixHash(vh, layer.texturePath?.hashCode() ?: 0)
+                vh = mixHash(vh, layer.textureScale.toRawBits())
+                vh = mixHash(vh, layer.colorOverlay ?: 0)
+                vh = mixHash(vh, layer.colorOverlayGradient?.hashCode() ?: 0)
+                vh = mixHash(vh, layer.cropRect.hashCode())
+            }
+            is DrawingLayer -> {
+                vh = mixHash(vh, layer.strokes.hashCode())
+                vh = mixHash(vh, layer.psFilter.hashCode())
+                vh = mixHash(vh, layer.adjustments.hashCode())
+                vh = mixHash(vh, if (layer.eraseColorEnabled) 1 else 0)
+                vh = mixHash(vh, layer.eraseColorRules.hashCode())
+                vh = mixHash(vh, layer.eraserStrokes.hashCode())
+                vh = mixHash(vh, layer.emboss.hashCode())
+                vh = mixHash(vh, layer.layer3d.hashCode())
+                vh = mixHash(vh, layer.texturePath?.hashCode() ?: 0)
+                vh = mixHash(vh, layer.colorOverlay ?: 0)
+                vh = mixHash(vh, layer.cropRect.hashCode())
+            }
+            is BezierLayer -> {
+                vh = mixHash(vh, layer.nodes.hashCode())
+                vh = mixHash(vh, layer.fillColor)
+                vh = mixHash(vh, layer.pathText.hashCode())
+                vh = mixHash(vh, layer.psFilter.hashCode())
+                vh = mixHash(vh, layer.adjustments.hashCode())
+                vh = mixHash(vh, if (layer.eraseColorEnabled) 1 else 0)
+                vh = mixHash(vh, layer.eraseColorRules.hashCode())
+                vh = mixHash(vh, layer.eraserStrokes.hashCode())
+                vh = mixHash(vh, layer.emboss.hashCode())
+                vh = mixHash(vh, layer.layer3d.hashCode())
+                vh = mixHash(vh, layer.texturePath?.hashCode() ?: 0)
+                vh = mixHash(vh, layer.colorOverlay ?: 0)
+                vh = mixHash(vh, layer.cropRect.hashCode())
+            }
+            is ArrowLayer -> {
+                vh = mixHash(vh, layer.headStyle.ordinal)
+                vh = mixHash(vh, layer.tailStyle.ordinal)
+                vh = mixHash(vh, layer.fillColor)
+                vh = mixHash(vh, layer.psFilter.hashCode())
+                vh = mixHash(vh, layer.adjustments.hashCode())
+                vh = mixHash(vh, if (layer.eraseColorEnabled) 1 else 0)
+                vh = mixHash(vh, layer.eraseColorRules.hashCode())
+                vh = mixHash(vh, layer.eraserStrokes.hashCode())
+                vh = mixHash(vh, layer.emboss.hashCode())
+                vh = mixHash(vh, layer.layer3d.hashCode())
+                vh = mixHash(vh, layer.texturePath?.hashCode() ?: 0)
+                vh = mixHash(vh, layer.colorOverlay ?: 0)
+                vh = mixHash(vh, layer.cropRect.hashCode())
+            }
+            is ShapeLayer -> {
+                vh = mixHash(vh, layer.shapeType.ordinal)
+                vh = mixHash(vh, layer.fillColor)
+                vh = mixHash(vh, layer.psFilter.hashCode())
+                vh = mixHash(vh, layer.adjustments.hashCode())
+                vh = mixHash(vh, if (layer.eraseColorEnabled) 1 else 0)
+                vh = mixHash(vh, layer.eraseColorRules.hashCode())
+                vh = mixHash(vh, layer.eraserStrokes.hashCode())
+                vh = mixHash(vh, layer.emboss.hashCode())
+                vh = mixHash(vh, layer.layer3d.hashCode())
+                vh = mixHash(vh, layer.texturePath?.hashCode() ?: 0)
+                vh = mixHash(vh, layer.colorOverlay ?: 0)
+                vh = mixHash(vh, layer.cropRect.hashCode())
+            }
+            else -> vh = layer.hashCode()
         }
-        return "u_${layer.id}_${bw}x${bh}_${coreSig.hashCode()}"
+        return EffectCacheKey(layer.id.hashCode(), bw, bh, vh)
     }
 
     private fun buildEffectBitmap(

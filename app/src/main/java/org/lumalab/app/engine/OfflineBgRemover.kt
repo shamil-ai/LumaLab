@@ -1,7 +1,6 @@
 package org.lumalab.app.engine
 
 import android.graphics.Bitmap
-import android.graphics.Color
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.lumalab.app.LumaLabApplication
@@ -13,21 +12,25 @@ import org.opencv.core.Rect as CvRect
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * 100% Offline 1-Tap Background Remover:
- * Uses OpenCV GrabCut + center-saliency seed + morphological edge feathering,
- * with optional user Keep/Erase refinement mask support.
+ * - Border background color prior + central foreground prior
+ * - OpenCV GrabCut (5 iterations)
+ * - Morphological open/close noise & hole cleanup
+ * - Smooth alpha feathering (Edge Softness) + Keep/Erase user touch refinement
  */
 object OfflineBgRemover {
 
     suspend fun removeBackground(
         source: Bitmap,
         featherPx: Float = 2.5f,
-        userMaskHints: ByteArray? = null, // 0=auto, 1=forceFG, 2=forceBG (same w*h as maskHintW/H)
+        userMaskHints: ByteArray? = null, // 0=auto, 1=Keep (GC_FGD), 2=Erase (GC_BGD)
         maskHintW: Int = 0,
         maskHintH: Int = 0
     ): Result<Bitmap> = withContext(Dispatchers.Default) {
@@ -40,8 +43,8 @@ object OfflineBgRemover {
                 return@runCatching applyAlphaMask(source, alpha)
             }
 
-            // Work at <= 640px for instant < 400ms GrabCut on mobile CPUs, then feather & upscale alpha
-            val sc = min(1f, 520f / max(origW, origH).toFloat())
+            // Bounded <= 560px working resolution for snappy non-blocking mobile GrabCut
+            val sc = min(1f, 560f / max(origW, origH).toFloat())
             val sw = (origW * sc).roundToInt().coerceAtLeast(24)
             val sh = (origH * sc).roundToInt().coerceAtLeast(24)
             val small = if (sc < 0.99f) Bitmap.createScaledBitmap(source, sw, sh, true) else source
@@ -59,18 +62,96 @@ object OfflineBgRemover {
                 Utils.bitmapToMat(small, rgba)
                 Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
 
-                val marginX = (sw * 0.08).toInt().coerceIn(2, sw / 4)
-                val marginY = (sh * 0.08).toInt().coerceIn(2, sh / 4)
+                val smallPx = IntArray(sw * sh)
+                small.getPixels(smallPx, 0, sw, 0, 0, sw, sh)
+
+                // 1. Sample border pixels to build background color prior
+                var sumR = 0L
+                var sumG = 0L
+                var sumB = 0L
+                var borderCount = 0
+                val borderBand = max(2, min(sw, sh) / 28)
+                for (y in 0 until sh) {
+                    val isYBorder = y < borderBand || y >= sh - borderBand
+                    for (x in 0 until sw) {
+                        if (isYBorder || x < borderBand || x >= sw - borderBand) {
+                            val c = smallPx[y * sw + x]
+                            if (((c ushr 24) and 0xFF) > 16) {
+                                sumR += (c ushr 16) and 0xFF
+                                sumG += (c ushr 8) and 0xFF
+                                sumB += c and 0xFF
+                                borderCount++
+                            }
+                        }
+                    }
+                }
+                val hasBorderPrior = borderCount > 0
+                val bgR = if (hasBorderPrior) (sumR / borderCount).toInt() else 255
+                val bgG = if (hasBorderPrior) (sumG / borderCount).toInt() else 255
+                val bgB = if (hasBorderPrior) (sumB / borderCount).toInt() else 255
+
+                var devSum = 0.0
+                if (hasBorderPrior) {
+                    for (y in 0 until sh) {
+                        val isYBorder = y < borderBand || y >= sh - borderBand
+                        for (x in 0 until sw) {
+                            if (isYBorder || x < borderBand || x >= sw - borderBand) {
+                                val c = smallPx[y * sw + x]
+                                val dr = ((c ushr 16) and 0xFF) - bgR
+                                val dg = ((c ushr 8) and 0xFF) - bgG
+                                val db = (c and 0xFF) - bgB
+                                devSum += sqrt((dr * dr + dg * dg + db * db).toDouble())
+                            }
+                        }
+                    }
+                }
+                val avgBorderSpread = if (hasBorderPrior) (devSum / borderCount).toFloat() else 24f
+                val bgMatchThreshold = (avgBorderSpread * 1.45f + 16f).coerceIn(18f, 52f)
+
+                val marginX = (sw * 0.06).toInt().coerceIn(2, sw / 4)
+                val marginY = (sh * 0.06).toInt().coerceIn(2, sh / 4)
                 val rect = CvRect(marginX, marginY, (sw - marginX * 2).coerceAtLeast(4), (sh - marginY * 2).coerceAtLeast(4))
 
-                if (userMaskHints != null && maskHintW > 0 && maskHintH > 0) {
-                    gcMask.setTo(Scalar(Imgproc.GC_PR_BGD.toDouble()))
-                    val inner = Mat(gcMask, rect)
-                    inner.setTo(Scalar(Imgproc.GC_PR_FGD.toDouble()))
-                    inner.release()
+                // 2. Build hybrid mask: border prior + central foreground prior + user hints
+                val maskArr = ByteArray(sw * sh)
+                val cx = sw * 0.5f
+                val cy = sh * 0.5f
+                val invRx = 1f / (sw * 0.38f).coerceAtLeast(1f)
+                val invRy = 1f / (sh * 0.40f).coerceAtLeast(1f)
+                val outerPadX = max(2, sw / 24)
+                val outerPadY = max(2, sh / 24)
 
-                    val maskArr = ByteArray(sw * sh)
-                    gcMask.get(0, 0, maskArr)
+                for (y in 0 until sh) {
+                    val dy = (y - cy) * invRy
+                    val isOuterY = y < outerPadY || y >= sh - outerPadY
+                    for (x in 0 until sw) {
+                        val idx = y * sw + x
+                        val c = smallPx[idx]
+                        val a = (c ushr 24) and 0xFF
+                        if (a <= 12) {
+                            maskArr[idx] = Imgproc.GC_BGD.toByte()
+                            continue
+                        }
+                        val dr = ((c ushr 16) and 0xFF) - bgR
+                        val dg = ((c ushr 8) and 0xFF) - bgG
+                        val db = (c and 0xFF) - bgB
+                        val distBg = sqrt((dr * dr + dg * dg + db * db).toFloat())
+
+                        val isOuter = isOuterY || x < outerPadX || x >= sw - outerPadX
+                        val dx = (x - cx) * invRx
+                        val ellipDistSq = dx * dx + dy * dy
+
+                        maskArr[idx] = when {
+                            isOuter && (!hasBorderPrior || distBg <= bgMatchThreshold * 1.25f) -> Imgproc.GC_BGD.toByte()
+                            hasBorderPrior && distBg <= bgMatchThreshold * 0.72f -> Imgproc.GC_PR_BGD.toByte()
+                            ellipDistSq <= 0.38f && (!hasBorderPrior || distBg > bgMatchThreshold * 1.6f) -> Imgproc.GC_PR_FGD.toByte()
+                            ellipDistSq <= 1.0f -> Imgproc.GC_PR_FGD.toByte()
+                            else -> Imgproc.GC_PR_BGD.toByte()
+                        }
+                    }
+                }
+
+                if (userMaskHints != null && maskHintW > 0 && maskHintH > 0) {
                     for (y in 0 until sh) {
                         val hy = ((y.toFloat() / sh) * maskHintH).toInt().coerceIn(0, maskHintH - 1)
                         for (x in 0 until sw) {
@@ -81,23 +162,27 @@ object OfflineBgRemover {
                             }
                         }
                     }
-                    gcMask.put(0, 0, maskArr)
-                    Imgproc.grabCut(rgb, gcMask, rect, bgModel, fgModel, 3, Imgproc.GC_INIT_WITH_MASK)
-                } else {
-                    Imgproc.grabCut(rgb, gcMask, rect, bgModel, fgModel, 3, Imgproc.GC_INIT_WITH_RECT)
                 }
+
+                gcMask.put(0, 0, maskArr)
+                // 3. GrabCut with 5 iterations for clean boundary convergence
+                Imgproc.grabCut(rgb, gcMask, rect, bgModel, fgModel, 5, Imgproc.GC_INIT_WITH_MASK)
 
                 Core.compare(gcMask, Scalar(Imgproc.GC_PR_FGD.toDouble()), fgBin, Core.CMP_EQ)
                 Core.compare(gcMask, Scalar(Imgproc.GC_FGD.toDouble()), fgSure, Core.CMP_EQ)
                 Core.bitwise_or(fgBin, fgSure, fgBin)
 
-                // Clean tiny noise specks
+                // 4. Morphological open + close noise/hole cleanup
                 val openK = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0))
+                val closeK = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(5.0, 5.0))
                 Imgproc.morphologyEx(fgBin, fgBin, Imgproc.MORPH_OPEN, openK)
+                Imgproc.morphologyEx(fgBin, fgBin, Imgproc.MORPH_CLOSE, closeK)
                 openK.release()
+                closeK.release()
 
+                // 5. Smooth alpha feathering
                 Imgproc.resize(fgBin, alphaFull, Size(origW.toDouble(), origH.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
-                if (featherPx > 0.3f) {
+                if (featherPx > 0.25f) {
                     val k = (featherPx.roundToInt() * 2 + 1).coerceIn(3, 21)
                     Imgproc.GaussianBlur(alphaFull, alphaFull, Size(k.toDouble(), k.toDouble()), featherPx.toDouble())
                 }

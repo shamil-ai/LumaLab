@@ -245,8 +245,21 @@ fun FullScreenEraserEditor(
         scope.launch {
             isProcessing = true
             pushUndoSnapshot(alphaMask)
-            val edgeSoft = (aiEdgeRefine / 5f) * 85f
-            val nextMask = OpenCvEraseEngine.runOfflineAiAutoSegmentation(safeSource, edgeSoft)
+            val feather = (aiEdgeRefine.toFloat() * 0.9f).coerceIn(0f, 6f)
+            val nextMask = if (org.lumalab.app.LumaLabApplication.isOpenCvReady) {
+                val res = org.lumalab.app.engine.OfflineBgRemover.removeBackground(safeSource, feather)
+                val outBmp = res.getOrNull()
+                if (outBmp != null && !outBmp.isRecycled) {
+                    val px = IntArray(w * h)
+                    outBmp.getPixels(px, 0, w, 0, 0, w, h)
+                    if (outBmp !== safeSource) outBmp.recycle()
+                    ByteArray(w * h) { ((px[it] ushr 24) and 0xFF).toByte() }
+                } else {
+                    OpenCvEraseEngine.runOfflineAiAutoSegmentation(safeSource, (aiEdgeRefine / 5f) * 85f)
+                }
+            } else {
+                OpenCvEraseEngine.runOfflineAiAutoSegmentation(safeSource, (aiEdgeRefine / 5f) * 85f)
+            }
             syncWorkingBitmapFromMask(nextMask)
             isProcessing = false
         }

@@ -324,7 +324,7 @@ fun TemplateStoreDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(shown, key = { it.id }) { tpl ->
+                            items(shown, key = { it.id }, contentType = { "tpl_item" }) { tpl ->
                                 val accentCol = runCatching { Color(android.graphics.Color.parseColor(tpl.previewAccentHex)) }.getOrDefault(Color(0xFF2563EB))
                                 Column(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Color(0xFF151924))

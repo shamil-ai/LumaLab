@@ -458,7 +458,10 @@ data class AiChatMessage(
     val text: String,
     val steps: List<AiChatStep> = emptyList(),
     val previewBitmap: Bitmap? = null,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val actionType: String? = null,
+    val actionBitmapPath: String? = null,
+    val actionTargetLayerId: String? = null
 )
 
 sealed interface AiDesignAction {
@@ -817,7 +820,10 @@ object AiStudioEngine {
                         text = mo.optString("t", ""),
                         steps = steps,
                         isError = mo.optBoolean("e", false),
-                        previewBitmap = thumbBmp
+                        previewBitmap = thumbBmp,
+                        actionType = mo.optString("at", "").ifBlank { null },
+                        actionBitmapPath = mo.optString("ab", "").ifBlank { null },
+                        actionTargetLayerId = mo.optString("al", "").ifBlank { null }
                     )
                 }
                 AiChatSession(
@@ -867,6 +873,9 @@ object AiStudioEngine {
                 mArr.put(JSONObject().apply {
                     put("id", m.id); put("u", m.isUser); put("t", m.text); put("e", m.isError); put("steps", stArr)
                     if (savedThumbPath.isNotBlank()) put("img", savedThumbPath)
+                    m.actionType?.let { put("at", it) }
+                    m.actionBitmapPath?.let { put("ab", it) }
+                    m.actionTargetLayerId?.let { put("al", it) }
                 })
             }
             arr.put(JSONObject().apply {

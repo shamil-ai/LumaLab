@@ -121,6 +121,7 @@ fun SlideOutLayerDrawer(
     onToggleVisibility: (String) -> Unit,
     onToggleLock: (String) -> Unit,
     onToggleClippingMask: (String) -> Unit,
+    onUpdateLayerClipAdjust: (String, Float, Float, Float, Boolean) -> Unit = { _, _, _, _, _ -> },
     onDuplicateLayer: (String) -> Unit,
     onOpenLayerSize: (String) -> Unit,
     onOpenLayerRotate: (String) -> Unit,
@@ -309,44 +310,80 @@ fun SlideOutLayerDrawer(
                                 }
                             }
                         } else if (selectedLayer != null) {
-                            Box {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xFF222227))
-                                        .border(1.dp, Color(0xFF33333B), RoundedCornerShape(4.dp))
-                                        .clickable { showBlendMenu = true }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Text(
-                                        text = selectedLayer.blendMode.label,
-                                        color = Color(0xFFE2E8F0),
-                                        fontSize = 9.5.sp,
-                                        maxLines = 1
-                                    )
-                                    Icon(LumaLabIcons.ArrowDown, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(10.dp))
-                                }
-                                DropdownMenu(
-                                    expanded = showBlendMenu,
-                                    onDismissRequest = { showBlendMenu = false },
-                                    containerColor = Color(0xFF18181B)
-                                ) {
-                                    LayerBlendMode.entries.forEach { bm ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    bm.label,
-                                                    color = if (selectedLayer.blendMode == bm) LumaColors.AccentBlue else Color.White,
-                                                    fontSize = 12.sp
-                                                )
-                                            },
-                                            onClick = {
-                                                showBlendMenu = false
-                                                onUpdateLayerBlendMode(selectedLayer.id, bm)
-                                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                val canClipSel = selectedActualIndex > 0 && selectedLayer !is GroupLayer
+                                if (canClipSel || selectedLayer.isClippedToBelow) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(if (selectedLayer.isClippedToBelow) Color(0xFF16325C) else Color(0xFF222227))
+                                            .border(
+                                                1.dp,
+                                                if (selectedLayer.isClippedToBelow) Color(0xFF38BDF8) else Color(0xFF33333B),
+                                                RoundedCornerShape(4.dp)
+                                            )
+                                            .clickable { onToggleClippingMask(selectedLayer.id) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = LumaLabIcons.ClippingMask,
+                                            contentDescription = "Clip Mask",
+                                            tint = if (selectedLayer.isClippedToBelow) Color(0xFF60A5FA) else Color(0xFFCBD5E1),
+                                            modifier = Modifier.size(10.dp)
                                         )
+                                        Text(
+                                            text = if (selectedLayer.isClippedToBelow) "Unclip" else "Clip",
+                                            color = if (selectedLayer.isClippedToBelow) Color(0xFF93C5FD) else Color(0xFFE2E8F0),
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Box {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(0xFF222227))
+                                            .border(1.dp, Color(0xFF33333B), RoundedCornerShape(4.dp))
+                                            .clickable { showBlendMenu = true }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = selectedLayer.blendMode.label,
+                                            color = Color(0xFFE2E8F0),
+                                            fontSize = 9.5.sp,
+                                            maxLines = 1
+                                        )
+                                        Icon(LumaLabIcons.ArrowDown, null, tint = Color(0xFF94A3B8), modifier = Modifier.size(10.dp))
+                                    }
+                                    DropdownMenu(
+                                        expanded = showBlendMenu,
+                                        onDismissRequest = { showBlendMenu = false },
+                                        containerColor = Color(0xFF18181B)
+                                    ) {
+                                        LayerBlendMode.entries.forEach { bm ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        bm.label,
+                                                        color = if (selectedLayer.blendMode == bm) LumaColors.AccentBlue else Color.White,
+                                                        fontSize = 12.sp
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showBlendMenu = false
+                                                    onUpdateLayerBlendMode(selectedLayer.id, bm)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -387,6 +424,79 @@ fun SlideOutLayerDrawer(
                                     .clickable { showOpacityInput = true }
                                     .padding(horizontal = 5.dp, vertical = 1.dp)
                             )
+                        }
+                        if (selectedLayer.isClippedToBelow) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF111928))
+                                    .border(0.8.dp, Color(0xFF24436E), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Clip Mask Pan & Zoom", color = Color(0xFF93C5FD), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Reset",
+                                        color = Color(0xFF60A5FA),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable {
+                                            onUpdateLayerClipAdjust(selectedLayer.id, 0f, 0f, 1f, true)
+                                        }
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("Zoom", color = Color(0xFF94A3B8), fontSize = 8.5.sp, modifier = Modifier.width(30.dp))
+                                    Slider(
+                                        value = selectedLayer.clipZoom.coerceIn(0.3f, 3f),
+                                        onValueChange = { z -> onUpdateLayerClipAdjust(selectedLayer.id, selectedLayer.clipPanX, selectedLayer.clipPanY, z, false) },
+                                        onValueChangeFinished = { onUpdateLayerClipAdjust(selectedLayer.id, selectedLayer.clipPanX, selectedLayer.clipPanY, selectedLayer.clipZoom, true) },
+                                        valueRange = 0.3f..3f,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text("${(selectedLayer.clipZoom * 100f).roundToInt()}%", color = Color.White, fontSize = 8.5.sp)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("Pan X", color = Color(0xFF94A3B8), fontSize = 8.5.sp, modifier = Modifier.width(30.dp))
+                                    Slider(
+                                        value = selectedLayer.clipPanX.coerceIn(-300f, 300f),
+                                        onValueChange = { px -> onUpdateLayerClipAdjust(selectedLayer.id, px, selectedLayer.clipPanY, selectedLayer.clipZoom, false) },
+                                        onValueChangeFinished = { onUpdateLayerClipAdjust(selectedLayer.id, selectedLayer.clipPanX, selectedLayer.clipPanY, selectedLayer.clipZoom, true) },
+                                        valueRange = -300f..300f,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text("${selectedLayer.clipPanX.roundToInt()}", color = Color.White, fontSize = 8.5.sp)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("Pan Y", color = Color(0xFF94A3B8), fontSize = 8.5.sp, modifier = Modifier.width(30.dp))
+                                    Slider(
+                                        value = selectedLayer.clipPanY.coerceIn(-300f, 300f),
+                                        onValueChange = { py -> onUpdateLayerClipAdjust(selectedLayer.id, selectedLayer.clipPanX, py, selectedLayer.clipZoom, false) },
+                                        onValueChangeFinished = { onUpdateLayerClipAdjust(selectedLayer.id, selectedLayer.clipPanX, selectedLayer.clipPanY, selectedLayer.clipZoom, true) },
+                                        valueRange = -300f..300f,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text("${selectedLayer.clipPanY.roundToInt()}", color = Color.White, fontSize = 8.5.sp)
+                                }
+                            }
                         }
                         if (showOpacityInput) {
                             NumericValueInputDialog(
@@ -1305,6 +1415,17 @@ private fun PixelLabLayerRow(
                         )
                     }
                 }
+            }
+
+            if (layer.isClippedToBelow) {
+                Icon(
+                    imageVector = LumaLabIcons.ClippingMask,
+                    contentDescription = "Clipped to below",
+                    tint = Color(0xFF38BDF8),
+                    modifier = Modifier
+                        .padding(start = 2.dp, end = 4.dp)
+                        .size(13.dp)
+                )
             }
 
             // Middle: Dark bordered preview card (Folder Box OR Text snippet OR checkerboard + thumbnail)
