@@ -11,6 +11,8 @@ BUILT_APK="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
 HISTORY_DIR="$HOME/lumalab_release_history"
 DOWNLOAD_DIR="/storage/emulated/0/Download"
 STAGE_DIR="$REPO_DIR/.release_tmp"
+mkdir -p "$STAGE_DIR"
+export TMPDIR="$STAGE_DIR"
 NOTES_FILE="$STAGE_DIR/release_notes_${TAG}.md"
 
 echo "=== [1/9] Verifying Critical Invariants ==="
@@ -171,11 +173,27 @@ fi
 
 echo "=== [7/9] Publishing to GitHub Release (${REPO} -> ${TAG}) FIRST ==="
 GH_TOKEN="$(gh auth token)"
-if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-    gh release create "$TAG" --repo "$REPO" --title "LumaLab ${TAG}" --notes "Preparing ${TAG}..." --draft=false
+REL_JSON="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}" || true)"
+REL_ID="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d.get('id',''))" "$REL_JSON" 2>/dev/null || true)"
+if [ -z "$REL_ID" ]; then
+    CREATE_PAY="$STAGE_DIR/create_rel.json"
+    CREATE_RESP="$STAGE_DIR/create_rel_resp.json"
+    python3 - "$CREATE_PAY" "$TAG" <<'PYEOF'
+import json, sys
+out, tag = sys.argv[1:]
+with open(out, "w", encoding="utf-8") as f:
+    json.dump({"tag_name": tag, "name": f"LumaLab {tag}", "body": f"Preparing {tag}...", "draft": False, "prerelease": False}, f)
+PYEOF
+    CREATE_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$CREATE_RESP" -w "%{http_code}" \
+        -X POST -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+        --data-binary "@${CREATE_PAY}" "https://api.github.com/repos/${REPO}/releases")"
+    if [ "$CREATE_CODE" != "201" ]; then
+        gh release create "$TAG" --repo "$REPO" --title "LumaLab ${TAG}" --notes "Preparing ${TAG}..." --draft=false
+    fi
+    REL_JSON="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
+    REL_ID="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['id'])" "$REL_JSON")"
 fi
 
-REL_JSON="$(curl -4 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
 UPLOAD_BASE="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['upload_url'].split('{')[0])" "$REL_JSON")"
 
 # Remove stale target asset or leftover .uploading before atomic upload
@@ -187,13 +205,13 @@ for a in d.get("assets", []):
     if a.get("name") in targets:
         print(a["id"])
 PYEOF
-    [ -n "$aid" ] && curl -4 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${aid}" >/dev/null
+    [ -n "$aid" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${aid}" >/dev/null
 done
 
 echo "Uploading ${APK_NAME}.uploading atomically..."
 UPLOAD_TMP="${APK_NAME}.uploading"
 RESP_FILE="$STAGE_DIR/upload_resp.json"
-HTTP_CODE="$(curl -4 --http1.1 -sS -o "$RESP_FILE" -w "%{http_code}" \
+HTTP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$RESP_FILE" -w "%{http_code}" \
     -X POST \
     -H "Authorization: Bearer ${GH_TOKEN}" \
     -H "Accept: application/vnd.github+json" \
@@ -210,7 +228,7 @@ fi
 
 UPLOADED_ASSET_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])" "$RESP_FILE")"
 PATCH_RESP="$STAGE_DIR/rename_resp.json"
-RENAME_CODE="$(curl -4 -sS -o "$PATCH_RESP" -w "%{http_code}" \
+RENAME_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$PATCH_RESP" -w "%{http_code}" \
     -X PATCH \
     -H "Authorization: Bearer ${GH_TOKEN}" \
     -H "Accept: application/vnd.github+json" \
@@ -223,7 +241,7 @@ if [ "$RENAME_CODE" != "200" ]; then
 fi
 
 # Prune stale .lpatch files no longer referenced in delta_manifest.json
-REL_JSON_AFTER="$(curl -4 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
+REL_JSON_AFTER="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
 python3 - "$REL_JSON_AFTER" "$MANIFEST_PATH" <<'PYEOF' | while read -r stale_id; do
 import json, sys
 rel = json.loads(sys.argv[1])
@@ -234,7 +252,7 @@ for a in rel.get("assets", []):
     if name.endswith(".lpatch") and name not in keep:
         print(a["id"])
 PYEOF
-    [ -n "$stale_id" ] && curl -4 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${stale_id}" >/dev/null
+    [ -n "$stale_id" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${stale_id}" >/dev/null
 done
 
 CHECKSUMS_PATH="$STAGE_DIR/checksums.sha256"
@@ -246,7 +264,41 @@ for pf in "$STAGE_DIR"/*.lpatch; do
     [ -f "$pf" ] && UPLOAD_LIST+=("$pf")
 done
 shopt -u nullglob
-gh release upload "$TAG" "${UPLOAD_LIST[@]}" --repo "$REPO" --clobber
+
+# Upload checksums, manifest, and .lpatch files via curl -4 --http1.1 (avoiding gh upload timeouts on Termux)
+REL_JSON_CUR="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
+for fpath in "${UPLOAD_LIST[@]}"; do
+    fname="$(basename "$fpath")"
+    case "$fname" in
+        *.json) ctype="application/json" ;;
+        *.sha256) ctype="text/plain" ;;
+        *) ctype="application/octet-stream" ;;
+    esac
+    python3 - "$REL_JSON_CUR" "$fname" <<'PYEOF' | while read -r old_aid; do
+import json, sys
+d = json.loads(sys.argv[1])
+target = sys.argv[2]
+for a in d.get("assets", []):
+    if a.get("name") == target:
+        print(a["id"])
+PYEOF
+        [ -n "$old_aid" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${old_aid}" >/dev/null
+    done
+    echo "Uploading ${fname} via curl -4 --http1.1..."
+    ASSET_RESP="$STAGE_DIR/upload_${fname}.json"
+    UP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$ASSET_RESP" -w "%{http_code}" \
+        -X POST \
+        -H "Authorization: Bearer ${GH_TOKEN}" \
+        -H "Accept: application/vnd.github+json" \
+        -H "Content-Type: ${ctype}" \
+        --data-binary "@${fpath}" \
+        "${UPLOAD_BASE}?name=${fname}")"
+    if [ "$UP_CODE" != "201" ]; then
+        echo "ERROR: Upload failed for ${fname} (HTTP $UP_CODE):" >&2
+        cat "$ASSET_RESP" >&2
+        exit 1
+    fi
+done
 
 cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
@@ -298,10 +350,31 @@ with open(path, "w", encoding="utf-8") as f:
     f.write(text)
 PYEOF
 
-gh release edit "$TAG" --repo "$REPO" \
-    --title "LumaLab ${TAG} — Smart Delta Patch, 8K Export, Dual Align & Top-Bar Copy/Paste" \
-    --notes-file "$NOTES_FILE" \
-    --latest --draft=false
+REL_EDIT_PAYLOAD="$STAGE_DIR/edit_rel.json"
+REL_EDIT_RESP="$STAGE_DIR/edit_rel_resp.json"
+python3 - "$REL_EDIT_PAYLOAD" "$NOTES_FILE" "$TAG" <<'PYEOF'
+import json, sys
+out_path, notes_path, tag = sys.argv[1:]
+with open(notes_path, "r", encoding="utf-8") as f:
+    body = f.read()
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump({
+        "name": f"LumaLab {tag} — Smart Delta Patch, 8K Export, Dual Align & Top-Bar Copy/Paste",
+        "body": body,
+        "draft": False,
+        "make_latest": "true"
+    }, f)
+PYEOF
+EDIT_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$REL_EDIT_RESP" -w "%{http_code}" \
+    -X PATCH -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+    --data-binary "@${REL_EDIT_PAYLOAD}" \
+    "https://api.github.com/repos/${REPO}/releases/${REL_ID}")"
+if [ "$EDIT_CODE" != "200" ]; then
+    gh release edit "$TAG" --repo "$REPO" \
+        --title "LumaLab ${TAG} — Smart Delta Patch, 8K Export, Dual Align & Top-Bar Copy/Paste" \
+        --notes-file "$NOTES_FILE" \
+        --latest --draft=false
+fi
 
 echo "=== [8/9] GitHub Upload Verified! Exporting APK to Phone Download Folder ==="
 cp -f "$BUILT_APK" "${DOWNLOAD_DIR}/${APK_NAME}"

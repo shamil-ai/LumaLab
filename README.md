@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `23 Dec 2026, 10:14 AM IST` | **Version:** `v1.0.2` | **APK Size:** `164.5 MB` | **SHA-256:** `a70158b9737d…`
+> **Last Updated:** `23 Dec 2026, 10:41 AM IST` | **Version:** `v1.0.2` | **APK Size:** `164.5 MB` | **SHA-256:** `f12ed6347fd8…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -53,16 +53,24 @@ Most mobile design apps lock pro-grade typography, vector paths, and layered exp
 ---
 
 <a name="features"></a>
-## Key Features
+## Key Features & Latest Fixes
 
-- **Liquid Glass Dock & Exact PixelLab Elements Toolbar:** Smooth sliding Liquid Glass tab bubble paired with `#141414` rounded-square tool tiles, exact 6-element vector icons (`stickers`, `import`, `draw`, `shapes`, `bezier`, `arrow`), and PixelLab-exact **4-side Shape edge-resize handles** with proportional corner radius.
-- **12-Button Dual Batch Alignment (`Align Elements` + `Align to Page`):** Vertically scrollable `Rel Pos` bottom panel combining **Canva-style Element-to-Element alignment** (`Left`, `Center`, `Right`, `Top`, `Middle`, `Bottom` within selection bounds) on top with **PixelLab-exact Page alignment** (`Page Left`, `Page Center`, `Page Right`, `Page Top`, `Page Middle`, `Page Bottom`) below, plus single-tap Undo.
-- **Top-Bar Multi-Layer Cross-Project Copy & Paste (`LumaLayerClipboard`):** Copy 1 or multiple layers (with fonts, 3D materials, filters, adjustments, masks, and embedded images) straight from the top toolbar or Layer Drawer 3×3 Batch Grid, switch pages, start a blank canvas, or open another saved project, and tap **Paste** (with live count badge) to re-hydrate and paste atomically.
-- **Proportional High-Resolution Export Up to 8K (`ExportBottomSheet` & `ExportManager`):** Zero aspect-ratio distortion across `Low (0.5x)`, `Default (1x)`, `High (1.5x)`, `2K (2048px)`, `4K / Ultra (4096px)`, `Ultra 4x`, `6K (6144px)`, `8K UHD (7680px)`, and `Custom` with Aspect Ratio Lock (`🔒`), strip-tiled/OOM-safe rendering, CMYK PDF (`DeviceCMYK`), CMYK TIFF, PSD/PSB, EPS, AI, and SVG.
-- **Multilingual GitHub In-App Self-Updater (ML / EN / AR / HI) + Smart Delta Patches + Contact Card:** Byte-exact `LPD1` incremental delta updates (`DeltaApkPatcher`) downloading only changed MBs (saving 75–95% data with automatic full-APK fallback), APK SHA-256 verification, language selector pills (`All`, `മലയാളം`, `English`, `العربية` RTL, `हिन्दी`), SHA-256 verified downloads, and built-in developer update/support contact (`+91 6238986403` via WhatsApp / Telegram / Call).
-- **Universal Unbounded Sliders, Filter+Adjust+Blend Pipeline & Tool Lock:** Deterministic layer compositing (`Erase Color → Emboss → Filters/3D Materials → Layer Adjust → Mask → BlendMode`), alpha-aware Photoshop blend modes, live multi-rule Erase Color with thin white-ringed magnifying loupe, strict outside-canvas tool lock, and English Back confirmation dialogs.
-- **Multi-Layer Batch Combo Edit & 60–120 FPS Gestures:** Focal-stabilized pinch/pan gestures without multi-touch jump or zoom jitter, plus PixelLab-style multi-layer batch Move, Rotate around shared collective bounding-box center, Uniform Group Scale, Batch Align, Duplicate, Opacity, and single-step atomic Undo/Redo.
-- **Full `.plp` Texture Engine, CMYK Support, 60+ Procedural 3D Materials & AI Studio:** PixelLab `.plp` texture import/export with `maintainRatio`, upgraded OpenCV K-means vectorization, **71 procedural 3D Material & Texture styles** across 10 categories (`MetalGlass3DEngine`), and Canva-style AI Image-to-Editable Design for backgrounds and selected image layers.
+- **Top-Left Anchored Resizing (PixelLab-Exact):** Fixed top-left corner anchoring across all layers (`TextLayer`, `ImageLayer`, `ShapeLayer`, stickers, `ArrowLayer`, `BezierLayer`, `DrawingLayer`, `VectorLayer`, and `GroupLayer`), signed flip-scale preservation (`scaleX < 0` / `scaleY < 0`), zero-drift `TEXT_SIZE` (`size`) and `LAYER_SIZE` (`Rel Size`) sliders, opposite-corner/edge anchoring on canvas handles, and baseline-locked Multi-Select Batch `Rel Size` (`batchScaleToFactor`).
+- **Smart Delta Patch Auto-Updater (`DeltaApkPatcher.kt` + `delta_manifest.json`):** Play Store-style `LPD1` ZIP-aware incremental `.lpatch` updates downloading only changed MBs (~4–19 MB instead of the full ~165 MB APK), with SHA-256 verification and automatic full-APK fallback.
+- **Multilingual In-App Update Dialog (`UpdateDialog.kt`):** Supports **English, Malayalam, Arabic (RTL), and Hindi** release notes with language selector pills and clickable developer support actions (`+91 6238986403` — WhatsApp, Telegram, Call).
+- **12-Button Dual Batch Alignment (`Rel Pos`):** Vertically scrollable panel combining top 6 Canva-style **Align Elements (Selection)** buttons with bottom 6 PixelLab-style **Align to Page (Canvas)** buttons under clear subheadings, plus single-tap Undo.
+- **Multi-Page Manager:** Adding a page via `+` always creates a truly blank white page (separate from Duplicate Page), with smooth long-press drag-and-drop page reordering and stable `pageId`-keyed thumbnails.
+- **Top-Bar Cross-Project Copy & Paste (`LumaLayerClipboard.kt`):** Copy 1 or multiple layers from the top bar or Layer Drawer 3×3 Batch Grid and Paste cleanly across pages, blank canvases, or saved projects while preserving fonts, styles, 3D materials, filters, and embedded media.
+- **Partial-Selection Multi-Font Spans & Recent Fonts:** Apply different fonts to individual words or character ranges within a single `TextLayer` (rendered in preview, canvas, 3D/effects, 8K export, save/load, and copy/paste), paired with a persistent `RECENT` fonts tab.
+- **Pro Export Up to 8K (`ExportBottomSheet` & `ExportManager`):** Aspect-ratio-preserving `2K (2048px)`, `4K (4096px)`, `Ultra 4x`, `6K (6144px)`, and `8K UHD (7680px)` presets with Aspect Ratio Lock (`🔒`), OOM-safe rendering, CMYK PDF (`DeviceCMYK`), CMYK TIFF, PSD/PSB, EPS, AI, SVG, and multi-page export.
+- **PixelLab-Exact Tools & UI Polish:**
+  - `Erase Color` multi-rule UI (`Enabled`, `+ / < / (1) / pipette / color / > / -`, `tolerance` `0–70`, `smooth edges` `0–10`, and thin white-ringed magnifying loupe).
+  - **Group (Editable)** vs **Merge (Flatten)** 2-option dialog with full `Ungroup` support.
+  - Persistent horizontal scroll position across bottom toolbars and strict outside-canvas tool lock.
+  - Ultra-thin shadowed white Grid lines and thin Ruler guides with unlimited draggable guides and delete/clear controls.
+  - PixelLab-style Zoom Lock toggle (`🔍`) to prevent accidental pinch-zoom/pan, Layer Drawer Multi-Select auto-clear on `✓`/`✕`, and manual-only 3×3 Batch menu.
+  - **Liquid Glass Dock & 60+ Procedural 3D Materials (`MetalGlass3DEngine.kt`):** Smooth sliding `LiquidGlassTabBar` bubble, exact 6 Elements tiles (`stickers`, `import`, `draw`, `shapes`, `bezier`, `arrow`), 4-side Shape edge-resize handles, and 71 procedural 3D material/texture styles.
+- **Local Crash Reporting (`CrashReportActivity.kt`):** Offline uncaught-exception capture screen with one-tap crash log copy and relaunch (100% local, no invasive permissions or hidden network telemetry).
 
 ---
 
@@ -132,7 +140,7 @@ flowchart TD
 
 <p align="center">
   <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.2%20APK%20(~129%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.2%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
@@ -140,11 +148,14 @@ flowchart TD
 
 | Asset | Size | Direct Download |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.2.apk`** (`arm64-v8a`) | ~129 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk) |
+| 📱 **`LumaLab-v1.0.2.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk) |
+| ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta Patches) | ~4–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
+| 📋 **`delta_manifest.json`** (Patch Manifest) | ~2 KB | [⬇️ Download Manifest](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/delta_manifest.json) |
 | 🔐 **`checksums.sha256`** | 85 B | [⬇️ Download Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/checksums.sha256) |
 | 🗜️ **`Source code (zip)`** | — | [⬇️ Download ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.2.zip) |
 | 🗜️ **`Source code (tar.gz)`** | — | [⬇️ Download TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.2.tar.gz) |
 
+> **Auto-Update:** Existing `v1.0.x` installs automatically check [GitHub Releases](https://github.com/shamil-ai/LumaLab/releases/latest) via `UpdateDialog.kt`, verify SHA-256, and apply `LPD1` Smart Delta `.lpatch` updates when available (with automatic full-APK fallback).  
 > **Need a new feature or update?** Contact developer support on **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403)).
 
 1. Open the [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) section on GitHub.
@@ -167,7 +178,7 @@ flowchart TD
 | **Offline OCR (`tessdata`)** | Trained language data for offline text recognition | ~11 MB |
 | **3D, Stickers & Pro Overlays** | 2048px frames, dividers, flares, halftones, light leaks, 3D materials, text styles & thumbnails | ~30 MB |
 | **Studio Backgrounds & Presets** | Lossless dithered studio backdrops & starter `.lb` templates | ~5 MB |
-| **Total Debug APK / Installed** | Packaged `LumaLab-v1.0.1.apk` / Extracted on-device footprint | **~128 MB APK / ~170 MB installed** |
+| **Total Debug APK / Installed** | Packaged `LumaLab-v1.0.2.apk` / Extracted on-device footprint | **~165 MB APK / ~210 MB installed** |
 
 ---
 
