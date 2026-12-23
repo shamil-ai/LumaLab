@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `23 Dec 2026, 09:04 AM IST` | **Version:** `v1.0.2` | **APK Size:** `164.5 MB` | **SHA-256:** `ae402a5c3feb…`
+> **Last Updated:** `23 Dec 2026, 09:22 AM IST` | **Version:** `v1.0.2` | **APK Size:** `164.5 MB` | **SHA-256:** `cca393270567…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
