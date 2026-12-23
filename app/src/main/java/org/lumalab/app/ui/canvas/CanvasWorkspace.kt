@@ -170,7 +170,7 @@ fun CanvasWorkspace(
     onTransformLayer: (x: Float?, y: Float?, scaleX: Float?, scaleY: Float?, rotation: Float?) -> Unit,
     onUpdateShapeGeometry: (x: Float, y: Float, width: Float, height: Float, cornerRadius: Float, cornerRadiusPercent: Float?) -> Unit = { _, _, _, _, _, _ -> },
     onUpdateTextBox: (width: Float?, fontSize: Float?) -> Unit = { _, _ -> },
-    onCommitTextCornerResize: (x: Float, y: Float, ratio: Float) -> Unit = { _, _, _ -> },
+    onCommitTextCornerResize: (x: Float, y: Float, ratio: Float, anchorCornerIndex: Int) -> Unit = { _, _, _, _ -> },
     onCommitDrawStroke: (DrawStroke) -> Unit,
     isEraseLoupeActive: Boolean = false,
     onConfirmEraseLoupe: (Int) -> Unit = {},
@@ -1549,7 +1549,7 @@ fun CanvasWorkspace(
                                     if (moved && target != null) {
                                         if (mode == ActiveHandle.TEXT_FONT_SIZE && target is TextLayer) {
                                             val ratio = (abs(liveScaleX) / abs(startScaleX).coerceAtLeast(0.001f)).coerceAtLeast(0.03f)
-                                            onCommitTextCornerResize(liveX, liveY, ratio)
+                                            onCommitTextCornerResize(liveX, liveY, ratio, 1)
                                         } else if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer && liveTextWidth > 0f) {
                                             onTransformLayer(liveX, liveY, null, null, null)
                                             onUpdateTextBox(liveTextWidth, null)
@@ -1822,7 +1822,11 @@ fun CanvasWorkspace(
                                     val curCanvas = toCanvas(curScreen)
                                     val curVec = curCanvas - cornerAnchorCanvas
                                     val curProj = (curVec.x * cornerDiagVec.x + curVec.y * cornerDiagVec.y) / cornerDiagLenSq
-                                    val minRatio = maxOf(0.03f, 6f / startFontSize.coerceAtLeast(6f))
+                                    val minScaleRatio = maxOf(
+                                        0.02f / abs(startScaleX).coerceAtLeast(0.02f),
+                                        0.02f / abs(startScaleY).coerceAtLeast(0.02f)
+                                    )
+                                    val minRatio = maxOf(0.03f, 6f / startFontSize.coerceAtLeast(6f), minScaleRatio)
                                     val ratio = (curProj / cornerStartTouchProj).coerceIn(minRatio, 40f)
                                     val nextX = cornerAnchorCanvas.x + (startLayerX - cornerAnchorCanvas.x) * ratio
                                     val nextY = cornerAnchorCanvas.y + (startLayerY - cornerAnchorCanvas.y) * ratio
@@ -1875,7 +1879,11 @@ fun CanvasWorkspace(
                                     val curCanvas = toCanvas(curScreen)
                                     val curVec = curCanvas - cornerAnchorCanvas
                                     val curProj = (curVec.x * cornerDiagVec.x + curVec.y * cornerDiagVec.y) / cornerDiagLenSq
-                                    val minRatio = maxOf(0.02f, 16f / startWidth.coerceAtLeast(16f), 16f / target.height.coerceAtLeast(16f))
+                                    val minScaleRatio = maxOf(
+                                        0.02f / abs(startScaleX).coerceAtLeast(0.02f),
+                                        0.02f / abs(startScaleY).coerceAtLeast(0.02f)
+                                    )
+                                    val minRatio = maxOf(minScaleRatio, 16f / startWidth.coerceAtLeast(16f), 16f / target.height.coerceAtLeast(16f))
                                     val ratio = (curProj / cornerStartTouchProj).coerceIn(minRatio, 30f)
                                     val nextX = cornerAnchorCanvas.x + (startLayerX - cornerAnchorCanvas.x) * ratio
                                     val nextY = cornerAnchorCanvas.y + (startLayerY - cornerAnchorCanvas.y) * ratio
@@ -1956,11 +1964,12 @@ fun CanvasWorkspace(
                                     }
                                     snapVerticalPos = snappedV
                                     snapHorizontalPos = null
-                                    val ratio = (newW / w0).coerceAtLeast(0.02f)
-                                    val shiftLocalX = l0 * (1f - ratio)
+                                    val nextAbsSx = (abs(startScaleX) * (newW / w0)).coerceAtLeast(0.02f)
+                                    val effRatio = nextAbsSx / abs(startScaleX).coerceAtLeast(0.02f)
+                                    val shiftLocalX = l0 * (1f - effRatio)
                                     val nextX = startLayerX + axisXx * shiftLocalX
                                     val nextY = startLayerY + axisXy * shiftLocalX
-                                    val nextScaleX = signX * (abs(startScaleX) * ratio).coerceAtLeast(0.02f)
+                                    val nextScaleX = signX * nextAbsSx
                                     if (liveGestureLayerId == target.id) {
                                         liveX = nextX; liveY = nextY; liveScaleX = nextScaleX
                                     } else {
@@ -2036,11 +2045,12 @@ fun CanvasWorkspace(
                                     }
                                     snapVerticalPos = snappedV
                                     snapHorizontalPos = null
-                                    val ratio = (newW / w0).coerceAtLeast(0.02f)
-                                    val shiftLocalX = r0 * (1f - ratio)
+                                    val nextAbsSx = (abs(startScaleX) * (newW / w0)).coerceAtLeast(0.02f)
+                                    val effRatio = nextAbsSx / abs(startScaleX).coerceAtLeast(0.02f)
+                                    val shiftLocalX = r0 * (1f - effRatio)
                                     val nextX = startLayerX + axisXx * shiftLocalX
                                     val nextY = startLayerY + axisXy * shiftLocalX
-                                    val nextScaleX = signX * (abs(startScaleX) * ratio).coerceAtLeast(0.02f)
+                                    val nextScaleX = signX * nextAbsSx
                                     if (liveGestureLayerId == target.id) {
                                         liveX = nextX; liveY = nextY; liveScaleX = nextScaleX
                                     } else {
@@ -2116,11 +2126,12 @@ fun CanvasWorkspace(
                                     }
                                     snapVerticalPos = null
                                     snapHorizontalPos = snappedH
-                                    val ratio = (newH / h0).coerceAtLeast(0.02f)
-                                    val shiftLocalY = t0 * (1f - ratio)
+                                    val nextAbsSy = (abs(startScaleY) * (newH / h0)).coerceAtLeast(0.02f)
+                                    val effRatio = nextAbsSy / abs(startScaleY).coerceAtLeast(0.02f)
+                                    val shiftLocalY = t0 * (1f - effRatio)
                                     val nextX = startLayerX + axisYx * shiftLocalY
                                     val nextY = startLayerY + axisYy * shiftLocalY
-                                    val nextScaleY = signY * (abs(startScaleY) * ratio).coerceAtLeast(0.02f)
+                                    val nextScaleY = signY * nextAbsSy
                                     if (liveGestureLayerId == target.id) {
                                         liveX = nextX; liveY = nextY; liveScaleY = nextScaleY
                                     } else {
@@ -2441,7 +2452,7 @@ fun CanvasWorkspace(
                             if (moved && target != null && liveGestureLayerId == target.id) {
                                 if (mode == ActiveHandle.TEXT_FONT_SIZE && target is TextLayer) {
                                     val ratio = (abs(liveScaleX) / abs(startScaleX).coerceAtLeast(0.001f)).coerceAtLeast(0.03f)
-                                    onCommitTextCornerResize(liveX, liveY, ratio)
+                                    onCommitTextCornerResize(liveX, liveY, ratio, 1)
                                 } else if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer && liveTextWidth > 0f) {
                                     onTransformLayer(liveX, liveY, null, null, null)
                                     onUpdateTextBox(liveTextWidth, null)
@@ -4084,8 +4095,8 @@ private fun transformLiveProjectForGroupOrLayer(
                     l.withTransform(
                         x = liveX + rotX,
                         y = liveY + rotY,
-                        scaleX = (l.scaleX * rsx).coerceAtLeast(0.02f),
-                        scaleY = (l.scaleY * rsy).coerceAtLeast(0.02f),
+                        scaleX = CanvasRenderer.clampSignedScale(l.scaleX * rsx),
+                        scaleY = CanvasRenderer.clampSignedScale(l.scaleY * rsy),
                         rotation = l.rotation + dRot
                     )
                 }

@@ -1317,6 +1317,7 @@ fun PixelLabBatchBottomBar(
     onSwitchMode: (BatchToolMode) -> Unit,
     onMove: (dx: Float, dy: Float) -> Unit,
     onScale: (scaleFactor: Float) -> Unit,
+    onScaleTotal: ((totalScaleFactor: Float) -> Unit)? = null,
     onRotate: (deltaDeg: Float) -> Unit,
     onAlignElements: (h: Float?, v: Float?) -> Unit = { _, _ -> },
     onAlignRelative: (h: Float?, v: Float?) -> Unit,
@@ -1454,7 +1455,9 @@ fun PixelLabBatchBottomBar(
                             val safeNext = nextPct.coerceAtLeast(1f)
                             val ratio = safeNext / scalePct.coerceAtLeast(1f)
                             scalePct = safeNext
-                            if (abs(ratio - 1f) > 0.0005f) {
+                            if (onScaleTotal != null) {
+                                onScaleTotal(safeNext / 100f)
+                            } else if (abs(ratio - 1f) > 0.0005f) {
                                 onScale(ratio)
                             }
                         }

@@ -851,7 +851,7 @@ fun LumaLabScreen(
                             vm.updateSelectedShapeGeometry(x, y, w, h, cr, crPct, recordHistory = false)
                         },
                         onUpdateTextBox = { w, fs -> vm.updateSelectedTextBox(w, fs, recordHistory = false) },
-                        onCommitTextCornerResize = { x, y, ratio -> vm.commitTextCornerResize(x, y, ratio) },
+                        onCommitTextCornerResize = { x, y, ratio, anchorIdx -> vm.commitTextCornerResize(x, y, ratio, anchorIdx) },
                         onCommitDrawStroke = { vm.commitDrawStroke(it) },
                         isEraseLoupeActive = ui.isEraseLoupeActive,
                         onConfirmEraseLoupe = { picked -> vm.applyEraseLoupeColor(ui.eraseLoupeRuleIndex, picked) },
@@ -936,60 +936,10 @@ fun LumaLabScreen(
                         }
                     }
 
-                    SlideOutLayerDrawer(
-                        visible = ui.isLayerDrawerOpen && !ui.isFullscreenMode && ui.batchToolMode == BatchToolMode.NONE,
-                        layers = project.layers,
-                        selectedLayerId = project.selectedLayerId,
-                        multiSelectedIds = ui.multiSelectedIds,
-                        isMultiSelectMode = ui.isMultiSelectMode,
-                        isBatchMenuExpanded = ui.isBatchMenuExpanded,
-                        onEnterMultiSelect = { vm.enterMultiSelectMode() },
-                        onExitMultiSelect = { vm.exitMultiSelectMode() },
-                        onToggleBatchMenu = { vm.toggleBatchMenuExpanded() },
-                        onUpdateMultiSelectedIds = { vm.setMultiSelectedLayerIds(it) },
-                        onOpenBatchTool = { vm.openBatchTool(it) },
-                        onSelectLayer = { vm.selectLayer(it) },
-                        onToggleVisibility = { vm.toggleLayerVisibility(it) },
-                        onToggleLock = { vm.toggleLayerLock(it) },
-                        onToggleClippingMask = { vm.toggleLayerClippingMask(it) },
-                        onDuplicateLayer = { vm.duplicateLayer(it) },
-                        onOpenLayerSize = { lid ->
-                            val target = project.layers.firstOrNull { it.id == lid }
-                            val key = if (target is TextLayer) ToolKey.TEXT_SIZE else ToolKey.LAYER_SIZE
-                            vm.openToolForLayer(lid, key)
-                        },
-                        onOpenLayerRotate = { lid ->
-                            val target = project.layers.firstOrNull { it.id == lid }
-                            val key = if (target is TextLayer) ToolKey.TEXT_ROTATE else ToolKey.LAYER_ROTATE
-                            vm.openToolForLayer(lid, key)
-                        },
-                        onDeleteLayer = { vm.deleteLayer(it) },
-                        onBringToFront = { vm.bringToFront(it) },
-                        onSendToBack = { vm.sendToBack(it) },
-                        onMoveLayerOrder = { from, to -> vm.moveLayerOrder(from, to) },
-                        onReorderLayerWithParent = { lid, toIdx, pid -> vm.reorderLayerWithParent(lid, toIdx, pid) },
-                        onGroupLayers = { ids -> vm.groupSelectedLayers(ids) },
-                        onMergeLayers = { ids -> vm.mergeLayers(ids) },
-                        onEditInsideGroup = { gid -> vm.selectChildInsideGroup(gid) },
-                        onBatchDelete = { ids -> vm.batchDeleteLayers(ids) },
-                        onBatchMove = { ids, dx, dy, rec -> vm.batchMoveLayers(ids, dx, dy, rec) },
-                        onBatchScale = { ids, f, rec -> vm.batchScaleLayers(ids, f, rec) },
-                        onBatchRotate = { ids, deg, rec -> vm.batchRotateLayers(ids, deg, rec) },
-                        onBatchAlignRelative = { ids, h, v -> vm.batchAlignRelative(ids, h, v) },
-                        onBatchToggleVisibility = { ids -> vm.batchToggleVisibility(ids) },
-                        onBatchToggleLock = { ids -> vm.batchToggleLock(ids) },
-                        onBatchDuplicate = { ids -> vm.batchDuplicateLayers(ids) },
-                        onBatchCopyToClipboard = { ids -> vm.copySelectedToClipboard(ids) },
-                        onBatchOpacity = { ids, op, rec -> vm.batchUpdateOpacity(ids, op, rec) },
-                        onBeginGesture = { vm.beginGestureBatch() },
-                        onEndGesture = { vm.endGestureBatch() },
-                        onCreateGroup = { ids -> vm.createGroup(ids) },
-                        onToggleGroupExpanded = { gid -> vm.toggleGroupExpanded(gid) },
-                        onUngroupLayer = { gid -> vm.ungroupLayer(gid) },
-                        onRenameLayer = { lid, name -> vm.renameLayer(lid, name) },
-                        onMoveLayerToGroup = { lid, gid -> vm.moveLayerToGroup(lid, gid) },
-                        onUpdateLayerBlendMode = { lid, bm -> vm.updateLayerBlendMode(lid, bm) },
-                        onUpdateLayerOpacity = { lid, op, rec -> vm.updateLayerOpacity(lid, op, rec) },
+                    LumaLayerDrawerHost(
+                        vm = vm,
+                        project = project,
+                        ui = ui,
                         modifier = Modifier.align(Alignment.TopStart)
                     )
                 }
@@ -1040,21 +990,11 @@ fun LumaLabScreen(
 
                 // 4. PIXELLAB NON-BLOCKING LIVE BATCH BAR OR BOTTOM 5-TAB LIQUID GLASS DOCK
                 if (!ui.isFullscreenMode && ui.batchToolMode != BatchToolMode.NONE) {
-                    PixelLabBatchBottomBar(
-                        mode = ui.batchToolMode,
-                        layers = project.layers,
-                        selectedIds = ui.multiSelectedIds,
-                        onSwitchMode = { vm.switchBatchTool(it) },
-                        onMove = { dx, dy -> vm.batchMoveLayers(ui.multiSelectedIds, dx, dy, recordHistory = false) },
-                        onScale = { factor -> vm.batchScaleLayers(ui.multiSelectedIds, factor, recordHistory = false) },
-                        onRotate = { deg -> vm.batchRotateLayers(ui.multiSelectedIds, deg, recordHistory = false) },
-                        onAlignElements = { h, v -> vm.batchAlignElements(ui.multiSelectedIds, h, v, recordHistory = false) },
-                        onAlignRelative = { h, v -> vm.batchAlignRelative(ui.multiSelectedIds, h, v, recordHistory = false) },
-                        onOpacity = { op -> vm.batchUpdateOpacity(ui.multiSelectedIds, op, recordHistory = false) },
-                        canUndoStep = canUndoBatchAlign,
-                        onUndoStep = { vm.undoBatchAlignStep() },
-                        onConfirm = { vm.commitBatchTool() },
-                        onCancel = { vm.cancelBatchTool() },
+                    LumaBatchBarHost(
+                        vm = vm,
+                        project = project,
+                        ui = ui,
+                        canUndoBatchAlign = canUndoBatchAlign,
                         modifier = Modifier.zIndex(25f)
                     )
                 } else if (!ui.isFullscreenMode) {
@@ -1922,6 +1862,99 @@ private fun MultiPageRail(
             }
         }
     }
+}
+
+@Composable
+private fun LumaLayerDrawerHost(
+    vm: LumaViewModel,
+    project: ProjectState,
+    ui: LumaUiState,
+    modifier: Modifier = Modifier
+) {
+    SlideOutLayerDrawer(
+        visible = ui.isLayerDrawerOpen && !ui.isFullscreenMode && ui.batchToolMode == BatchToolMode.NONE,
+        layers = project.layers,
+        selectedLayerId = project.selectedLayerId,
+        multiSelectedIds = ui.multiSelectedIds,
+        isMultiSelectMode = ui.isMultiSelectMode,
+        isBatchMenuExpanded = ui.isBatchMenuExpanded,
+        onEnterMultiSelect = { vm.enterMultiSelectMode() },
+        onExitMultiSelect = { vm.exitMultiSelectMode() },
+        onToggleBatchMenu = { vm.toggleBatchMenuExpanded() },
+        onUpdateMultiSelectedIds = { vm.setMultiSelectedLayerIds(it) },
+        onOpenBatchTool = { vm.openBatchTool(it) },
+        onSelectLayer = { vm.selectLayer(it) },
+        onToggleVisibility = { vm.toggleLayerVisibility(it) },
+        onToggleLock = { vm.toggleLayerLock(it) },
+        onToggleClippingMask = { vm.toggleLayerClippingMask(it) },
+        onDuplicateLayer = { vm.duplicateLayer(it) },
+        onOpenLayerSize = { lid ->
+            val target = project.layers.firstOrNull { it.id == lid }
+            val key = if (target is TextLayer) ToolKey.TEXT_SIZE else ToolKey.LAYER_SIZE
+            vm.openToolForLayer(lid, key)
+        },
+        onOpenLayerRotate = { lid ->
+            val target = project.layers.firstOrNull { it.id == lid }
+            val key = if (target is TextLayer) ToolKey.TEXT_ROTATE else ToolKey.LAYER_ROTATE
+            vm.openToolForLayer(lid, key)
+        },
+        onDeleteLayer = { vm.deleteLayer(it) },
+        onBringToFront = { vm.bringToFront(it) },
+        onSendToBack = { vm.sendToBack(it) },
+        onMoveLayerOrder = { from, to -> vm.moveLayerOrder(from, to) },
+        onReorderLayerWithParent = { lid, toIdx, pid -> vm.reorderLayerWithParent(lid, toIdx, pid) },
+        onGroupLayers = { ids -> vm.groupSelectedLayers(ids) },
+        onMergeLayers = { ids -> vm.mergeLayers(ids) },
+        onEditInsideGroup = { gid -> vm.selectChildInsideGroup(gid) },
+        onBatchDelete = { ids -> vm.batchDeleteLayers(ids) },
+        onBatchMove = { ids, dx, dy, rec -> vm.batchMoveLayers(ids, dx, dy, rec) },
+        onBatchScale = { ids, f, rec -> vm.batchScaleLayers(ids, f, rec) },
+        onBatchRotate = { ids, deg, rec -> vm.batchRotateLayers(ids, deg, rec) },
+        onBatchAlignRelative = { ids, h, v -> vm.batchAlignRelative(ids, h, v) },
+        onBatchToggleVisibility = { ids -> vm.batchToggleVisibility(ids) },
+        onBatchToggleLock = { ids -> vm.batchToggleLock(ids) },
+        onBatchDuplicate = { ids -> vm.batchDuplicateLayers(ids) },
+        onBatchCopyToClipboard = { ids -> vm.copySelectedToClipboard(ids) },
+        onBatchOpacity = { ids, op, rec -> vm.batchUpdateOpacity(ids, op, rec) },
+        onBeginGesture = { vm.beginGestureBatch() },
+        onEndGesture = { vm.endGestureBatch() },
+        onCreateGroup = { ids -> vm.createGroup(ids) },
+        onToggleGroupExpanded = { gid -> vm.toggleGroupExpanded(gid) },
+        onUngroupLayer = { gid -> vm.ungroupLayer(gid) },
+        onRenameLayer = { lid, name -> vm.renameLayer(lid, name) },
+        onMoveLayerToGroup = { lid, gid -> vm.moveLayerToGroup(lid, gid) },
+        onUpdateLayerBlendMode = { lid, bm -> vm.updateLayerBlendMode(lid, bm) },
+        onUpdateLayerOpacity = { lid, op, rec -> vm.updateLayerOpacity(lid, op, rec) },
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun LumaBatchBarHost(
+    vm: LumaViewModel,
+    project: ProjectState,
+    ui: LumaUiState,
+    canUndoBatchAlign: Boolean,
+    modifier: Modifier = Modifier
+) {
+    PixelLabBatchBottomBar(
+        mode = ui.batchToolMode,
+        layers = project.layers,
+        selectedIds = ui.multiSelectedIds,
+        onSwitchMode = { vm.switchBatchTool(it) },
+        onMove = { dx, dy -> vm.batchMoveLayers(ui.multiSelectedIds, dx, dy, recordHistory = false) },
+        onScale = { factor -> vm.batchScaleLayers(ui.multiSelectedIds, factor, recordHistory = false) },
+        onScaleTotal = { factor -> vm.batchScaleToFactor(ui.multiSelectedIds, factor, recordHistory = false) },
+        onRotate = { deg -> vm.batchRotateLayers(ui.multiSelectedIds, deg, recordHistory = false) },
+        onAlignElements = { h, v -> vm.batchAlignElements(ui.multiSelectedIds, h, v, recordHistory = false) },
+        onAlignRelative = { h, v -> vm.batchAlignRelative(ui.multiSelectedIds, h, v, recordHistory = false) },
+        onOpacity = { op -> vm.batchUpdateOpacity(ui.multiSelectedIds, op, recordHistory = false) },
+        canUndoStep = canUndoBatchAlign,
+        onUndoStep = { vm.undoBatchAlignStep() },
+        onConfirm = { vm.commitBatchTool() },
+        onCancel = { vm.cancelBatchTool() },
+        modifier = modifier
+    )
 }
 
 @Composable

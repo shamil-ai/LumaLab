@@ -2290,12 +2290,19 @@ private fun ToolParameterContent(
             PixelLabSlider("size", effFs.coerceIn(6f, maxSliderFs), 6f..maxSliderFs, "${effFs.roundToInt()}", nudgeStep = 1f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { nextFsRaw ->
                 val nextFs = nextFsRaw.coerceAtLeast(6f)
                 val ratio = if (textLayer.fontSize > 1f) nextFs / textLayer.fontSize else 1f
+                val nextSx = CanvasRenderer.clampSignedScale(textLayer.scaleX * ratio)
+                val nextSy = CanvasRenderer.clampSignedScale(textLayer.scaleY * ratio)
+                val (nextX, nextY) = CanvasRenderer.computeTopLeftAnchoredPosition(
+                    layer = textLayer,
+                    newScaleX = nextSx,
+                    newScaleY = nextSy
+                )
                 onUpdateLiveTransform(
                     textLayer.id,
-                    textLayer.x,
-                    textLayer.y,
-                    textLayer.scaleX * ratio,
-                    textLayer.scaleY * ratio,
+                    nextX,
+                    nextY,
+                    nextSx,
+                    nextSy,
                     textLayer.rotation,
                     nextFs
                 )
@@ -3455,51 +3462,39 @@ private fun ToolParameterContent(
             val cw = project.canvasWidth.toFloat().coerceAtLeast(1f)
             val ch = project.canvasHeight.toFloat().coerceAtLeast(1f)
             val baseW = selected.width.coerceAtLeast(1f)
-            val baseH = selected.height.coerceAtLeast(1f)
-            if (selected !is GroupLayer) {
-                val live = liveTransform?.takeIf { it.layerId == selected.id }
-                val effScaleX = live?.scaleX ?: selected.scaleX
-                val effScaleY = live?.scaleY ?: selected.scaleY
-                val curWPct = ((baseW * effScaleX) / cw * 100f).coerceAtLeast(1f)
-                val curHPct = ((baseH * effScaleY) / ch * 100f).coerceAtLeast(1f)
-                val isSliderIdle = live == null
-                val maxWPct = remember(selected.id, isSliderIdle) { maxOf(100f, curWPct * 1.4f) }
-                val maxHPct = remember(selected.id, isSliderIdle) { maxOf(100f, curHPct * 1.4f) }
-                PixelLabToggleRow("maintain ratio", maintainRatio) { maintainRatio = it }
-                PixelLabSlider("width", curWPct, 1f..maxWPct, "${curWPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { wPct ->
-                    val targetW = (wPct / 100f) * cw
-                    val sx = (targetW / baseW).coerceAtLeast(0.02f)
-                    val scaleRatio = (selected.scaleY / selected.scaleX.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
-                    val sy = if (maintainRatio) (sx * scaleRatio).coerceAtLeast(0.02f) else effScaleY
-                    onUpdateLiveTransform(selected.id, selected.x, selected.y, sx, sy, selected.rotation, null)
-                }
-                PixelLabSlider("height", curHPct, 1f..maxHPct, "${curHPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { hPct ->
-                    val targetH = (hPct / 100f) * ch
-                    val sy = (targetH / baseH).coerceAtLeast(0.02f)
-                    val scaleRatio = (selected.scaleX / selected.scaleY.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
-                    val sx = if (maintainRatio) (sy * scaleRatio).coerceAtLeast(0.02f) else effScaleX
-                    onUpdateLiveTransform(selected.id, selected.x, selected.y, sx, sy, selected.rotation, null)
-                }
-            } else {
-                val curWPct = ((baseW * selected.scaleX) / cw * 100f).coerceAtLeast(1f)
-                val curHPct = ((baseH * selected.scaleY) / ch * 100f).coerceAtLeast(1f)
-                val maxWPct = maxOf(100f, curWPct * 1.4f)
-                val maxHPct = maxOf(100f, curHPct * 1.4f)
-                PixelLabToggleRow("maintain ratio", maintainRatio) { maintainRatio = it }
-                PixelLabSlider("width", curWPct, 1f..maxWPct, "${curWPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) { wPct ->
-                    val targetW = (wPct / 100f) * cw
-                    val sx = (targetW / baseW).coerceAtLeast(0.02f)
-                    val scaleRatio = (selected.scaleY / selected.scaleX.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
-                    val sy = if (maintainRatio) (sx * scaleRatio).coerceAtLeast(0.02f) else selected.scaleY
-                    onBeginGesture(); onUpdateTransform(null, null, sx, sy, null, false)
-                }
-                PixelLabSlider("height", curHPct, 1f..maxHPct, "${curHPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onEndGesture) { hPct ->
-                    val targetH = (hPct / 100f) * ch
-                    val sy = (targetH / baseH).coerceAtLeast(0.02f)
-                    val scaleRatio = (selected.scaleX / selected.scaleY.coerceAtLeast(0.02f)).coerceIn(0.05f, 20f)
-                    val sx = if (maintainRatio) (sy * scaleRatio).coerceAtLeast(0.02f) else selected.scaleX
-                    onBeginGesture(); onUpdateTransform(null, null, sx, sy, null, false)
-                }
+            val baseH = (if (selected is TextLayer) maxOf(selected.height, CanvasRenderer.measureTextLayerHeight(selected)) else selected.height).coerceAtLeast(1f)
+            val signX = if (selected.scaleX < 0f) -1f else 1f
+            val signY = if (selected.scaleY < 0f) -1f else 1f
+            val live = liveTransform?.takeIf { it.layerId == selected.id }
+            val effScaleX = live?.scaleX ?: selected.scaleX
+            val effScaleY = live?.scaleY ?: selected.scaleY
+            val curWPct = ((baseW * abs(effScaleX)) / cw * 100f).coerceAtLeast(1f)
+            val curHPct = ((baseH * abs(effScaleY)) / ch * 100f).coerceAtLeast(1f)
+            val isSliderIdle = live == null
+            val maxWPct = remember(selected.id, isSliderIdle) { maxOf(100f, curWPct * 1.4f) }
+            val maxHPct = remember(selected.id, isSliderIdle) { maxOf(100f, curHPct * 1.4f) }
+            PixelLabToggleRow("maintain ratio", maintainRatio) { maintainRatio = it }
+            PixelLabSlider("width", curWPct, 1f..maxWPct, "${curWPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { wPct ->
+                val targetW = (wPct / 100f) * cw
+                val nextAbsSx = (targetW / baseW).coerceAtLeast(0.02f)
+                val sx = signX * nextAbsSx
+                val absBaseSx = abs(selected.scaleX).coerceAtLeast(0.02f)
+                val absBaseSy = abs(selected.scaleY).coerceAtLeast(0.02f)
+                val scaleRatio = (absBaseSy / absBaseSx).coerceIn(0.05f, 20f)
+                val sy = if (maintainRatio) signY * (nextAbsSx * scaleRatio).coerceAtLeast(0.02f) else effScaleY
+                val (nextX, nextY) = CanvasRenderer.computeTopLeftAnchoredPosition(selected, sx, sy)
+                onUpdateLiveTransform(selected.id, nextX, nextY, sx, sy, selected.rotation, null)
+            }
+            PixelLabSlider("height", curHPct, 1f..maxHPct, "${curHPct.roundToInt()}%", resetValue = 100f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { hPct ->
+                val targetH = (hPct / 100f) * ch
+                val nextAbsSy = (targetH / baseH).coerceAtLeast(0.02f)
+                val sy = signY * nextAbsSy
+                val absBaseSx = abs(selected.scaleX).coerceAtLeast(0.02f)
+                val absBaseSy = abs(selected.scaleY).coerceAtLeast(0.02f)
+                val scaleRatio = (absBaseSx / absBaseSy).coerceIn(0.05f, 20f)
+                val sx = if (maintainRatio) signX * (nextAbsSy * scaleRatio).coerceAtLeast(0.02f) else effScaleX
+                val (nextX, nextY) = CanvasRenderer.computeTopLeftAnchoredPosition(selected, sx, sy)
+                onUpdateLiveTransform(selected.id, nextX, nextY, sx, sy, selected.rotation, null)
             }
         }
         ToolKey.LAYER_POSITION -> if (selected != null) {

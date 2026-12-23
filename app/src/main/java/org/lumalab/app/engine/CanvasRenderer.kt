@@ -1943,6 +1943,52 @@ object CanvasRenderer {
         return RectF(minX, minY, maxX, maxY)
     }
 
+    /** Clamps scale magnitude to `>= minMag` while preserving horizontal/vertical flip sign. */
+    fun clampSignedScale(scale: Float, minMag: Float = 0.02f): Float {
+        val safe = if (scale.isFinite()) scale else 1f
+        return if (safe < 0f) -abs(safe).coerceAtLeast(minMag) else safe.coerceAtLeast(minMag)
+    }
+
+    /**
+     * Computes `(x, y)` for [layer] scaled to `(newScaleX, newScaleY)` so its visual Top-Left
+     * corner remains locked at its exact pre-resize world-space canvas coordinates (even when rotated or flipped).
+     */
+    fun computeTopLeftAnchoredPosition(
+        layer: CanvasLayer,
+        newScaleX: Float,
+        newScaleY: Float,
+        rotationDeg: Float = layer.rotation
+    ): Pair<Float, Float> {
+        val local = computeLocalTightBounds(layer)
+        val oldL = minOf(local.left * layer.scaleX, local.right * layer.scaleX)
+        val oldT = minOf(local.top * layer.scaleY, local.bottom * layer.scaleY)
+        val newL = minOf(local.left * newScaleX, local.right * newScaleX)
+        val newT = minOf(local.top * newScaleY, local.bottom * newScaleY)
+        val dxLocal = oldL - newL
+        val dyLocal = oldT - newT
+        val rad = Math.toRadians(rotationDeg.toDouble())
+        val cs = cos(rad).toFloat()
+        val sn = sin(rad).toFloat()
+        return (layer.x + dxLocal * cs - dyLocal * sn) to (layer.y + dxLocal * sn + dyLocal * cs)
+    }
+
+    /**
+     * Shifts [newLayerAtOldPos] so its world-space tight corner [anchorCornerIndex]
+     * (`0=TL, 1=TR, 2=BR, 3=BL`) matches [oldLayer]'s exact world-space corner.
+     */
+    fun computeCornerAnchoredPositionAfterResize(
+        oldLayer: CanvasLayer,
+        newLayerAtOldPos: CanvasLayer,
+        anchorCornerIndex: Int = 0
+    ): Pair<Float, Float> {
+        val oldCorners = computeWorldTightCorners(oldLayer)
+        val newCorners = computeWorldTightCorners(newLayerAtOldPos)
+        val idx = anchorCornerIndex.coerceIn(0, 3)
+        val dx = oldCorners[idx].x - newCorners[idx].x
+        val dy = oldCorners[idx].y - newCorners[idx].y
+        return (newLayerAtOldPos.x + dx) to (newLayerAtOldPos.y + dy)
+    }
+
     private fun isOpaqueImageHit(layer: ImageLayer, localX: Float, localY: Float): Boolean {
         val bmp = BitmapUtils.getCachedBitmap(layer.imagePath, BitmapUtils.MAX_PREVIEW_DIM, allowSyncDecode = false)
             ?: return true // Fallback to box hit while bitmap is still loading

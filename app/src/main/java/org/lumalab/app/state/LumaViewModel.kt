@@ -249,8 +249,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             layerId = layerId,
             x = x,
             y = y,
-            scaleX = scaleX.coerceAtLeast(0.02f),
-            scaleY = scaleY.coerceAtLeast(0.02f),
+            scaleX = CanvasRenderer.clampSignedScale(scaleX),
+            scaleY = CanvasRenderer.clampSignedScale(scaleY),
             rotation = rotation,
             pendingTextFontSize = pendingTextFontSize
         )
@@ -263,7 +263,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             beginGestureBatch()
             if (lt.pendingTextFontSize != null && target is TextLayer) {
                 val ratio = if (target.fontSize > 1f) lt.pendingTextFontSize / target.fontSize else 1f
-                commitTextCornerResize(lt.x, lt.y, ratio)
+                commitTextCornerResize(lt.x, lt.y, ratio, anchorCornerIndex = 0)
             } else {
                 updateSelectedLayerTransform(lt.x, lt.y, lt.scaleX, lt.scaleY, lt.rotation, recordHistory = false)
             }
@@ -1064,6 +1064,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val batchAlignStepSnapshots = ArrayDeque<ProjectState>()
     private val _canUndoBatchAlign = MutableStateFlow(false)
     val canUndoBatchAlign: StateFlow<Boolean> = _canUndoBatchAlign.asStateFlow()
+    private var batchScaleBaselineLayers: List<CanvasLayer>? = null
 
     fun openBatchTool(mode: BatchToolMode) {
         val ids = _ui.value.multiSelectedIds
@@ -1072,6 +1073,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         batchAlignStepSnapshots.clear()
+        batchScaleBaselineLayers = null
         _canUndoBatchAlign.value = false
         beginGestureBatch()
         _ui.update {
@@ -1085,17 +1087,20 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchBatchTool(mode: BatchToolMode) {
+        batchScaleBaselineLayers = null
         _ui.update { it.copy(batchToolMode = mode) }
     }
 
     fun undoBatchAlignStep() {
         val prev = batchAlignStepSnapshots.removeLastOrNull() ?: return
+        batchScaleBaselineLayers = null
         _canUndoBatchAlign.value = batchAlignStepSnapshots.isNotEmpty()
         _project.value = prev
     }
 
     fun commitBatchTool() {
         batchAlignStepSnapshots.clear()
+        batchScaleBaselineLayers = null
         _canUndoBatchAlign.value = false
         endGestureBatch()
         _ui.update {
@@ -1110,6 +1115,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelBatchTool() {
         batchAlignStepSnapshots.clear()
+        batchScaleBaselineLayers = null
         _canUndoBatchAlign.value = false
         val snap = gestureSnapshot
         gestureSnapshot = null
@@ -1327,15 +1333,20 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val targetW = if (width != null) width else (l.width * fsRatio)
                         val nextW = maxOf(targetW, minWordW, 48f)
                         val updated = temp.copy(width = nextW)
-                        val measuredH = CanvasRenderer.measureTextLayerHeight(updated)
-                        updated.copy(height = measuredH)
+                        val measured = updated.copy(height = CanvasRenderer.measureTextLayerHeight(updated))
+                        if (fontSize != null) {
+                            val (ax, ay) = CanvasRenderer.computeCornerAnchoredPositionAfterResize(l, measured, anchorCornerIndex = 0)
+                            measured.copy(x = ax, y = ay)
+                        } else {
+                            measured
+                        }
                     } else l
                 }
             )
         }
     }
 
-    fun commitTextCornerResize(x: Float, y: Float, ratio: Float) {
+    fun commitTextCornerResize(x: Float, y: Float, ratio: Float, anchorCornerIndex: Int = 0) {
         val id = _project.value.selectedLayerId ?: return
         val safeRatio = if (ratio.isFinite() && ratio > 0.01f) ratio else 1f
         commitProjectChange(recordHistory = false) { state ->
@@ -1346,8 +1357,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val actualRatio = if (l.fontSize > 0.5f) nextFs / l.fontSize else safeRatio
                         val rawW = (l.width * actualRatio).coerceAtLeast(48f)
                         val updated = l.copy(
-                            x = x,
-                            y = y,
                             fontSize = nextFs,
                             width = rawW,
                             paddingH = l.paddingH * actualRatio,
@@ -1361,8 +1370,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         // Clamp width to widest single word (never unwrap multi-line wraps, never break words into 1-letter lines)
                         val finalW = maxOf(rawW, CanvasRenderer.measureMinWordWidth(updated))
-                        val measured = updated.copy(width = finalW)
-                        measured.copy(height = CanvasRenderer.measureTextLayerHeight(measured))
+                        val measured = updated.copy(width = finalW).let { m ->
+                            m.copy(height = CanvasRenderer.measureTextLayerHeight(m))
+                        }
+                        val (anchoredX, anchoredY) = CanvasRenderer.computeCornerAnchoredPositionAfterResize(
+                            oldLayer = l,
+                            newLayerAtOldPos = measured,
+                            anchorCornerIndex = anchorCornerIndex
+                        )
+                        measured.copy(x = anchoredX, y = anchoredY)
                     } else l
                 }
             )
@@ -2103,11 +2119,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             if (target is GroupLayer) {
                 val nextX = x ?: target.x
                 val nextY = y ?: target.y
-                val nextSx = (scaleX ?: target.scaleX).coerceAtLeast(0.02f)
-                val nextSy = (scaleY ?: target.scaleY).coerceAtLeast(0.02f)
+                val nextSx = CanvasRenderer.clampSignedScale(scaleX ?: target.scaleX)
+                val nextSy = CanvasRenderer.clampSignedScale(scaleY ?: target.scaleY)
                 val nextRot = rotation ?: target.rotation
-                val dx = nextX - target.x
-                val dy = nextY - target.y
                 val rsx = if (kotlin.math.abs(target.scaleX) > 0.001f) nextSx / target.scaleX else 1f
                 val rsy = if (kotlin.math.abs(target.scaleY) > 0.001f) nextSy / target.scaleY else 1f
                 val dRot = nextRot - target.rotation
@@ -2129,8 +2143,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 l.withTransform(
                                     x = nextX + rotX,
                                     y = nextY + rotY,
-                                    scaleX = (l.scaleX * rsx).coerceAtLeast(0.02f),
-                                    scaleY = (l.scaleY * rsy).coerceAtLeast(0.02f),
+                                    scaleX = CanvasRenderer.clampSignedScale(l.scaleX * rsx),
+                                    scaleY = CanvasRenderer.clampSignedScale(l.scaleY * rsy),
                                     rotation = l.rotation + dRot
                                 )
                             }
@@ -2145,8 +2159,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     l.withTransform(
                         x = x ?: l.x,
                         y = y ?: l.y,
-                        scaleX = (scaleX ?: l.scaleX).coerceAtLeast(0.02f),
-                        scaleY = (scaleY ?: l.scaleY).coerceAtLeast(0.02f),
+                        scaleX = CanvasRenderer.clampSignedScale(scaleX ?: l.scaleX),
+                        scaleY = CanvasRenderer.clampSignedScale(scaleY ?: l.scaleY),
                         rotation = rotation ?: l.rotation
                     )
                 } else l
@@ -2712,28 +2726,66 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         return ((minX + maxX) * 0.5f) to ((minY + maxY) * 0.5f)
     }
 
+    private fun computeCollectiveTopLeft(layers: List<CanvasLayer>, layerIds: Set<String>): Pair<Float, Float>? {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        for (l in layers) {
+            if (l.id !in layerIds || l.isLocked || l is GroupLayer) continue
+            val aabb = CanvasRenderer.computeWorldTightAabb(l)
+            if (aabb.left < minX) minX = aabb.left
+            if (aabb.top < minY) minY = aabb.top
+        }
+        if (!minX.isFinite() || !minY.isFinite()) return null
+        return minX to minY
+    }
+
+    private fun applyBatchTopLeftScale(
+        sourceLayers: List<CanvasLayer>,
+        layerIds: Set<String>,
+        scaleFactor: Float
+    ): List<CanvasLayer> {
+        val anchor = computeCollectiveTopLeft(sourceLayers, layerIds) ?: return sourceLayers
+        val ax = anchor.first
+        val ay = anchor.second
+        var minFactor = 0.01f
+        var maxFactor = 30f
+        for (l in sourceLayers) {
+            if (l.id !in layerIds || l.isLocked || l is GroupLayer) continue
+            val sxMag = abs(l.scaleX).coerceAtLeast(0.02f)
+            val syMag = abs(l.scaleY).coerceAtLeast(0.02f)
+            minFactor = maxOf(minFactor, 0.02f / sxMag, 0.02f / syMag)
+            maxFactor = minOf(maxFactor, 20f / sxMag, 20f / syMag)
+        }
+        val effFactor = scaleFactor.coerceIn(minFactor, maxOf(minFactor, maxFactor))
+        return sourceLayers.map { l ->
+            if (l.id in layerIds && !l.isLocked && l !is GroupLayer) {
+                val nx = ax + (l.x - ax) * effFactor
+                val ny = ay + (l.y - ay) * effFactor
+                val sxSign = if (l.scaleX < 0f) -1f else 1f
+                val sySign = if (l.scaleY < 0f) -1f else 1f
+                l.withTransform(
+                    x = nx,
+                    y = ny,
+                    scaleX = sxSign * abs(l.scaleX) * effFactor,
+                    scaleY = sySign * abs(l.scaleY) * effFactor
+                )
+            } else l
+        }
+    }
+
     fun batchScaleLayers(layerIds: Set<String>, scaleFactor: Float, recordHistory: Boolean = true) {
         if (layerIds.isEmpty() || !scaleFactor.isFinite() || scaleFactor <= 0.01f) return
         commitProjectChange(recordHistory = recordHistory) { state ->
-            val center = computeCollectiveCenter(state.layers, layerIds) ?: return@commitProjectChange state
-            val cx = center.first
-            val cy = center.second
-            state.copy(
-                layers = state.layers.map { l ->
-                    if (l.id in layerIds && !l.isLocked && l !is GroupLayer) {
-                        val nx = cx + (l.x - cx) * scaleFactor
-                        val ny = cy + (l.y - cy) * scaleFactor
-                        val sxSign = if (l.scaleX < 0f) -1f else 1f
-                        val sySign = if (l.scaleY < 0f) -1f else 1f
-                        l.withTransform(
-                            x = nx,
-                            y = ny,
-                            scaleX = sxSign * (abs(l.scaleX) * scaleFactor).coerceIn(0.08f, 12f),
-                            scaleY = sySign * (abs(l.scaleY) * scaleFactor).coerceIn(0.08f, 12f)
-                        )
-                    } else l
-                }
-            )
+            state.copy(layers = applyBatchTopLeftScale(state.layers, layerIds, scaleFactor))
+        }
+    }
+
+    /** Scales selected batch layers from the captured entry baseline to avoid cumulative float drift. */
+    fun batchScaleToFactor(layerIds: Set<String>, totalScaleFactor: Float, recordHistory: Boolean = false) {
+        if (layerIds.isEmpty() || !totalScaleFactor.isFinite() || totalScaleFactor <= 0.01f) return
+        val baseline = batchScaleBaselineLayers ?: _project.value.layers.also { batchScaleBaselineLayers = it }
+        commitProjectChange(recordHistory = recordHistory) { state ->
+            state.copy(layers = applyBatchTopLeftScale(baseline, layerIds, totalScaleFactor))
         }
     }
 
