@@ -280,7 +280,7 @@ done
 echo "Uploading ${APK_NAME}.uploading atomically..."
 UPLOAD_TMP="${APK_NAME}.uploading"
 RESP_FILE="$STAGE_DIR/upload_resp.json"
-HTTP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 --max-time 300 --speed-limit 1024 --speed-time 45 -sS -o "$RESP_FILE" -w "%{http_code}" \
+HTTP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 3600 --speed-limit 1024 --speed-time 60 -sS -o "$RESP_FILE" -w "%{http_code}" \
     -X POST \
     -H "Authorization: Bearer ${GH_TOKEN}" \
     -H "Accept: application/vnd.github+json" \
