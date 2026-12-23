@@ -280,12 +280,13 @@ done
 echo "Uploading ${APK_NAME}.uploading atomically..."
 UPLOAD_TMP="${APK_NAME}.uploading"
 RESP_FILE="$STAGE_DIR/upload_resp.json"
-HTTP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 45 -sS -o "$RESP_FILE" -w "%{http_code}" \
+HTTP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 --max-time 300 --speed-limit 1024 --speed-time 45 -sS -o "$RESP_FILE" -w "%{http_code}" \
     -X POST \
     -H "Authorization: Bearer ${GH_TOKEN}" \
     -H "Accept: application/vnd.github+json" \
     -H "Content-Type: application/vnd.android.package-archive" \
-    --data-binary "@${BUILT_APK}" \
+    -H "Expect:" \
+    -T "${BUILT_APK}" \
     "${UPLOAD_BASE}?name=${UPLOAD_TMP}")"
 
 echo "GitHub APK upload HTTP status: $HTTP_CODE"
@@ -368,11 +369,12 @@ PYEOF
     done
     echo "Uploading ${fname} via curl -4 --http1.1..."
     ASSET_RESP="$STAGE_DIR/upload_${fname}.json"
-    UP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 45 -sS -o "$ASSET_RESP" -w "%{http_code}" \
+    UP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 --max-time 120 --speed-limit 1024 --speed-time 45 -sS -o "$ASSET_RESP" -w "%{http_code}" \
         -X POST \
         -H "Authorization: Bearer ${GH_TOKEN}" \
         -H "Accept: application/vnd.github+json" \
         -H "Content-Type: ${ctype}" \
+        -H "Expect:" \
         --data-binary "@${fpath}" \
         "${UPLOAD_BASE}?name=${fname}")"
     echo "GitHub upload HTTP status for ${fname}: ${UP_CODE}"
