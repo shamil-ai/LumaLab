@@ -1,4 +1,5 @@
 package org.lumalab.app.ui.components
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -378,6 +379,7 @@ fun BottomGlassDock(
             ui.activeTool != ToolKey.NONE -> {
                 val expandedMaxHeight = when (ui.activeTool) {
                     ToolKey.TEXT_FORMAT -> 445.dp
+                    ToolKey.LAYER_LINK -> 285.dp
                     ToolKey.TEXT_ALIGN,
                     ToolKey.LAYER_RELATIVE_POS,
                     ToolKey.TEXT_FILTER,
@@ -415,6 +417,7 @@ fun BottomGlassDock(
                                 ),
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
+                            key(selectedLayer?.id ?: "bg", ui.activeTool) {
                             ToolParameterContent(
                                 tool = ui.activeTool,
                                 ui = ui,
@@ -463,6 +466,7 @@ fun BottomGlassDock(
                                 onClearFilterBrush = onClearFilterBrush,
                         onAddCustomSticker = onAddCustomSticker
                     )
+                            }
                         }
                     },
                     rightContent = {
@@ -1726,6 +1730,7 @@ private fun TextToolsStrip(
             ToolStripButton("to back", R.drawable.pl_controls_object_back, onClick = onToBack)
             ToolStripButton("position", R.drawable.pl_controls_position, activeTool == ToolKey.LAYER_POSITION) { onToggleTool(ToolKey.LAYER_POSITION) }
             ToolStripButton("rel pos", R.drawable.pl_controls_relative_position, activeTool == ToolKey.LAYER_RELATIVE_POS) { onToggleTool(ToolKey.LAYER_RELATIVE_POS) }
+            ToolStripVectorButton("link", LumaLabIcons.Link, activeTool == ToolKey.LAYER_LINK || !selectedText.linkUrl.isNullOrBlank()) { onToggleTool(ToolKey.LAYER_LINK) }
             ToolStripButton("size", R.drawable.pl_controls_size, activeTool == ToolKey.TEXT_SIZE) { onToggleTool(ToolKey.TEXT_SIZE) }
             ToolStripButton("padding", R.drawable.pl_controls_text_padding, activeTool == ToolKey.TEXT_PADDING) { onToggleTool(ToolKey.TEXT_PADDING) }
             ToolStripButton("color", R.drawable.pl_controls_color, activeTool == ToolKey.TEXT_COLOR) { onToggleTool(ToolKey.TEXT_COLOR) }
@@ -1825,6 +1830,7 @@ private fun ElementToolsStrip(
             ToolStripButton("rel size", R.drawable.pl_controls_relative_size, activeTool == ToolKey.LAYER_SIZE) { onToggleTool(ToolKey.LAYER_SIZE) }
             ToolStripButton("opacity", R.drawable.pl_controls_opacity, activeTool == ToolKey.LAYER_OPACITY) { onToggleTool(ToolKey.LAYER_OPACITY) }
             ToolStripButton("rotate", R.drawable.pl_controls_rotate, activeTool == ToolKey.LAYER_ROTATE) { onToggleTool(ToolKey.LAYER_ROTATE) }
+            ToolStripVectorButton("link", LumaLabIcons.Link, activeTool == ToolKey.LAYER_LINK || !selectedLayer.linkUrl.isNullOrBlank()) { onToggleTool(ToolKey.LAYER_LINK) }
         } else if (!isElementSelected) {
             // Exact Tab 3 unselected order: stickers, import, draw, shapes, bezier, arrow
             ElementTileButton(
@@ -1906,6 +1912,7 @@ private fun ElementToolsStrip(
                 }
             }
             ToolStripButton("rel size", R.drawable.pl_controls_relative_size, activeTool == ToolKey.LAYER_SIZE) { onToggleTool(ToolKey.LAYER_SIZE) }
+            ToolStripVectorButton("link", LumaLabIcons.Link, activeTool == ToolKey.LAYER_LINK || !selectedLayer.linkUrl.isNullOrBlank()) { onToggleTool(ToolKey.LAYER_LINK) }
             if (selectedLayer is ShapeLayer || selectedLayer is BezierLayer || selectedLayer is ArrowLayer || selectedLayer is VectorLayer) {
                 ToolStripButton("color", R.drawable.pl_controls_color, activeTool == ToolKey.LAYER_COLOR) { onToggleTool(ToolKey.LAYER_COLOR) }
             } else if (selectedLayer is ImageLayer) {
@@ -3578,6 +3585,15 @@ private fun ToolParameterContent(
                 }
             }
         }
+        ToolKey.LAYER_LINK -> if (selected != null) {
+            LayerLinkDrawerContent(
+                layer = selected,
+                onUpdateLink = { newUrl ->
+                    onUpdateLayer(false) { l -> l.withCommon(linkUrl = newUrl) }
+                },
+                onApplyDone = onApplyToolDrawer
+            )
+        }
         ToolKey.BG_COLOR -> {
             val bgColor = (project.background as? CanvasBackground.SolidColor)?.color ?: 0xFF000000.toInt()
             val bgGrad = (project.background as? CanvasBackground.Gradient)?.config
@@ -4109,6 +4125,217 @@ private fun ArrowEditorDrawerContent(
 
         PixelLabSlider("opacity", layer.opacity * 100f, 5f..100f, "${(layer.opacity * 100).roundToInt()}%", onValueChangeFinished = onEndGesture) { op ->
             onBeginGesture(); onUpdateArrow { it.copy(opacity = op / 100f) }
+        }
+    }
+}
+
+@Composable
+private fun LayerLinkDrawerContent(
+    layer: CanvasLayer,
+    onUpdateLink: (String?) -> Unit,
+    onApplyDone: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var urlDraft by remember(layer.id) { mutableStateOf(layer.linkUrl.orEmpty()) }
+
+    fun normalizeLink(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase(java.util.Locale.US)
+        return when {
+            lower.startsWith("https://") ||
+                lower.startsWith("http://") ||
+                lower.startsWith("mailto:") ||
+                lower.startsWith("tel:") ||
+                lower.startsWith("whatsapp:") -> trimmed
+            else -> "https://$trimmed"
+        }
+    }
+
+    fun applyPrefix(prefix: String) {
+        val cur = urlDraft.trim()
+        val next = when {
+            cur.isEmpty() -> prefix
+            cur.lowercase(java.util.Locale.US).startsWith(prefix.lowercase(java.util.Locale.US)) -> cur
+            prefix == "https://wa.me/" -> {
+                val digits = cur.filter { it.isDigit() }
+                if (digits.isNotEmpty() && cur.all { it.isDigit() || it == '+' || it == ' ' || it == '-' }) {
+                    "https://wa.me/$digits"
+                } else {
+                    "https://wa.me/${cur.removePrefix("https://").removePrefix("http://")}"
+                }
+            }
+            else -> prefix + cur.removePrefix("https://").removePrefix("http://").removePrefix("tel:").removePrefix("mailto:")
+        }
+        urlDraft = next
+        onUpdateLink(normalizeLink(next))
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = LumaLabIcons.Link,
+                    contentDescription = null,
+                    tint = Color(0xFF38BDF8),
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "Layer Link (Clickable in PDF)",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Text(
+                text = layer.name.take(18),
+                color = Color(0xFF94A3B8),
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF12141B))
+                .border(1.dp, Color(0xFF2B3242), RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 9.dp)
+        ) {
+            if (urlDraft.isEmpty()) {
+                Text(
+                    text = "https://wa.me/91... or https://example.com",
+                    color = Color(0xFF64748B),
+                    fontSize = 12.sp
+                )
+            }
+            androidx.compose.foundation.text.BasicTextField(
+                value = urlDraft,
+                onValueChange = { next ->
+                    urlDraft = next
+                    onUpdateLink(normalizeLink(next))
+                },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = Color.White,
+                    fontSize = 12.sp
+                ),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF38BDF8)),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(
+                "https://" to "https://",
+                "WhatsApp (wa.me)" to "https://wa.me/",
+                "Call (tel:)" to "tel:",
+                "Email (mailto:)" to "mailto:"
+            ).forEach { (label, prefix) ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF1E2430))
+                        .border(1.dp, Color(0xFF30384A), RoundedCornerShape(6.dp))
+                        .clickable { applyPrefix(prefix) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(label, color = Color(0xFFCBD5E1), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF1B2B44))
+                    .border(1.dp, Color(0xFF2680EB), RoundedCornerShape(6.dp))
+                    .clickable {
+                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                        if (pasted.isNotEmpty()) {
+                            urlDraft = pasted
+                            onUpdateLink(normalizeLink(pasted))
+                        } else {
+                            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text("Paste", color = Color(0xFF93C5FD), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val normalizedPreview = normalizeLink(urlDraft)
+            if (normalizedPreview != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF162538))
+                        .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(6.dp))
+                        .clickable {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(normalizedPreview))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.onFailure {
+                                Toast.makeText(context, "Cannot open link", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("Test Link", color = Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (!layer.linkUrl.isNullOrBlank() || urlDraft.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF3B151B))
+                        .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(6.dp))
+                        .clickable {
+                            urlDraft = ""
+                            onUpdateLink(null)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("Remove Link", color = Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF2680EB))
+                    .clickable {
+                        val norm = normalizeLink(urlDraft)
+                        urlDraft = norm.orEmpty()
+                        onUpdateLink(norm)
+                        onApplyDone()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text("Apply ✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }

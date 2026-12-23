@@ -130,6 +130,8 @@ fun SlideOutLayerDrawer(
     onMoveLayerOrder: (fromIndex: Int, toIndex: Int) -> Unit,
     onReorderLayerWithParent: (layerId: String, targetActualIndex: Int, newParentGroupId: String?) -> Unit = { _, _, _ -> },
     onGroupLayers: (Set<String>) -> Unit = {},
+    onAddLayersToGroup: (Set<String>, String) -> Unit = { _, _ -> },
+    onRemoveFromFolder: (String) -> Unit = {},
     onMergeLayers: (Set<String>) -> Unit,
     onEditInsideGroup: (String) -> Unit = {},
     onBatchDelete: (Set<String>) -> Unit,
@@ -155,17 +157,22 @@ fun SlideOutLayerDrawer(
 ) {
     val context = LocalContext.current
     var showMergeConfirm by remember { mutableStateOf(false) }
+    var showFolderActionDialog by remember { mutableStateOf(false) }
     var showMultiBackConfirm by remember { mutableStateOf(false) }
     var renameTargetLayer by remember { mutableStateOf<CanvasLayer?>(null) }
     var renameLayerText by remember { mutableStateOf("") }
     var showRenameBackConfirm by remember { mutableStateOf(false) }
     var showBlendMenu by remember { mutableStateOf(false) }
+    val expandedGroupState = remember { mutableStateMapOf<String, Boolean>() }
 
     BackHandler(enabled = visible && (isMultiSelectMode || isBatchMenuExpanded)) {
         showMultiBackConfirm = true
     }
 
     val layerMap = remember(layers) { layers.associateBy { it.id } }
+    val validMultiIds by remember(multiSelectedIds, layerMap) {
+        derivedStateOf { multiSelectedIds.filter { layerMap.containsKey(it) }.toSet() }
+    }
     val layerIndexMap = remember(layers) {
         HashMap<String, Int>(layers.size).apply {
             layers.forEachIndexed { idx, l -> put(l.id, idx) }
@@ -179,7 +186,8 @@ fun SlideOutLayerDrawer(
         layers.firstOrNull { it.id == selectedLayerId }
     }
 
-    val displayRows = remember(layers, layerMap) {
+    val expandedSnapshot = expandedGroupState.toMap()
+    val displayRows = remember(layers, layerMap, expandedSnapshot) {
         val out = ArrayList<Pair<CanvasLayer, Int>>(layers.size)
         val visited = HashSet<String>(layers.size)
         val childrenByParent = HashMap<String?, MutableList<CanvasLayer>>()
@@ -192,7 +200,7 @@ fun SlideOutLayerDrawer(
             for (child in children) {
                 if (!visited.add(child.id)) continue
                 out.add(child to depth)
-                if (child is GroupLayer && child.isExpanded) {
+                if (child is GroupLayer && (expandedSnapshot[child.id] ?: child.isExpanded)) {
                     emitChildren(child.id, depth + 1)
                 }
             }
@@ -243,37 +251,61 @@ fun SlideOutLayerDrawer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isMultiSelectMode) "Select (${multiSelectedIds.size})" else "Layers (${layers.size})",
+                            text = if (isMultiSelectMode) "Select (${validMultiIds.size})" else "Layers (${layers.size})",
                             color = Color.White,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
                         )
                         if (isMultiSelectMode) {
-                            val hasValidMulti = multiSelectedIds.any { layerMap.containsKey(it) }
+                            val hasValidMulti = validMultiIds.isNotEmpty()
+                            val allSelected = layers.isNotEmpty() && validMultiIds.size == layers.size
                             Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (hasValidMulti) Color(0xFF162B4D) else Color(0xFF222227))
-                                    .border(1.dp, if (hasValidMulti) LumaColors.AccentBlue else Color(0xFF33333B), RoundedCornerShape(4.dp))
-                                    .clickable {
-                                        guardSelection { ids -> onBatchCopyToClipboard(ids) }
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = LumaLabIcons.Copy,
-                                    contentDescription = "Copy",
-                                    tint = if (hasValidMulti) Color(0xFF93C5FD) else Color(0xFF94A3B8),
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = "Copy",
-                                    color = if (hasValidMulti) Color.White else Color(0xFF94A3B8),
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xFF222227))
+                                        .border(1.dp, Color(0xFF3A3A44), RoundedCornerShape(4.dp))
+                                        .clickable(enabled = layers.isNotEmpty()) {
+                                            if (allSelected) onUpdateMultiSelectedIds(emptySet())
+                                            else onUpdateMultiSelectedIds(layers.map { it.id }.toSet())
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (allSelected) "Clear" else "All",
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (hasValidMulti) Color(0xFF162B4D) else Color(0xFF222227))
+                                        .border(1.dp, if (hasValidMulti) LumaColors.AccentBlue else Color(0xFF33333B), RoundedCornerShape(4.dp))
+                                        .clickable {
+                                            guardSelection { ids -> onBatchCopyToClipboard(ids) }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = LumaLabIcons.Copy,
+                                        contentDescription = "Copy",
+                                        tint = if (hasValidMulti) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "Copy",
+                                        color = if (hasValidMulti) Color.White else Color(0xFF94A3B8),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         } else if (selectedLayer != null) {
                             Box {
@@ -397,18 +429,23 @@ fun SlideOutLayerDrawer(
                         ) { (layer, depth) ->
                             val actualIndex = layerIndexMap[layer.id] ?: 0
                             val isSelected = layer.id == selectedLayerId
-                            val isChecked = layer.id in multiSelectedIds
+                            val isChecked = layer.id in validMultiIds
                             val canClip = actualIndex > 0 && layer !is GroupLayer
                             val effVisible = LayerGroupUtils.isEffectivelyVisible(layer, layerMap)
                             val effLocked = LayerGroupUtils.isEffectivelyLocked(layer, layerMap)
                             val groupChildCount = if (layer is GroupLayer) {
                                 layers.count { it.parentGroupId == layer.id }
                             } else 0
+                            val isGroupExpanded = if (layer is GroupLayer) {
+                                expandedGroupState[layer.id] ?: layer.isExpanded
+                            } else false
 
                             PixelLabLayerRow(
                                 layer = layer,
+                                allLayers = layers,
                                 depth = depth,
                                 groupChildCount = groupChildCount,
+                                isGroupExpanded = isGroupExpanded,
                                 availableGroups = allGroups,
                                 canClipToBelow = canClip,
                                 isSelected = isSelected,
@@ -418,13 +455,19 @@ fun SlideOutLayerDrawer(
                                 isChecked = isChecked,
                                 rowHeightPx = rowHeightPx,
                                 onToggleCheck = {
-                                    val next = if (isChecked) multiSelectedIds - layer.id else multiSelectedIds + layer.id
+                                    val next = if (isChecked) validMultiIds - layer.id else validMultiIds + layer.id
                                     onUpdateMultiSelectedIds(next)
                                 },
                                 onSelect = { onSelectLayer(layer.id) },
-                                onToggleGroupExpanded = { onToggleGroupExpanded(layer.id) },
+                                onToggleGroupExpanded = {
+                                    if (layer is GroupLayer) {
+                                        expandedGroupState[layer.id] = !isGroupExpanded
+                                        onToggleGroupExpanded(layer.id)
+                                    }
+                                },
                                 onUngroup = { onUngroupLayer(layer.id) },
                                 onEditInsideGroup = { onEditInsideGroup(layer.id) },
+                                onRemoveFromFolder = { onRemoveFromFolder(layer.id) },
                                 onRequestRename = {
                                     renameTargetLayer = layer
                                     renameLayerText = layer.name
@@ -602,31 +645,67 @@ fun SlideOutLayerDrawer(
                         )
                     }
                 } else {
-                    // Exact PixelLab 3-Button Multi-Select Footer: Exit (☑) | Merge ([⇄]) | Batch Edit
+                    // 5-Action Compact Multi-Select Footer: Done | Delete | Folder | Merge | Batch
+                    val validCount = validMultiIds.size
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .height(48.dp)
                             .background(Color(0xFF151518))
-                            .padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // 1. Exit Multi-Select
-                        DrawerBottomVectorBtn(
+                        // 1. Done / Exit Multi-Select
+                        MultiBarCompactBtn(
                             icon = LumaLabIcons.Check,
-                            desc = "Exit Multi-Select",
-                            tint = LumaColors.AccentBlue
+                            label = "Done",
+                            tint = Color(0xFF60A5FA),
+                            modifier = Modifier.weight(1f)
                         ) {
                             onExitMultiSelect()
                         }
 
-                        // 2. Merge Selected (with PixelLab confirmation dialog)
-                        val validCount = multiSelectedIds.count { layerMap.containsKey(it) }
-                        DrawerBottomIconBtn(
+                        // 2. Delete Selected
+                        MultiBarCompactResBtn(
+                            resId = R.drawable.pl_controls_delete,
+                            label = "Delete",
+                            tint = if (validCount >= 1) Color(0xFFEF4444) else LumaColors.TextMuted,
+                            enabled = validCount >= 1,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            guardSelection { ids ->
+                                onBatchDelete(ids)
+                                onExitMultiSelect()
+                            }
+                        }
+
+                        // 3. Dedicated Folder / Group Box
+                        MultiBarCompactBtn(
+                            icon = LumaLabIcons.FolderIcon,
+                            label = "Folder",
+                            tint = if (validCount >= 1) Color(0xFFFBBF24) else LumaColors.TextMuted,
+                            enabled = validCount >= 1,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            guardSelection { ids ->
+                                val selectedGroups = ids.mapNotNull { layerMap[it] as? GroupLayer }
+                                val otherGroups = allGroups.filter { it.id !in ids }
+                                if (selectedGroups.isEmpty() && otherGroups.isEmpty()) {
+                                    onGroupLayers(ids)
+                                } else {
+                                    showFolderActionDialog = true
+                                }
+                            }
+                        }
+
+                        // 4. Merge (Flatten)
+                        MultiBarCompactResBtn(
                             resId = R.drawable.pl_layers_select_merge,
-                            desc = "Merge Selected",
-                            tint = if (validCount >= 2) Color.White else LumaColors.TextMuted
+                            label = "Merge",
+                            tint = if (validCount >= 2) Color.White else LumaColors.TextMuted,
+                            enabled = validCount >= 1,
+                            modifier = Modifier.weight(1f)
                         ) {
                             when {
                                 validCount == 0 -> Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
@@ -635,42 +714,18 @@ fun SlideOutLayerDrawer(
                             }
                         }
 
-                        // 3. Batch Edit Toolbar Toggle
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(if (isBatchMenuExpanded) Color(0xFF1D2A3D) else Color(0xFF222228))
-                                .border(
-                                    1.dp,
-                                    if (isBatchMenuExpanded) LumaColors.AccentBlue else Color(0xFF34343D),
-                                    RoundedCornerShape(5.dp)
-                                )
-                                .clickable {
-                                    if (validCount == 0) {
-                                        Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        onToggleBatchMenu()
-                                    }
-                                }
-                                .padding(horizontal = 9.dp, vertical = 5.dp),
-                            contentAlignment = Alignment.Center
+                        // 5. Batch Edit Toolbar Toggle (manual open only)
+                        MultiBarCompactBtn(
+                            icon = LumaLabIcons.GridView,
+                            label = "Batch",
+                            tint = if (isBatchMenuExpanded) Color(0xFF60A5FA) else Color.White,
+                            activeBg = isBatchMenuExpanded,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                PixelLabIcon(
-                                    resId = R.drawable.pl_controls_edit,
-                                    contentDescription = "Batch Edit",
-                                    tint = if (isBatchMenuExpanded) LumaColors.AccentBlue else Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Batch",
-                                    color = if (isBatchMenuExpanded) LumaColors.AccentBlue else Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            if (validCount == 0) {
+                                Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                onToggleBatchMenu()
                             }
                         }
                     }
@@ -680,11 +735,14 @@ fun SlideOutLayerDrawer(
         }
     }
 
-    if (showMergeConfirm) {
-        val selectedTargets = multiSelectedIds.filter { layerMap.containsKey(it) }.toSet()
+    if (showFolderActionDialog) {
+        val selectedTargets = validMultiIds
+        val selectedGroups = selectedTargets.mapNotNull { layerMap[it] as? GroupLayer }
+        val otherGroups = allGroups.filter { it.id !in selectedTargets }
+        val targetExistingGroups = (selectedGroups + otherGroups).distinctBy { it.id }
         Dialog(
-            onDismissRequest = { showMergeConfirm = false },
-            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
+            onDismissRequest = { showFolderActionDialog = false },
+            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true)
         ) {
             Column(
                 modifier = Modifier
@@ -701,77 +759,177 @@ fun SlideOutLayerDrawer(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Group or Merge Layers",
+                        text = "Folder / Group Box",
                         color = Color.White,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${selectedTargets.size} layers selected",
+                        text = "${selectedTargets.size} selected",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.5.sp
+                    )
+                }
+
+                // If an existing group + other layers are selected, highlight Add to <GroupName> first!
+                val primaryTargetGroup = selectedGroups.firstOrNull()?.takeIf { gid ->
+                    selectedTargets.any { it != gid.id }
+                }
+                val addTargets = if (primaryTargetGroup != null) listOf(primaryTargetGroup) + targetExistingGroups.filter { it.id != primaryTargetGroup.id } else targetExistingGroups
+
+                if (addTargets.isNotEmpty() && selectedTargets.any { tid -> addTargets.any { it.id != tid } }) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        addTargets.forEach { grp ->
+                            val movable = selectedTargets.filter { it != grp.id }.toSet()
+                            if (movable.isNotEmpty()) {
+                                val childCount = layers.count { it.parentGroupId == grp.id }
+                                val grpLabel = grp.name.ifBlank { "Folder ($childCount)" }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (grp.id == primaryTargetGroup?.id) Color(0xFF162B4D) else Color(0xFF1B1F2A))
+                                        .border(
+                                            1.dp,
+                                            if (grp.id == primaryTargetGroup?.id) Color(0xFF2196F3) else Color(0xFF334155),
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable {
+                                            showFolderActionDialog = false
+                                            expandedGroupState[grp.id] = true
+                                            onAddLayersToGroup(movable, grp.id)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = LumaLabIcons.FolderOpen,
+                                        contentDescription = "Add to Folder",
+                                        tint = Color(0xFFFBBF24),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Add to \"$grpLabel\"",
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Move ${movable.size} item(s) into this folder (keeps exact position)",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Create New Folder option
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1A2233))
+                        .border(1.2.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                        .clickable {
+                            showFolderActionDialog = false
+                            onGroupLayers(selectedTargets)
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = LumaLabIcons.FolderIcon,
+                        contentDescription = "Create New Folder",
+                        tint = Color(0xFF60A5FA),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Create New Folder",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Wrap ${selectedTargets.size} item(s) into a new editable Folder Box",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 10.5.sp
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = { showFolderActionDialog = false }) {
+                        Text("Cancel", color = Color(0xFF94A3B8), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMergeConfirm) {
+        val selectedTargets = validMultiIds
+        Dialog(
+            onDismissRequest = { showMergeConfirm = false },
+            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF14161D))
+                    .border(1.dp, Color(0xFF2D3342), RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Merge (Flatten) Layers?",
+                        color = Color.White,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${selectedTargets.size} layers",
                         color = Color(0xFF94A3B8),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
 
-                // Option Card 1 — Group (Editable)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF162B4D))
-                        .border(1.2.dp, LumaColors.AccentBlue, RoundedCornerShape(10.dp))
-                        .clickable {
-                            showMergeConfirm = false
-                            onExitMultiSelect()
-                            if (selectedTargets.size >= 2) {
-                                onGroupLayers(selectedTargets)
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0x332680EB)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LumaLabIcons.GroupWorkspaces,
-                            contentDescription = "Group",
-                            tint = Color(0xFF60A5FA),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "Group (Editable)",
-                            color = Color.White,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Move, scale & adjust together as one group. Can edit or ungroup anytime.",
-                            color = Color(0xFFCBD5E1),
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp
-                        )
-                    }
-                }
+                Text(
+                    text = "This permanently combines the selected layers into one flat image layer. Use the Folder button instead if you want to keep layers editable.",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 12.sp,
+                    lineHeight = 16.5.sp
+                )
 
-                // Option Card 2 — Merge (Flatten)
+                // Merge (Flatten) Confirm Card
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1C1E26))
-                        .border(1.dp, Color(0xFF323644), RoundedCornerShape(10.dp))
+                        .background(Color(0xFF251A1C))
+                        .border(1.2.dp, Color(0xFFEF4444), RoundedCornerShape(10.dp))
                         .clickable {
                             showMergeConfirm = false
                             onExitMultiSelect()
@@ -787,13 +945,13 @@ fun SlideOutLayerDrawer(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF282B36)),
+                            .background(Color(0x33EF4444)),
                         contentAlignment = Alignment.Center
                     ) {
                         PixelLabIcon(
                             resId = R.drawable.pl_layers_select_merge,
                             contentDescription = "Merge",
-                            tint = Color(0xFFE2E8F0),
+                            tint = Color(0xFFFCA5A5),
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -808,7 +966,7 @@ fun SlideOutLayerDrawer(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Combine selected layers permanently into one image.",
+                            text = "Flatten ${selectedTargets.size} layers into a single bitmap.",
                             color = Color(0xFF94A3B8),
                             fontSize = 11.sp,
                             lineHeight = 14.sp
@@ -908,8 +1066,10 @@ fun SlideOutLayerDrawer(
 @Composable
 private fun PixelLabLayerRow(
     layer: CanvasLayer,
+    allLayers: List<CanvasLayer>,
     depth: Int,
     groupChildCount: Int,
+    isGroupExpanded: Boolean,
     availableGroups: List<GroupLayer>,
     canClipToBelow: Boolean,
     isSelected: Boolean,
@@ -923,6 +1083,7 @@ private fun PixelLabLayerRow(
     onToggleGroupExpanded: () -> Unit,
     onUngroup: () -> Unit,
     onEditInsideGroup: () -> Unit,
+    onRemoveFromFolder: () -> Unit,
     onRequestRename: () -> Unit,
     onMoveToGroup: (String?) -> Unit,
     onToggleVisibility: () -> Unit,
@@ -936,7 +1097,15 @@ private fun PixelLabLayerRow(
     onToBack: () -> Unit,
     onDragStep: (Int) -> Unit
 ) {
-    val thumbKey = remember(layer) {
+    val groupDescKey = remember(layer, allLayers) {
+        if (layer is GroupLayer) {
+            val descIds = LayerGroupUtils.collectDescendantIds(layer.id, allLayers)
+            allLayers.filter { it.id in descIds }.joinToString("|") {
+                "${it.id}:${it.isVisible}:${it.opacity}:${it.x.toInt()}:${it.y.toInt()}:${it.scaleX}:${it.scaleY}:${it.rotation}"
+            }
+        } else ""
+    }
+    val thumbKey = remember(layer, groupDescKey) {
         when (layer) {
             is ImageLayer -> "img_${layer.id}_${layer.imagePath}_${layer.cropRect.hashCode()}_${layer.colorOverlay}_${layer.adjustments.hashCode()}_${layer.psFilter.hashCode()}_${layer.eraseColorEnabled}"
             is TextLayer -> "txt_${layer.id}_${layer.text.hashCode()}_${layer.fontKey}_${layer.color}_${layer.gradient?.hashCode()}_${layer.isBold}_${layer.isItalic}"
@@ -945,14 +1114,18 @@ private fun PixelLabLayerRow(
             is DrawingLayer -> "drw_${layer.id}_${layer.strokes.size}"
             is BezierLayer -> "bez_${layer.id}_${layer.nodes.size}_${layer.fillColor}_${layer.pathText}"
             is ArrowLayer -> "arr_${layer.id}_${layer.headStyle}_${layer.tailStyle}_${layer.fillColor}"
-            is GroupLayer -> "grp_${layer.id}"
+            is GroupLayer -> "grp_${layer.id}_${groupDescKey.hashCode()}"
         }
     }
     val thumbBitmap by produceState<ImageBitmap?>(
-        initialValue = if (layer is GroupLayer || layer is TextLayer) null else LayerThumbCache.get(thumbKey),
+        initialValue = if (layer is TextLayer) null else LayerThumbCache.get(thumbKey),
         key1 = thumbKey
     ) {
-        if (layer is GroupLayer || layer is TextLayer) {
+        if (layer is TextLayer) {
+            value = null
+            return@produceState
+        }
+        if (layer is GroupLayer && groupChildCount == 0 && LayerGroupUtils.collectDescendantIds(layer.id, allLayers).isEmpty()) {
             value = null
             return@produceState
         }
@@ -965,6 +1138,11 @@ private fun PixelLabLayerRow(
                 LayerThumbCache.get(thumbKey)?.let { return@withPermit it }
                 withContext(LayerThumbCache.decodeDispatcher) {
                     coroutineContext.ensureActive()
+                    if (layer is GroupLayer) {
+                        return@withContext runCatching {
+                            CanvasRenderer.renderGroupThumbnail(layer, allLayers, 72).asImageBitmap()
+                        }.getOrNull()
+                    }
                     if (layer is ImageLayer && layer.colorOverlay == null && layer.colorOverlayGradient == null &&
                         layer.adjustments.isIdentity() && !layer.psFilter.isActive() && !layer.eraseColorEnabled &&
                         layer.cropRect.left <= 0.01f && layer.cropRect.top <= 0.01f && layer.cropRect.right >= 0.99f && layer.cropRect.bottom >= 0.99f
@@ -987,8 +1165,9 @@ private fun PixelLabLayerRow(
 
     val rowBg = when {
         isDragging -> Color(0xFF282024)
+        multiSelectMode && isChecked -> Color(0xFF152942)
         isSelected -> Color(0xFF1D283A)
-        layer is GroupLayer -> Color(0xFF17171B)
+        layer is GroupLayer -> Color(0xFF161A23)
         else -> Color(0xFF121215)
     }
 
@@ -998,7 +1177,10 @@ private fun PixelLabLayerRow(
                 .fillMaxWidth()
                 .height(50.dp)
                 .background(rowBg)
-                .border(0.5.dp, Color(0xFF222228))
+                .border(
+                    width = if (multiSelectMode && isChecked) 1.dp else 0.5.dp,
+                    color = if (multiSelectMode && isChecked) Color(0xFF2196F3) else Color(0xFF222228)
+                )
                 .combinedClickable(
                     onClick = {
                         if (multiSelectMode) onToggleCheck()
@@ -1048,76 +1230,117 @@ private fun PixelLabLayerRow(
             if (depth > 0) {
                 Row(
                     modifier = Modifier.padding(end = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     repeat(depth) {
                         Box(
                             modifier = Modifier
-                                .width(1.5.dp)
-                                .height(32.dp)
-                                .background(Color(0xFF3A4454))
+                                .width(2.dp)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(Color(0xFF38BDF8).copy(alpha = 0.55f))
                         )
                     }
                 }
             }
 
-            // Middle: Dark bordered preview card (Text snippet OR checkerboard + thumbnail)
+            // Middle: Dark bordered preview card (Folder Box OR Text snippet OR checkerboard + thumbnail)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF1A1B1F))
+                    .background(if (layer is GroupLayer) Color(0xFF18202C) else Color(0xFF1A1B1F))
                     .border(
-                        width = if (isSelected) 1.2.dp else 1.dp,
-                        color = if (isSelected) LumaColors.AccentBlue else Color(0xFF30323A),
+                        width = if (isSelected || layer is GroupLayer) 1.2.dp else 1.dp,
+                        color = when {
+                            isSelected -> LumaColors.AccentBlue
+                            layer is GroupLayer -> Color(0xFF3B4D6B)
+                            else -> Color(0xFF30323A)
+                        },
                         shape = RoundedCornerShape(4.dp)
                     )
                     .clipToBounds()
                     .alpha(if (isEffectivelyVisible) 1f else 0.38f)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 5.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 when (layer) {
                     is GroupLayer -> {
+                        val grpThumb = thumbBitmap
+                        val displayName = layer.name.takeIf { it.isNotBlank() } ?: "Folder ($groupChildCount)"
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = if (layer.isExpanded) "▼" else "▶",
-                                color = Color(0xFFCBD5E1),
-                                fontSize = 9.5.sp,
-                                modifier = Modifier.clickable { onToggleGroupExpanded() }.padding(2.dp)
-                            )
-                            Icon(
-                                imageVector = LumaLabIcons.GroupWorkspaces,
-                                contentDescription = "Group",
-                                tint = Color(0xFF60A5FA),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = layer.name,
-                                color = Color.White,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
                             Box(
                                 modifier = Modifier
+                                    .size(20.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF162B4D))
-                                    .border(0.6.dp, Color(0xFF2680EB), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    .background(Color(0xFF222B3A))
+                                    .clickable { onToggleGroupExpanded() },
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Group ($groupChildCount)",
+                                    text = if (isGroupExpanded) "▾" else "▸",
                                     color = Color(0xFF93C5FD),
-                                    fontSize = 8.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF0F141D))
+                                    .border(0.8.dp, Color(0xFF334155), RoundedCornerShape(4.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (grpThumb != null) {
+                                    Image(
+                                        bitmap = grpThumb,
+                                        contentDescription = displayName,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().padding(2.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .clip(RoundedCornerShape(topStart = 4.dp))
+                                            .background(Color(0xDD0F172A))
+                                            .padding(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isGroupExpanded) LumaLabIcons.FolderOpen else LumaLabIcons.FolderIcon,
+                                            contentDescription = "Folder",
+                                            tint = Color(0xFFFBBF24),
+                                            modifier = Modifier.size(10.dp)
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = if (isGroupExpanded) LumaLabIcons.FolderOpen else LumaLabIcons.FolderIcon,
+                                        contentDescription = "Folder",
+                                        tint = Color(0xFFFBBF24),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = displayName,
+                                    color = Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "$groupChildCount item${if (groupChildCount == 1) "" else "s"}",
+                                    color = Color(0xFF93C5FD),
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1
                                 )
                             }
@@ -1203,11 +1426,29 @@ private fun PixelLabLayerRow(
                         }
                     }
                 }
+                if (!layer.linkUrl.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xCC0F172A))
+                            .border(0.6.dp, Color(0xFF38BDF8), RoundedCornerShape(4.dp))
+                            .padding(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = LumaLabIcons.Link,
+                            contentDescription = "Linked",
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(9.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.width(4.dp))
 
-            // Right: Normal Mode -> Lock (Red if locked) + Eye + Pencil OR Multi-Select -> Checkbox (White outline, Red check)
+            // Right: Normal Mode -> (Remove from Folder if child) + Lock + Eye + Pencil OR Multi-Select -> Bright Blue Checkbox
             if (multiSelectMode) {
                 Box(
                     modifier = Modifier
@@ -1218,17 +1459,21 @@ private fun PixelLabLayerRow(
                     Box(
                         modifier = Modifier
                             .size(22.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Color(0xFF141418))
-                            .border(1.5.dp, Color.White, RoundedCornerShape(3.dp)),
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (isChecked) Color(0xFF2196F3) else Color(0xFF141418))
+                            .border(
+                                width = 1.6.dp,
+                                color = if (isChecked) Color(0xFF60A5FA) else Color(0xFFD1D5DB),
+                                shape = RoundedCornerShape(5.dp)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isChecked) {
                             Icon(
                                 imageVector = LumaLabIcons.Check,
                                 contentDescription = "Selected",
-                                tint = Color(0xFFEF4444),
-                                modifier = Modifier.size(16.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
@@ -1238,6 +1483,21 @@ private fun PixelLabLayerRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
+                    if (layer.parentGroupId != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clickable(onClick = onRemoveFromFolder),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = LumaLabIcons.EjectFromFolder,
+                                contentDescription = "Remove from Folder",
+                                tint = Color(0xFFFBBF24),
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
                     // 1. Lock button (Bright Red #EF4444 when locked)
                     Box(
                         modifier = Modifier
@@ -1745,6 +2005,56 @@ private fun LayerContextMenu(
         LayerPopupItem("Delete", resId = R.drawable.pl_controls_delete, tint = Color(0xFFE53935)) {
             onDismiss(); onDelete()
         }
+    }
+}
+
+@Composable
+private fun MultiBarCompactBtn(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    enabled: Boolean = true,
+    activeBg: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (activeBg) Color(0xFF1D2A3D) else Color.Transparent)
+            .alpha(if (enabled) 1f else 0.4f)
+            .clickable(enabled = enabled, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, label, tint = tint, modifier = Modifier.size(15.dp))
+        Text(label, color = tint, fontSize = 8.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun MultiBarCompactResBtn(
+    @DrawableRes resId: Int,
+    label: String,
+    tint: Color,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .alpha(if (enabled) 1f else 0.4f)
+            .clickable(enabled = enabled, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        PixelLabIcon(resId, label, tint, Modifier.size(15.dp))
+        Text(label, color = tint, fontSize = 8.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

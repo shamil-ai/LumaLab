@@ -765,11 +765,12 @@ fun LumaLabScreen(
                         (isGlobalFxTool && project.globalEffects.filterBrushEnabled) ||
                             (isLayerFilterTool && activePsFilter?.brushMaskEnabled == true)
                         )
-                    val isAnyToolActive = ui.activeTool != ToolKey.NONE ||
-                        ui.isDrawMode ||
+                    val isAnyToolActive = ui.isDrawMode ||
                         ui.isMaskEditMode ||
                         ui.isEraseLoupeActive ||
-                        ui.batchToolMode != BatchToolMode.NONE
+                        ui.batchToolMode != BatchToolMode.NONE ||
+                        isFilterBrushInteractive ||
+                        isLiquifyActive
 
                     CanvasWorkspace(
                         project = project,
@@ -1480,7 +1481,7 @@ fun LumaLabScreen(
             mode = updateDialogMode,
             onUpdateNow = { startUpdateDownload(curUpdate) },
             onLater = {
-                GitHubAutoUpdater.snoozeUpdateForLater(context, curUpdate)
+                autoCheckedThisSession = true
                 showUpdateDialog = false
                 pendingInstallPermission = false
             },
@@ -1909,6 +1910,8 @@ private fun LumaLayerDrawerHost(
         onMoveLayerOrder = { from, to -> vm.moveLayerOrder(from, to) },
         onReorderLayerWithParent = { lid, toIdx, pid -> vm.reorderLayerWithParent(lid, toIdx, pid) },
         onGroupLayers = { ids -> vm.groupSelectedLayers(ids) },
+        onAddLayersToGroup = { ids, gid -> vm.addLayersToGroup(ids, gid) },
+        onRemoveFromFolder = { lid -> vm.removeLayerFromGroup(lid) },
         onMergeLayers = { ids -> vm.mergeLayers(ids) },
         onEditInsideGroup = { gid -> vm.selectChildInsideGroup(gid) },
         onBatchDelete = { ids -> vm.batchDeleteLayers(ids) },

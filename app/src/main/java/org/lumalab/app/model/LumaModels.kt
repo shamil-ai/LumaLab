@@ -1230,6 +1230,7 @@ sealed interface CanvasLayer {
     val isClippedToBelow: Boolean
     val blendMode: LayerBlendMode
     val parentGroupId: String?
+    val linkUrl: String?
 
     fun withTransform(
         x: Float = this.x,
@@ -1255,7 +1256,8 @@ sealed interface CanvasLayer {
         stroke: StrokeConfig = this.stroke,
         emboss: EmbossConfig = this.emboss,
         isClippedToBelow: Boolean = this.isClippedToBelow,
-        blendMode: LayerBlendMode = this.blendMode
+        blendMode: LayerBlendMode = this.blendMode,
+        linkUrl: String? = this.linkUrl
     ): CanvasLayer
 
     fun duplicateLayer(newId: String = UUID.randomUUID().toString()): CanvasLayer
@@ -1299,6 +1301,7 @@ data class TextLayer(
     override val isClippedToBelow: Boolean = false,
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
+    override val linkUrl: String? = null,
     val text: String = "New Text",
     val fontKey: String = "system:sans-bold",
     val fontSize: Float = 84f,
@@ -1408,12 +1411,12 @@ data class TextLayer(
         name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
         rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
         shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
-        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode, linkUrl: String?
     ): CanvasLayer = copy(
         name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
         rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
         shadow = shadow, stroke = stroke, emboss = emboss,
-        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode, linkUrl = linkUrl
     )
 
     override fun duplicateLayer(newId: String): CanvasLayer = copy(
@@ -1484,6 +1487,7 @@ data class ImageLayer(
     override val isClippedToBelow: Boolean = false,
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
+    override val linkUrl: String? = null,
     val imagePath: String,
     val cropRect: NormalizedRect = NormalizedRect(),
     val cornerRadius: Float = 0f,
@@ -1515,12 +1519,12 @@ data class ImageLayer(
         name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
         rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
         shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
-        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode, linkUrl: String?
     ): CanvasLayer = copy(
         name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
         rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
         shadow = shadow, stroke = stroke, emboss = emboss,
-        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode, linkUrl = linkUrl
     )
 
     override fun duplicateLayer(newId: String): CanvasLayer = copy(
@@ -1553,6 +1557,7 @@ data class ShapeLayer(
     override val isClippedToBelow: Boolean = false,
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
+    override val linkUrl: String? = null,
     val shapeType: ShapeType = ShapeType.ROUNDED_RECT,
     val fillColor: Int = 0xFF2680EB.toInt(),
     val fillGradient: GradientConfig? = null,
@@ -1607,12 +1612,12 @@ data class ShapeLayer(
         name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
         rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
         shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
-        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode, linkUrl: String?
     ): CanvasLayer = copy(
         name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
         rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
         shadow = shadow, stroke = stroke, emboss = emboss,
-        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode, linkUrl = linkUrl
     )
 
     override fun duplicateLayer(newId: String): CanvasLayer = copy(
@@ -1645,6 +1650,7 @@ data class DrawingLayer(
     override val isClippedToBelow: Boolean = false,
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
+    override val linkUrl: String? = null,
     val strokes: List<DrawStroke> = emptyList()
 ) : CanvasLayer {
     override fun withTransform(
@@ -1657,12 +1663,12 @@ data class DrawingLayer(
         name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
         rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
         shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
-        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode, linkUrl: String?
     ): CanvasLayer = copy(
         name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
         rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
         shadow = shadow, stroke = stroke, emboss = emboss,
-        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode, linkUrl = linkUrl
     )
 
     override fun duplicateLayer(newId: String): CanvasLayer = copy(
@@ -1706,6 +1712,7 @@ data class BezierLayer(
     override val isClippedToBelow: Boolean = false,
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
+    override val linkUrl: String? = null,
     val nodes: List<BezierNode> = listOf(
         BezierNode(0.2f, 0.75f, 0.15f, 0.65f, 0.28f, 0.45f),
         BezierNode(0.5f, 0.25f, 0.35f, 0.25f, 0.65f, 0.25f),
@@ -1741,12 +1748,12 @@ data class BezierLayer(
         name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
         rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
         shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
-        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode, linkUrl: String?
     ): CanvasLayer = copy(
         name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
         rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
         shadow = shadow, stroke = stroke, emboss = emboss,
-        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode, linkUrl = linkUrl
     )
 
     override fun duplicateLayer(newId: String): CanvasLayer = copy(
@@ -1796,6 +1803,7 @@ data class ArrowLayer(
     override val isClippedToBelow: Boolean = false,
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
+    override val linkUrl: String? = null,
     val headStyle: ArrowHeadStyle = ArrowHeadStyle.TRIANGLE,
     val tailStyle: ArrowTailStyle = ArrowTailStyle.NONE,
     val headSize: Float = 68f,
@@ -1813,12 +1821,12 @@ data class ArrowLayer(
         name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
         rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
         shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
-        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode, linkUrl: String?
     ): CanvasLayer = copy(
         name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
         rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
         shadow = shadow, stroke = stroke, emboss = emboss,
-        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode, linkUrl = linkUrl
     )
 
     override fun duplicateLayer(newId: String): CanvasLayer = copy(
@@ -1867,6 +1875,7 @@ data class VectorLayer(
     override val isClippedToBelow: Boolean = false,
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
+    override val linkUrl: String? = null,
     val paths: List<VectorPathItem> = emptyList(),
     val sourceWidth: Float = 520f,
     val sourceHeight: Float = 520f,
@@ -1887,12 +1896,12 @@ data class VectorLayer(
         name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
         rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
         shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
-        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode, linkUrl: String?
     ): CanvasLayer = copy(
         name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
         rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
         shadow = shadow, stroke = stroke, emboss = emboss,
-        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode, linkUrl = linkUrl
     )
 
     override fun duplicateLayer(newId: String): CanvasLayer = copy(
@@ -1926,6 +1935,7 @@ data class GroupLayer(
     override val isClippedToBelow: Boolean = false,
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
+    override val linkUrl: String? = null,
     val isExpanded: Boolean = true
 ) : CanvasLayer {
     override fun withTransform(
@@ -1938,12 +1948,12 @@ data class GroupLayer(
         name: String, opacity: Float, isVisible: Boolean, isLocked: Boolean,
         rotateX: Float, rotateY: Float, perspectiveX: Float, perspectiveY: Float, perspective: PerspectiveConfig,
         shadow: ShadowConfig, stroke: StrokeConfig, emboss: EmbossConfig,
-        isClippedToBelow: Boolean, blendMode: LayerBlendMode
+        isClippedToBelow: Boolean, blendMode: LayerBlendMode, linkUrl: String?
     ): CanvasLayer = copy(
         name = name, opacity = opacity, isVisible = isVisible, isLocked = isLocked,
         rotateX = rotateX, rotateY = rotateY, perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective,
         shadow = shadow, stroke = stroke, emboss = emboss,
-        isClippedToBelow = isClippedToBelow, blendMode = blendMode
+        isClippedToBelow = isClippedToBelow, blendMode = blendMode, linkUrl = linkUrl
     )
 
     override fun duplicateLayer(newId: String): CanvasLayer = copy(

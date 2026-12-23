@@ -6,10 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [v1.0.3] - 2026-12-23
+## [v1.0.4] - 2026-12-23
 
 ### Added
-- **Play Store-Style Smart Delta Auto-Updater (`GitHubAutoUpdater.kt`, `DeltaApkPatcher.kt`, `UpdateDialog.kt`):** Bumped `versionCode = 3` and `versionName = "1.0.3"`, added triple-check update detection (`versionCode`, semantic tag, and `delta_manifest.json` `target_sha256` with CDN cache-busting `?t=...` + `no-cache` headers), automatic 3-attempt download retry, inline `Smart Update: X MB (Y% data saved)` badge, SHA-256 integrity status, and automatic unknown-sources permission resume.
+- **Layer Drawer Folder / Group Box & Expandable Tree (`LayerDrawer.kt`, `LumaViewModel.kt`, `CanvasRenderer.kt`):** Added a dedicated **Folder** button in the `Select (N)` multi-select bottom bar (supporting Create New Folder, Add to existing Folder, and separating Folder cleanly from Merge/Flatten), unmistakable bright-blue selected checkboxes with white checkmarks + `All`/`Clear` toggle, crisp Folder Box rows (`FolderOpen`/`FolderIcon`, child count, real composited group thumbnails via `renderGroupThumbnail`), expandable `▸`/`▾` folder browsing, and quick **Remove from Folder** with empty-folder cleanup.
+- **Canva-Style Layer Hyperlinks & Clickable PDF Export (`LumaModels.kt`, `BottomGlassDock.kt`, `LayerDrawer.kt`, `PdfLinkAnnotator.kt`, `ExportManager.kt`):** Added `linkUrl` support across all 8 layer types (saved in `.lb` / `.plp` and preserved in Top-Bar Copy/Paste), a dedicated `link` tool drawer (`https://`, `WhatsApp (wa.me)`, `Call (tel:)`, `Email (mailto:)`, `Paste`, `Test Link`, `Remove Link`, `Apply ✓`), link badge indicators in `LayerDrawer`, and real PDF 1.4+ `/Annot /Subtype /Link` URI annotation injection across single-page, multi-page, share, and `DeviceCMYK` PDFs.
+- **Persistent Active Tool on Layer Switch (`LumaViewModel.kt`, `CanvasWorkspace.kt`, `BottomGlassDock.kt`):** Switching between layers directly on the canvas or Layer Drawer now commits active edits on Layer A and keeps the open tool drawer bound to Layer B whenever Layer B supports it (`isToolSupportedForLayer`), closing only on background tap or unsupported layer types.
+- **Play Store-Style Smart Delta Auto-Updater & Direct WhatsApp Support (`GitHubAutoUpdater.kt`, `DeltaApkPatcher.kt`, `UpdateDialog.kt`, `LumaDialogs.kt`):** Bumped `versionCode = 4` and `versionName = "1.0.4"`, added triple-check update detection (`versionCode`, semantic tag, and `delta_manifest.json` `target_sha256` with CDN cache-busting `?t=...` + `no-cache` headers), `Update Now (size)` / `Later` session prompt, automatic 3-attempt download retry, SHA-256 verification, and clickable `+91 6238986403` WhatsApp support in both Update & About dialogs.
 
 ### Fixed
 - **Zero-Jump Layer Drag & Hysteresis Magnet Snap (`CanvasWorkspace.kt`):** Captured immutable `moveOriginScreen` when drag slop clears (eliminating first-frame jumps) and added `9.dp` snap-in / `13.dp` snap-out hysteresis so guide snapping never vibrates or sticks.

@@ -1,19 +1,19 @@
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/LumaLab-v1.0.3.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.3%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.4%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.3`)
+### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.4`)
 
 | ഫയൽ | വലിപ്പം | നേരിട്ട് ഡൗൺലോഡ് |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.3.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/LumaLab-v1.0.3.apk) |
+| 📱 **`LumaLab-v1.0.4.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk) |
 | ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.3.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.3.tar.gz) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.4.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.4.tar.gz) |
 
 > **സഹായം / അപ്‌ഡേറ്റ് ആവശ്യങ്ങൾക്ക്:** **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403))
 
@@ -54,7 +54,7 @@
 </div>
 
 > [!TIP]
-> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.3.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
+> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.4.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
 
 ---
 
@@ -71,7 +71,7 @@
 <a name="features"></a>
 ## പ്രധാന പ്രത്യേകതകൾ
 
-- **പ്ലേ സ്റ്റോർ സ്റ്റൈൽ സ്മാർട്ട് ഡെൽറ്റാ അപ്‌ഡേറ്റർ & 60fps എഞ്ചിൻ (`v1.0.3`):** ആപ്പിനുള്ളിൽ തന്നെ സ്മാർട്ട് `.lpatch` അപ്‌ഡേറ്റുകൾ (`~3–5 MB`), സീറോ-ജംപ് ഡ്രാഗ് & ഹിസ്റ്റെറിസിസ് മാഗ്നറ്റ് സ്നാപ്പ്, ടോപ്പ്-ലെഫ്റ്റ് ആങ്കേർഡ് റീസൈസിംഗ്, 12-ബട്ടൺ ഡ്യുവൽ അലൈൻ, 8K പ്രോ എക്സ്പോർട്ട്, ടോപ്പ്-ബാർ കോപ്പി/പേസ്റ്റ്, മൾട്ടി-ഫോണ്ട് സ്പാൻസ്, Group vs Merge, Blank Page on `+`.
+- **ലെയർ ഡ്രോയർ ഫോൾഡർ ബോക്സ്, പ്ലേ സ്റ്റോർ ഡെൽറ്റാ അപ്‌ഡേറ്റർ, ഹൈപ്പർലിങ്ക് PDF & 60fps എഞ്ചിൻ (`v1.0.4`):** `Select (N)` ബാറിൽ **Folder** ബട്ടൺ (`Create New Folder` / `Add to Folder`), തിളങ്ങുന്ന നീല ചെക്ക്‌ബോക്സുകൾ, യഥാർത്ഥ ഗ്രൂപ്പ് തമ്പ്‌നെയിലുകൾ & `▸`/`▾` എക്സ്പാൻഡ്, എല്ലാ ലെയറുകളിലും ക്ലിക്കബിൾ ലിങ്ക് (`link` ടൂൾ + PDF `/Link` അനോട്ടേഷൻ), ലെയർ മാറുമ്പോൾ ടൂൾ തുടരുന്ന Persistent Active Tool, `Update Now (size)` / `Later` ഡയലോഗ് & ഡയറക്ട് WhatsApp സപ്പോർട്ട് (`+91 6238986403`), സ്മാർട്ട് `.lpatch` അപ്‌ഡേറ്റുകൾ (`~3–5 MB`), സീറോ-ജംപ് ഡ്രാഗ് & ടോപ്പ്-ലെഫ്റ്റ് റീസൈസിംഗ്.
 - **മൾട്ടി-ഫോർമാറ്റ് പ്രോജക്റ്റ് ബ്രൗസർ:** `.lb`, `.plp`, `.psd`, `.psb`, `.ai`, `.eps`, `.svg` ഫയലുകൾ ഒറ്റ സ്ഥലത്ത് തുറക്കാനും നിയന്ത്രിക്കാനുമുള്ള ഏകീകൃത വർക്ക്‌സ്‌പെയ്‌സ് ബ്രൗസർ, ഫോർമാറ്റ് ഫിൽട്ടർ ടാബുകൾ, വേഗതയേറിയ `RGB_565` തമ്പ്‌നെയിൽ ക്യാഷിംഗ്.
 - **ഷേപ്പ് & 3-സ്റ്റേറ്റ് ബെസിയർ പെൻ ടൂൾ:** സ്വതന്ത്ര ഫിൽ/സ്ട്രോക്ക് ഒപ്പാസിറ്റി, ഹോളോ ഷേപ്പുകൾ, ഗ്രേഡിയന്റുകൾ, ബ്ലർ/ഗ്ലോ എന്നിവയുള്ള പാരാമെട്രിക് ഷേപ്പ് എഡിറ്ററും, Convert Point ടാപ്പ് വഴിയോ Direct Select ഡബിൾ-ടാപ്പ് വഴിയോ മാറ്റാവുന്ന **3-സ്റ്റേറ്റ് നോഡ് സൈക്കിൾ** (**Sharp Corner → Smooth Symmetric Curve → Independent/Broken Corner**) ഉള്ള ബെസിയർ പെൻ ടൂളും.
 - **ടൈപ്പോഗ്രഫിയും മാഗസിൻ ടെക്സ്റ്റ് വാപ്പും:** സ്വന്തം ഫോണ്ട് ലൈബ്രറി (`★` Favorites, `MY FONTS`, `RECENT`), മലയാളം കൂട്ടക്ഷരങ്ങൾക്കും അറബിക് RTL-നും സുരക്ഷിതമായ ലൈൻ ബ്രേക്കിംഗ്, കർവ്ഡ് ടെക്സ്റ്റ്, 3D എക്സ്ട്രൂഷൻ, ചിത്രങ്ങൾക്കും ഷേപ്പുകൾക്കും ചുറ്റും ടെക്സ്റ്റ് ഒഴുകുന്ന ലൈവ് **Magazine Text Wrap**.
@@ -145,12 +145,12 @@ flowchart TD
 ## ഇൻസ്റ്റാളേഷനും ഡൗൺലോഡും
 
 1. GitHub-ലെ [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗം തുറക്കുക.
-2. **`LumaLab-v1.0.3.apk`** ഡൗൺലോഡ് ചെയ്യുക (ഫയൽ കൃത്യത ഉറപ്പുവരുത്താൻ `checksums.sha256` കൂടി ഡൗൺലോഡ് ചെയ്യാവുന്നതാണ്).
+2. **`LumaLab-v1.0.4.apk`** ഡൗൺലോഡ് ചെയ്യുക (ഫയൽ കൃത്യത ഉറപ്പുവരുത്താൻ `checksums.sha256` കൂടി ഡൗൺലോഡ് ചെയ്യാവുന്നതാണ്).
 3. ചെക്ക്‌സം പരിശോധിക്കുക (ഓപ്ഷണൽ):
    ```bash
    sha256sum -c checksums.sha256
    ```
-4. നിങ്ങളുടെ ആൻഡ്രോയിഡ് (`arm64-v8a`) ഉപകരണത്തിൽ `LumaLab-v1.0.3.apk` ഇൻസ്റ്റാൾ ചെയ്യുക.
+4. നിങ്ങളുടെ ആൻഡ്രോയിഡ് (`arm64-v8a`) ഉപകരണത്തിൽ `LumaLab-v1.0.4.apk` ഇൻസ്റ്റാൾ ചെയ്യുക.
 5. *(ഓപ്ഷണൽ)* `LumaLab/` ഫോൾഡറിലുള്ള `.plp`, `.psd`, `.ai`, `.svg` പ്രോജക്റ്റുകളും കസ്റ്റം ഫോണ്ടുകളും ബ്രൗസ് ചെയ്യുന്നതിനായി ആപ്പിനുള്ളിൽ ആവശ്യപ്പെടുമ്പോൾ **All Files Access** അനുമതി നൽകുക.
 
 ---
@@ -164,7 +164,7 @@ flowchart TD
 | **ഓഫ്‌ലൈൻ OCR (`tessdata`)** | ഓഫ്‌ലൈൻ ടെക്സ്റ്റ് തിരിച്ചറിയലിനായുള്ള ട്രെയിൻഡ് ഭാഷാ ഡാറ്റ | ~11 MB |
 | **3D, സ്റ്റിക്കറുകൾ & പ്രോ ഓവർലേകൾ** | 2048px ഫ്രെയിമുകൾ, ഡിവൈഡറുകൾ, ഫ്ലെയറുകൾ, ഹാഫ്‌ടോണുകൾ, ലൈറ്റ് ലീക്കുകൾ, 3D മെറ്റീരിയലുകൾ, ടെക്സ്റ്റ് സ്റ്റൈലുകൾ, തമ്പ്‌നെയിലുകൾ | ~30 MB |
 | **സ്റ്റുഡിയോ ബാക്ക്ഗ്രൗണ്ടുകൾ & പ്രീസെറ്റുകൾ** | ലോസ്‌ലെസ് സ്റ്റുഡിയോ ബാക്ക്ഡ്രോപ്പുകളും സ്റ്റാർട്ടർ `.lb` ടെംപ്ലേറ്റുകളും | ~5 MB |
-| **ആകെ ഡീബഗ് APK / ഇൻസ്റ്റാൾ സൈസ്** | പാക്കേജ് ചെയ്ത `LumaLab-v1.0.3.apk` / ഉപകരണത്തിലെ ആകെ സ്ഥലം | **~165 MB APK / ~210 MB installed** |
+| **ആകെ ഡീബഗ് APK / ഇൻസ്റ്റാൾ സൈസ്** | പാക്കേജ് ചെയ്ത `LumaLab-v1.0.4.apk` / ഉപകരണത്തിലെ ആകെ സ്ഥലം | **~165 MB APK / ~210 MB installed** |
 
 ---
 

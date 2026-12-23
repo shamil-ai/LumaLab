@@ -1338,6 +1338,34 @@ object CanvasRenderer {
         return bmp
     }
 
+    fun renderGroupThumbnail(
+        group: GroupLayer,
+        allLayers: List<CanvasLayer>,
+        sizePx: Int = 96
+    ): Bitmap {
+        val safeSize = sizePx.coerceIn(1, 2048)
+        val bmp = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+        val descIds = LayerGroupUtils.collectDescendantIds(group.id, allLayers)
+        val allMembers = allLayers.filter { it.id in descIds && it !is GroupLayer }
+        val members = allMembers.filter { it.isVisible }.ifEmpty { allMembers }
+        if (members.isEmpty()) return bmp
+
+        val aabb = computeGroupWorldAabb(group, allLayers)
+        val spanW = aabb.width().coerceAtLeast(1f)
+        val spanH = aabb.height().coerceAtLeast(1f)
+        val scale = (safeSize * 0.80f) / maxOf(spanW, spanH)
+        val canvas = Canvas(bmp)
+        canvas.save()
+        canvas.translate(safeSize / 2f, safeSize / 2f)
+        canvas.scale(scale, scale)
+        canvas.translate(-aabb.centerX(), -aabb.centerY())
+        for (m in members) {
+            drawLayer(canvas, m, 128, synchronous = true)
+        }
+        canvas.restore()
+        return bmp
+    }
+
     fun renderBackgroundBitmap(state: ProjectState, maxDim: Int = 720): Bitmap {
         val maxSide = maxOf(state.canvasWidth, state.canvasHeight).coerceAtLeast(1)
         val s = (maxDim.toFloat() / maxSide).coerceAtMost(1f)

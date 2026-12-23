@@ -50,7 +50,7 @@ enum class ToolKey {
     LAYER_COLOR, LAYER_COLOR_OVERLAY, LAYER_TEXTURE, LAYER_CORNERS, LAYER_BLENDING, LAYER_FILTER, LAYER_ADJUST,
     LAYER_SIZE, LAYER_OPACITY, LAYER_STROKE, LAYER_SHADOW, LAYER_INNER_SHADOW,
     LAYER_EMBOSS, LAYER_ROTATE, LAYER_3D_ROTATE, LAYER_3D_SHAPE, LAYER_PERSPECTIVE,
-    LAYER_POSITION, LAYER_RELATIVE_POS, LAYER_ERASE_COLOR, LAYER_TEXT_WRAP,
+    LAYER_POSITION, LAYER_RELATIVE_POS, LAYER_ERASE_COLOR, LAYER_TEXT_WRAP, LAYER_LINK,
     // Background tools
     BG_COLOR, BG_SIZE,
     // Effects tools
@@ -1502,27 +1502,167 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resolveToolForLayer(tool: ToolKey, layer: CanvasLayer?): ToolKey {
+        if (layer == null || tool == ToolKey.NONE) return ToolKey.NONE
+        return when (tool) {
+            ToolKey.LAYER_POSITION, ToolKey.LAYER_RELATIVE_POS, ToolKey.LAYER_LINK -> tool
+            ToolKey.LAYER_BLENDING -> if (layer !is GroupLayer) tool else ToolKey.NONE
+            ToolKey.LAYER_ADJUST -> if (layer is TextLayer || layer is ImageLayer || layer is ShapeLayer) tool else ToolKey.NONE
+            ToolKey.TEXT_STYLES, ToolKey.TEXT_PADDING, ToolKey.TEXT_FONT, ToolKey.TEXT_SIZE,
+            ToolKey.TEXT_COLOR, ToolKey.TEXT_STYLE, ToolKey.TEXT_FORMAT, ToolKey.TEXT_ALIGN,
+            ToolKey.TEXT_SPACING, ToolKey.TEXT_LINE_SPACING, ToolKey.TEXT_BACKGROUND,
+            ToolKey.TEXT_3D_DEPTH, ToolKey.TEXT_3D_SHADOW, ToolKey.TEXT_REFLECTION, ToolKey.TEXT_CURVE ->
+                if (layer is TextLayer) tool else ToolKey.NONE
+            ToolKey.TEXT_OPACITY, ToolKey.LAYER_OPACITY ->
+                if (layer is TextLayer) ToolKey.TEXT_OPACITY else ToolKey.LAYER_OPACITY
+            ToolKey.TEXT_ROTATE, ToolKey.LAYER_ROTATE ->
+                if (layer is TextLayer) ToolKey.TEXT_ROTATE else ToolKey.LAYER_ROTATE
+            ToolKey.TEXT_STROKE, ToolKey.LAYER_STROKE ->
+                when {
+                    layer is TextLayer -> ToolKey.TEXT_STROKE
+                    layer !is GroupLayer -> ToolKey.LAYER_STROKE
+                    else -> ToolKey.NONE
+                }
+            ToolKey.TEXT_SHADOW, ToolKey.LAYER_SHADOW ->
+                when {
+                    layer is TextLayer -> ToolKey.TEXT_SHADOW
+                    layer !is GroupLayer -> ToolKey.LAYER_SHADOW
+                    else -> ToolKey.NONE
+                }
+            ToolKey.TEXT_INNER_SHADOW, ToolKey.LAYER_INNER_SHADOW ->
+                when {
+                    layer is TextLayer -> ToolKey.TEXT_INNER_SHADOW
+                    layer !is GroupLayer -> ToolKey.LAYER_INNER_SHADOW
+                    else -> ToolKey.NONE
+                }
+            ToolKey.TEXT_EMBOSS, ToolKey.LAYER_EMBOSS ->
+                when {
+                    layer is TextLayer -> ToolKey.TEXT_EMBOSS
+                    layer !is GroupLayer -> ToolKey.LAYER_EMBOSS
+                    else -> ToolKey.NONE
+                }
+            ToolKey.TEXT_3D_ROTATE, ToolKey.LAYER_3D_ROTATE ->
+                when {
+                    layer is TextLayer -> ToolKey.TEXT_3D_ROTATE
+                    layer !is GroupLayer -> ToolKey.LAYER_3D_ROTATE
+                    else -> ToolKey.NONE
+                }
+            ToolKey.TEXT_PERSPECTIVE, ToolKey.LAYER_PERSPECTIVE ->
+                when {
+                    layer is TextLayer -> ToolKey.TEXT_PERSPECTIVE
+                    layer !is GroupLayer -> ToolKey.LAYER_PERSPECTIVE
+                    else -> ToolKey.NONE
+                }
+            ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE ->
+                when (layer) {
+                    is TextLayer -> ToolKey.TEXT_TEXTURE
+                    is ImageLayer, is ShapeLayer -> ToolKey.LAYER_TEXTURE
+                    else -> ToolKey.NONE
+                }
+            ToolKey.TEXT_FILTER, ToolKey.LAYER_FILTER ->
+                when (layer) {
+                    is TextLayer -> ToolKey.TEXT_FILTER
+                    is ImageLayer, is ShapeLayer -> ToolKey.LAYER_FILTER
+                    else -> ToolKey.NONE
+                }
+            ToolKey.LAYER_SIZE -> if (layer !is TextLayer) tool else ToolKey.NONE
+            ToolKey.LAYER_COLOR ->
+                if (layer is ShapeLayer || layer is BezierLayer || layer is ArrowLayer || layer is VectorLayer) tool else ToolKey.NONE
+            ToolKey.LAYER_COLOR_OVERLAY, ToolKey.LAYER_ERASE_COLOR ->
+                if (layer is ImageLayer) tool else ToolKey.NONE
+            ToolKey.LAYER_CORNERS, ToolKey.LAYER_3D_SHAPE ->
+                if (layer is ImageLayer || layer is ShapeLayer) tool else ToolKey.NONE
+            ToolKey.LAYER_TEXT_WRAP ->
+                if (layer is ImageLayer || layer is ShapeLayer || layer is VectorLayer) tool else ToolKey.NONE
+            ToolKey.SHAPE_PICKER -> if (layer is ShapeLayer) tool else ToolKey.NONE
+            ToolKey.BEZIER_EDITOR -> if (layer is BezierLayer) tool else ToolKey.NONE
+            ToolKey.ARROW_EDITOR -> if (layer is ArrowLayer) tool else ToolKey.NONE
+            else -> ToolKey.NONE
+        }
+    }
+
+    fun isToolSupportedForLayer(tool: ToolKey, layer: CanvasLayer?): Boolean =
+        resolveToolForLayer(tool, layer) != ToolKey.NONE
+
     fun selectLayer(layerId: String?) {
         val curUi = _ui.value
-        val toolLocked = curUi.activeTool != ToolKey.NONE ||
-            curUi.isDrawMode ||
+        val modalLocked = curUi.isDrawMode ||
             curUi.isMaskEditMode ||
             curUi.isEraseLoupeActive ||
             curUi.batchToolMode != BatchToolMode.NONE
-        if (toolLocked && layerId == null) return
+        if (modalLocked && layerId == null) return
 
-        _liveTransform.value = null
+        if (modalLocked) {
+            _liveTransform.value = null
+            _project.update { state ->
+                if (state.selectedLayerId == layerId) return@update state
+                state.copy(selectedLayerId = layerId)
+            }
+            return
+        }
+
+        val currentSelectedId = _project.value.selectedLayerId
+        if (layerId != null && layerId == currentSelectedId) {
+            return
+        }
+
+        // Commit any active/uncommitted live transform or tool changes on Layer A before switching
+        if (_liveTransform.value != null) {
+            commitLiveTransform()
+        }
+        val activeToolBefore = curUi.activeTool
+        if (activeToolBefore != ToolKey.NONE) {
+            val prevSnap = toolSnapshot
+            toolSnapshot = null
+            vectorizePreviewJob?.cancel()
+            if (prevSnap != null && prevSnap != _project.value) {
+                pushHistory(prevSnap)
+            }
+        }
+
         _project.update { state ->
             if (state.selectedLayerId == layerId) return@update state
             state.copy(selectedLayerId = layerId)
         }
-        if (toolLocked) return
+
         val selected = _project.value.layers.firstOrNull { it.id == layerId }
+        val nextTool = if (activeToolBefore != ToolKey.NONE && selected != null) {
+            resolveToolForLayer(activeToolBefore, selected)
+        } else {
+            ToolKey.NONE
+        }
+        if (nextTool != ToolKey.NONE) {
+            toolSnapshot = _project.value
+        }
+
         when (selected) {
-            is TextLayer -> _ui.update { it.copy(activeTab = BottomTab.TEXT, activeTool = ToolKey.NONE, isMaskEditMode = false) }
+            is TextLayer -> _ui.update {
+                it.copy(
+                    activeTab = BottomTab.TEXT,
+                    activeTool = nextTool,
+                    isMaskEditMode = false,
+                    filterBrushActive = false,
+                    vectorizePreview = null
+                )
+            }
             is ImageLayer, is ShapeLayer, is DrawingLayer, is BezierLayer, is ArrowLayer, is VectorLayer, is GroupLayer ->
-                _ui.update { it.copy(activeTab = BottomTab.ELEMENTS, activeTool = ToolKey.NONE, isMaskEditMode = false) }
-            null -> _ui.update { it.copy(activeTool = ToolKey.NONE, isMaskEditMode = false) }
+                _ui.update {
+                    it.copy(
+                        activeTab = BottomTab.ELEMENTS,
+                        activeTool = nextTool,
+                        isMaskEditMode = false,
+                        filterBrushActive = false,
+                        vectorizePreview = null
+                    )
+                }
+            null -> _ui.update {
+                it.copy(
+                    activeTool = ToolKey.NONE,
+                    isMaskEditMode = false,
+                    filterBrushActive = false,
+                    vectorizePreview = null
+                )
+            }
         }
     }
 
@@ -2494,7 +2634,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val group = GroupLayer(
-                name = "Group $groupNum",
+                name = "Folder $groupNum",
                 x = cx,
                 y = cy,
                 width = gw,
@@ -2520,8 +2660,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun groupSelectedLayers(layerIds: Set<String>) {
         val validIds = _project.value.layers.filter { it.id in layerIds }.map { it.id }.toSet()
-        if (validIds.size < 2) {
-            showMessage("Select at least 2 layers to group")
+        if (validIds.isEmpty()) {
+            showMessage("Select at least 1 layer to create a folder")
             return
         }
         createGroup(validIds)
@@ -2533,9 +2673,72 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 activeTab = BottomTab.ELEMENTS,
                 activeTool = ToolKey.NONE,
                 isMaskEditMode = false,
-                snackbarMessage = "Grouped ${validIds.size} layers"
+                snackbarMessage = "Created folder with ${validIds.size} item(s)"
             )
         }
+    }
+
+    fun addLayersToGroup(layerIds: Set<String>, targetGroupId: String) {
+        val targetGroup = _project.value.layers.firstOrNull { it.id == targetGroupId } as? GroupLayer ?: return
+        val candidates = layerIds.filter { it != targetGroupId }.toSet()
+        if (candidates.isEmpty()) return
+        commitProjectChange { state ->
+            val oldParents = HashSet<String>()
+            val filteredMoveIds = candidates.filter { candId ->
+                val l = state.layers.firstOrNull { it.id == candId } ?: return@filter false
+                if (l is GroupLayer) {
+                    val desc = LayerGroupUtils.collectDescendantIds(l.id, state.layers)
+                    if (targetGroupId in desc) return@filter false
+                }
+                l.parentGroupId?.let { if (it != targetGroupId) oldParents.add(it) }
+                true
+            }.toSet()
+            if (filteredMoveIds.isEmpty()) return@commitProjectChange state
+
+            var updated = state.layers.map { l ->
+                when {
+                    l.id in filteredMoveIds && (l.parentGroupId == null || l.parentGroupId !in filteredMoveIds) ->
+                        l.withParentGroup(targetGroupId)
+                    l is GroupLayer && l.id == targetGroupId ->
+                        l.copy(isExpanded = true)
+                    else -> l
+                }
+            }
+            updated = pruneEmptyGroups(updated, oldParents)
+            for (op in oldParents) {
+                if (updated.any { it.id == op }) updated = recomputeAncestorGroupBounds(updated, op)
+            }
+            updated = recomputeAncestorGroupBounds(updated, targetGroupId)
+            state.copy(layers = updated, selectedLayerId = targetGroupId)
+        }
+        val groupLabel = targetGroup.name.ifBlank { "Folder" }
+        _ui.update {
+            it.copy(
+                multiSelectedIds = emptySet(),
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false,
+                activeTab = BottomTab.ELEMENTS,
+                activeTool = ToolKey.NONE,
+                isMaskEditMode = false,
+                snackbarMessage = "Added to $groupLabel"
+            )
+        }
+    }
+
+    private fun pruneEmptyGroups(layers: List<CanvasLayer>, candidateGroupIds: Set<String>): List<CanvasLayer> {
+        if (candidateGroupIds.isEmpty()) return layers
+        var cur = layers
+        val queue = ArrayDeque(candidateGroupIds)
+        while (queue.isNotEmpty()) {
+            val gid = queue.removeFirst()
+            val grp = cur.firstOrNull { it.id == gid } as? GroupLayer ?: continue
+            val hasChildren = cur.any { it.parentGroupId == gid }
+            if (!hasChildren) {
+                cur = cur.filterNot { it.id == gid }
+                grp.parentGroupId?.let { queue.addLast(it) }
+            }
+        }
+        return cur
     }
 
     fun selectChildInsideGroup(groupId: String) {
@@ -2643,18 +2846,49 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun moveLayerToGroup(layerId: String, targetGroupId: String?) {
         if (layerId == targetGroupId) return
         commitProjectChange { state ->
-            val oldParentId = state.layers.firstOrNull { it.id == layerId }?.parentGroupId
+            val target = state.layers.firstOrNull { it.id == layerId } ?: return@commitProjectChange state
+            val oldParentId = target.parentGroupId
+            if (oldParentId == targetGroupId) return@commitProjectChange state
             if (targetGroupId != null) {
                 val descendants = LayerGroupUtils.collectDescendantIds(layerId, state.layers)
                 if (targetGroupId in descendants) return@commitProjectChange state
             }
+            val oldGrp = oldParentId?.let { pid -> state.layers.firstOrNull { it.id == pid } as? GroupLayer }
             var updated = state.layers.map { l ->
-                if (l.id == layerId) l.withParentGroup(targetGroupId) else l
+                when {
+                    l.id == layerId -> {
+                        val nextOp = if (oldGrp != null && targetGroupId == oldGrp.parentGroupId && oldGrp.opacity < 0.995f) {
+                            (l.opacity * oldGrp.opacity).coerceIn(0f, 1f)
+                        } else l.opacity
+                        l.withParentGroup(targetGroupId).withCommon(opacity = nextOp)
+                    }
+                    targetGroupId != null && l is GroupLayer && l.id == targetGroupId ->
+                        l.copy(isExpanded = true)
+                    else -> l
+                }
             }
-            if (oldParentId != null) updated = recomputeAncestorGroupBounds(updated, oldParentId)
-            if (targetGroupId != null) updated = recomputeAncestorGroupBounds(updated, targetGroupId)
-            state.copy(layers = updated)
+            if (oldParentId != null) {
+                updated = pruneEmptyGroups(updated, setOf(oldParentId))
+                if (updated.any { it.id == oldParentId }) {
+                    updated = recomputeAncestorGroupBounds(updated, oldParentId)
+                }
+            }
+            if (targetGroupId != null && updated.any { it.id == targetGroupId }) {
+                updated = recomputeAncestorGroupBounds(updated, targetGroupId)
+            }
+            val nextSel = if (state.selectedLayerId != null && updated.none { it.id == state.selectedLayerId }) {
+                layerId
+            } else state.selectedLayerId
+            state.copy(layers = updated, selectedLayerId = nextSel)
         }
+    }
+
+    fun removeLayerFromGroup(layerId: String) {
+        val layer = _project.value.layers.firstOrNull { it.id == layerId } ?: return
+        val parentId = layer.parentGroupId ?: return
+        val parentGrp = _project.value.layers.firstOrNull { it.id == parentId } as? GroupLayer
+        moveLayerToGroup(layerId, parentGrp?.parentGroupId)
+        showMessage("Removed from folder")
     }
 
     fun batchDeleteLayers(layerIds: Set<String>) {

@@ -549,6 +549,7 @@ object GitHubAutoUpdater {
         if (bestFromList != null) return bestFromList
 
         val fallbackUrls = listOf(
+            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.4",
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.3",
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.2"
         )

@@ -367,7 +367,7 @@ fun UpdateDialog(
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
                         Text(
-                            text = "Update Now",
+                            text = "Update Now ($sizeMb)",
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
@@ -462,13 +462,23 @@ fun DeveloperUpdateContactCard(
 ) {
     val context = LocalContext.current
     val promptLabel = when (selectedLang) {
-        UpdateChangelogLanguage.EN -> "Need a new feature or update? Contact:"
-        UpdateChangelogLanguage.ML -> "പുതിയ അപ്‌ഡേറ്റുകളോ മാറ്റങ്ങളോ ആവശ്യമുണ്ടെങ്കിൽ ബന്ധപ്പെടുക:"
-        UpdateChangelogLanguage.AR -> "للطلبات أو التحديثات تواصل معنا:"
-        UpdateChangelogLanguage.HI -> "नए अपडेट या सहायता के लिए संपर्क करें:"
-        UpdateChangelogLanguage.ALL -> "Need a new feature or update? / പുതിയ അപ്‌ഡേറ്റുകൾക്കായി ബന്ധപ്പെടുക:"
+        UpdateChangelogLanguage.EN -> "Need help or report an issue? +91 6238986403 — Tap for WhatsApp"
+        UpdateChangelogLanguage.ML -> "സഹായം അല്ലെങ്കിൽ പുതിയ മാറ്റങ്ങൾക്കായി: +91 6238986403 — WhatsApp ചെയ്യുക"
+        UpdateChangelogLanguage.AR -> "تحتاج مساعدة أو الإبلاغ عن مشكلة؟ +91 6238986403 — اضغط للواتساب"
+        UpdateChangelogLanguage.HI -> "मदद चाहिए या समस्या बतानी है? +91 6238986403 — WhatsApp के लिए टैप करें"
+        UpdateChangelogLanguage.ALL -> "Need help or report an issue? +91 6238986403 — Tap for WhatsApp"
     }
     val isRtl = selectedLang == UpdateChangelogLanguage.AR
+    val launchWhatsApp: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://wa.me/916238986403?text=" + Uri.encode("Hi LumaLab Support, "))
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
 
     Column(
         modifier = modifier
@@ -476,6 +486,7 @@ fun DeveloperUpdateContactCard(
             .clip(RoundedCornerShape(8.dp))
             .background(Color(0xFF10131A))
             .border(1.dp, Color(0xFF263042), RoundedCornerShape(8.dp))
+            .clickable(onClick = launchWhatsApp)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -484,8 +495,9 @@ fun DeveloperUpdateContactCard(
         ) {
             Text(
                 text = promptLabel,
-                color = Color(0xFF94A3B8),
+                color = Color(0xFF86EFAC),
                 fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
                 lineHeight = 14.sp,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -499,19 +511,11 @@ fun DeveloperUpdateContactCard(
                 text = "+91 6238986403",
                 color = Color.White,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable(onClick = launchWhatsApp)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                ContactChip("WhatsApp", Color(0xFF16A34A)) {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse("https://wa.me/916238986403?text=Hi%2C%20I%20have%20an%20update%20request%20for%20LumaLab")
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }
-                }
+                ContactChip("WhatsApp", Color(0xFF16A34A), onClick = launchWhatsApp)
                 ContactChip("Telegram", Color(0xFF0284C7)) {
                     runCatching {
                         context.startActivity(

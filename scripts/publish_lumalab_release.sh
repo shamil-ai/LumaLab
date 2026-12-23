@@ -6,8 +6,8 @@ cd "$REPO_DIR"
 
 GRADLE_VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$REPO_DIR/app/build.gradle.kts" | head -n1)"
 GRADLE_VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$REPO_DIR/app/build.gradle.kts" | head -n1)"
-GRADLE_VERSION_NAME="${GRADLE_VERSION_NAME:-1.0.3}"
-GRADLE_VERSION_CODE="${GRADLE_VERSION_CODE:-3}"
+GRADLE_VERSION_NAME="${GRADLE_VERSION_NAME:-1.0.4}"
+GRADLE_VERSION_CODE="${GRADLE_VERSION_CODE:-4}"
 TAG="${LUMALAB_TAG:-v${GRADLE_VERSION_NAME}}"
 REPO="shamil-ai/LumaLab"
 APK_NAME="LumaLab-${TAG}.apk"
@@ -188,7 +188,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 git add -A
 git reset -- '*.apk' '*.jks' '*.keystore' '*.lpatch' '.release_tmp' '.release_tmp/*' 2>/dev/null || true
 if ! git diff --cached --quiet; then
-    git commit -m "Release ${TAG}: Play Store Smart Auto-Updater, 60fps Zero-Lag Drag Engine & Stability Fixes"
+    git commit -m "Release ${TAG}: Layer Drawer Folder Box, Persistent Tool Switch, Clickable PDF Links & Smart Updater"
 fi
 git tag -f "$TAG"
 git push origin "$BRANCH"
@@ -388,33 +388,31 @@ done
 cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
 ### മലയാളം
-- **പ്ലേ സ്റ്റോർ സ്റ്റൈൽ സ്മാർട്ട് ഡെൽറ്റാ അപ്‌ഡേറ്റർ (`LPD1`):** പുതിയ പതിപ്പ് വരുമ്പോൾ ആപ്പ് തുറക്കുമ്പോൾ തന്നെ ഓട്ടോമാറ്റിക് അപ്‌ഡേറ്റ് സന്ദേശം ലഭിക്കും — `v1.0.2`-ൽ നിന്ന് വെറും ~3–5 MB മാത്രം ഡൗൺലോഡ് ചെയ്ത് (`DeltaApkPatcher`) SHA-256 പരിശോധിച്ച് അപ്‌ഡേറ്റ് ചെയ്യാം.
-- **60fps സീറോ-ജംപ് ഡ്രാഗ് & പെർഫോമൻസ് എഞ്ചിൻ:** ലെയറുകൾ നീക്കുമ്പോൾ ചാടുന്നതും വിറയ്ക്കുന്നതും ഒഴിവാക്കി, സ്മൂത്ത് ഹിസ്റ്റെറിസിസ് മാഗ്നറ്റ് സ്നാപ്പും Zero-Recomposition ലൈവ് ക്യാൻവാസും ചേർത്തു.
-- **ടോപ്പ്-ലെഫ്റ്റ് ആങ്കേർഡ് റീസൈസിംഗ് (PixelLab-Exact):** എല്ലാ ലെയറുകളുടെയും വലിപ്പം കൂട്ടുമ്പോഴും കുറയ്ക്കുമ്പോഴും മുകളിൽ-ഇടത് മൂല അനങ്ങാതെ നിൽക്കും.
-- **12-ബട്ടൺ ഡ്യുവൽ അലൈൻ, 8K എക്സ്പോർട്ട്, കോപ്പി/പേസ്റ്റ് & ഇറേസ് കളർ:** മൾട്ടി-ഫോണ്ട് സ്പാൻസ്, Group/Merge ഡയലോഗ്, Blank Page on `+`, Drag Reorder, അൾട്രാ-തിൻ ഗ്രിഡ്/റൂളർ ഗൈഡുകൾ.
+- **ലെയർ ഡ്രോയർ ഫോൾഡർ / ഗ്രൂപ്പ് ബോക്സ് & എക്സ്പാൻഡബിൾ ട്രീ:** `Select (N)` ബാറിൽ പുതിയ **Folder** ബട്ടൺ (`Create New Folder` / `Add to Folder`), തിളക്കമുള്ള നീല ചെക്ക്‌ബോക്സുകൾ, യഥാർത്ഥ ഗ്രൂപ്പ് തമ്പ്‌നെയിലുകൾ, `▸`/`▾` ഫോൾഡർ എക്സ്പാൻഡ്, **Remove from Folder**.
+- **Canva-സ്റ്റൈൽ ലെയർ ഹൈപ്പർലിങ്ക് & ക്ലിക്കബിൾ PDF എക്സ്പോർട്ട് (`link`):** എല്ലാ ലെയറുകളിലും `https://`, `wa.me/`, `tel:`, `mailto:` ലിങ്കുകൾ — PDF-ൽ ടാപ്പ് ചെയ്താൽ നേരിട്ട് തുറക്കും.
+- **ലെയർ മാറുമ്പോൾ ടൂൾ തുടരുന്ന Persistent Active Tool** & **പ്ലേ സ്റ്റോർ സ്റ്റൈൽ `Update Now` / `Later` സ്മാർട്ട് അപ്‌ഡേറ്റർ (`~3–5 MB`, `+91 6238986403` WhatsApp സപ്പോർട്ട്)**.
 
 <!-- LANG:EN -->
 ### English
-- **Play Store-Style Smart Delta Auto-Updater (`GitHubAutoUpdater` + `DeltaApkPatcher`):** Triple-check update detection (`versionCode`, semantic tag, and `delta_manifest.json` SHA-256 with CDN cache-busting), automatic 3-attempt download retry, inline unknown-sources install permission resume, and ~3–5 MB incremental `.lpatch` updates from `v1.0.2` (with automatic full-APK fallback).
-- **60fps Zero-Jump Drag & Rendering Engine:** Locked drag baseline, hysteresis magnet snap (zero guide oscillation), zero-recomposition `StateFlow` live transform draw loop, `StaticLayout` LRU caching, and debounced background page thumbnails.
-- **Top-Left Anchored Resizing & Stability Fixes:** PixelLab-exact top-left anchoring across all layer types and Batch `Rel Size`, signed flip-scale preservation, span clamping on text edit, and `Erase Color` loupe zoom positioning fix.
-- **Full PixelLab Parity Studio:** 12-button Dual Rel Pos, 8K Proportional Export, Top-Bar Copy/Paste, Partial Multi-Font Spans, Group vs Merge, Blank Page on `+`, Drag Page Reorder, and 71 3D Materials.
+- **Layer Drawer Folder / Group Box & Expandable Tree (`LayerDrawer.kt` + `LumaViewModel.kt` + `CanvasRenderer.kt`):** Dedicated **Folder** button in `Select (N)` bar (Create New Folder or Add to existing Folder while keeping exact world positions), high-contrast blue multi-select checkboxes + `All`/`Clear`, crisp Folder Box rows with real composited group thumbnails, `▸`/`▾` expand/collapse browsing, and one-tap **Remove from Folder**.
+- **Persistent Active Tool on Layer Switch & Canva-Style Clickable PDF Links (`PdfLinkAnnotator.kt`):** Supported tool drawers stay open and re-bind when tapping another layer on canvas; attach `https://`, `wa.me/`, `tel:`, or `mailto:` links to any layer with real PDF `/Subtype /Link` annotations.
+- **Play Store-Style `Update Now (size)` / `Later` Smart Delta Updater & Direct WhatsApp Support (`+91 6238986403`):** ~3–5 MB `.lpatch` delta updates, SHA-256 verification, and 60fps zero-jump drag engine.
 
 <!-- LANG:AR -->
 ### العربية
-- **محدّث ذكي تلقائي بأسلوب Play Store (`LPD1`):** فحص ثلاثي للإصدارات مع كسر ذاكرة التخزين المؤقت، وتنزيل التحديثات الجزئية (~3–5 MB من `v1.0.2`) مع التحقق من SHA-256 والرجوع التلقائي للنسخة الكاملة.
-- **محرك سحب وعرض 60fps بدون قفز أو تقطيع:** ثبات تام للطبقة أثناء السحب مع محاذاة مغناطيسية سلسة (`Hysteresis Snap`) ومنع إعادة التركيب غير الضرورية للواجهة.
-- **تغيير الحجم المثبّت من الزاوية العلوية اليسرى:** ثبات كامل للزاوية العلوية اليسرى لجميع الطبقات مع الحفاظ على الانعكاس (`Flip`) ودعم التصدير حتى 8K ونسخ/لصق الطبقات.
+- **مجلدات الطبقات القابلة للتوسيع وصندوق الاختيار المتعدد (`LayerDrawer`):** زر **Folder** مخصص للإنشاء أو الإضافة إلى مجلد موجود، ومربعات تحديد زرقاء واضحة، ومعاينة حقيقية للمجموعة مع إزالة سريعة من المجلد.
+- **روابط الطبقات وتصدير PDF قابل للنقر + استمرار الأداة النشطة عند تبديل الطبقات.**
+- **محدّث `Update Now` / `Later` الذكي (~3–5 MB) ودعم WhatsApp المباشر (`+91 6238986403`).**
 
 <!-- LANG:HI -->
 ### हिन्दी
-- **Play Store-स्टाइल स्मार्ट डेल्टा ऑटो-अपडेटर (`LPD1`):** ट्रिपल-चेक अपडेट डिटेक्शन, ऑटो-रिट्राय डाउनलोड और `v1.0.2` से केवल ~3–5 MB स्मार्ट पैच अपडेट (SHA-256 वेरिफिकेशन और ऑटो-इंस्टॉल परमिशन रेज़्यूमे के साथ)।
-- **60fps ज़ीरो-जंप ड्रैग और रेंडर इंजन:** स्मूथ हिस्टैरिसीस मैग्नेट स्नैप, ज़ीरो-रीकंपोज़िशन लाइव ड्रैग और तेज़ `StaticLayout` कैशिंग।
-- **टॉप-लेफ्ट एंकर्ड रीसाइज़िंग और स्थिरता सुधार:** सभी लेयर्स में टॉप-लेफ्ट लॉक, मल्टी-फॉन्ट स्पैन क्लैम्पिंग, 8K एक्सपोर्ट, ग्रुप/मर्ज और 12-बटन डुअल अलाइन।
+- **लेयर ड्रॉअर फोल्डर / ग्रुप बॉक्स और एक्सपैंडेबल ट्री:** `Select (N)` बार में **Folder** बटन (नया फोल्डर बनाएँ या मौजूदा में जोड़ें), साफ़ नीले चेकबॉक्स, असली ग्रुप थंबनेल और `▸`/`▾` ब्राउज़िंग।
+- **कैनवास लेयर स्विच पर Persistent Active Tool और क्लिक करने योग्य PDF लिंक (`link`)।**
+- **`Update Now` / `Later` स्मार्ट डेल्टा अपडेटर (~3–5 MB) और डायरेक्ट WhatsApp सपोर्ट (`+91 6238986403`)।**
 
 ---
 **Release Info:** `__APK_NAME__` · `__NEW_MB__ MB` · Updated `__IST_TIME__` · SHA-256: `__NEW_SHORT12__…`
-**Need a new feature or update?** Contact: **+91 6238986403** • [WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403)
+**Need help or report an issue?** **+91 6238986403** • [Tap for WhatsApp](https://wa.me/916238986403?text=Hi%20LumaLab%20Support%2C%20) • [Telegram](https://t.me/+916238986403)
 EOF
 python3 - "$NOTES_FILE" "$APK_NAME" "$NEW_MB" "$IST_TIME" "$NEW_SHORT12" <<'PYEOF'
 import sys
@@ -440,7 +438,7 @@ with open(notes_path, "r", encoding="utf-8") as f:
     body = f.read()
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump({
-        "name": f"LumaLab {tag} — Play Store Smart Auto-Updater, 60fps Zero-Lag Drag & Stability",
+        "name": f"LumaLab {tag} — Folder Box, Persistent Tool, Clickable PDF Links & Smart Updater",
         "body": body,
         "draft": False,
         "make_latest": "true"
@@ -452,7 +450,7 @@ EDIT_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-time
     "https://api.github.com/repos/${REPO}/releases/${REL_ID}")"
 if [ "$EDIT_CODE" != "200" ]; then
     gh release edit "$TAG" --repo "$REPO" \
-        --title "LumaLab ${TAG} — Play Store Smart Auto-Updater, 60fps Zero-Lag Drag & Stability" \
+        --title "LumaLab ${TAG} — Folder Box, Persistent Tool, Clickable PDF Links & Smart Updater" \
         --notes-file "$NOTES_FILE" \
         --latest --draft=false
 fi

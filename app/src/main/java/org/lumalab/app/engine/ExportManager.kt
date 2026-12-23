@@ -102,15 +102,21 @@ object ExportManager {
                 ExportFormat.PDF, ExportFormat.CMYK_PDF -> {
                     if (isCmykMode) {
                         val pageBitmaps = ArrayList<Bitmap>(pageIndices.size)
+                        val pageLinks = ArrayList<List<PdfLinkRect>>(pageIndices.size)
+                        val safeDpi = options.dpi.coerceIn(72, 1200).toFloat()
+                        val wPt = outW.coerceAtLeast(1) * 72f / safeDpi
+                        val hPt = outH.coerceAtLeast(1) * 72f / safeDpi
                         try {
                             pageIndices.forEachIndexed { seqIdx, pageIdx ->
                                 onProgress("Rendering CMYK PDF page ${seqIdx + 1}/${pageIndices.size}", 0.1f + 0.55f * ((seqIdx + 1f) / pageIndices.size))
                                 val pageState = state.pageProjectState(pageIdx)
                                 pageBitmaps.add(renderScaledBitmap(pageState, outW, outH, preserveAlpha = false))
+                                pageLinks.add(PdfLinkAnnotator.collectPageLinks(pageState, wPt, hPt))
                             }
                             onProgress("Separating /DeviceCMYK PDF (${options.dpi} DPI)...", 0.78f)
                             val cmykBytes = withContext(Dispatchers.Default) {
-                                CmykPdfWriter.encodeCmykPdf(pageBitmaps, dpi = options.dpi)
+                                val raw = CmykPdfWriter.encodeCmykPdf(pageBitmaps, dpi = options.dpi)
+                                PdfLinkAnnotator.injectLinksIntoPdf(raw, pageLinks)
                             }
                             onProgress("Saving CMYK PDF atomically...", 0.92f)
                             saveBytesExport(context, cmykBytes, "$baseName.pdf", format, mimeOverride = "application/pdf", isMedia = false)
@@ -119,6 +125,7 @@ object ExportManager {
                         }
                     } else {
                         val pdf = PdfDocument()
+                        val pageLinks = ArrayList<List<PdfLinkRect>>(pageIndices.size)
                         try {
                             pageIndices.forEachIndexed { seqIdx, pageIdx ->
                                 onProgress("Rendering PDF page ${seqIdx + 1}/${pageIndices.size}", 0.1f + 0.7f * ((seqIdx + 1f) / pageIndices.size))
@@ -127,9 +134,10 @@ object ExportManager {
                                 val page = pdf.startPage(pageInfo)
                                 renderVectorPdfPage(page.canvas, pageState, outW, outH)
                                 pdf.finishPage(page)
+                                pageLinks.add(PdfLinkAnnotator.collectPageLinks(pageState, outW.toFloat(), outH.toFloat()))
                             }
                             onProgress("Saving PDF atomically...", 0.9f)
-                            savePdfDocument(context, pdf, "$baseName.pdf")
+                            savePdfDocument(context, pdf, "$baseName.pdf", pageLinks)
                         } finally {
                             pdf.close()
                         }
@@ -406,24 +414,35 @@ object ExportManager {
                     val outFile = File(exportsDir, "$base.pdf")
                     if (isCmykMode) {
                         val pageBitmaps = ArrayList<Bitmap>(pageIndices.size)
+                        val pageLinks = ArrayList<List<PdfLinkRect>>(pageIndices.size)
+                        val safeDpi = options.dpi.coerceIn(72, 1200).toFloat()
+                        val wPt = dims.first.coerceAtLeast(1) * 72f / safeDpi
+                        val hPt = dims.second.coerceAtLeast(1) * 72f / safeDpi
                         try {
                             pageIndices.forEach { pageIdx ->
-                                pageBitmaps.add(renderScaledBitmap(state.pageProjectState(pageIdx), dims.first, dims.second, preserveAlpha = false))
+                                val pState = state.pageProjectState(pageIdx)
+                                pageBitmaps.add(renderScaledBitmap(pState, dims.first, dims.second, preserveAlpha = false))
+                                pageLinks.add(PdfLinkAnnotator.collectPageLinks(pState, wPt, hPt))
                             }
-                            outFile.writeBytes(CmykPdfWriter.encodeCmykPdf(pageBitmaps, dpi = options.dpi))
+                            val rawCmyk = CmykPdfWriter.encodeCmykPdf(pageBitmaps, dpi = options.dpi)
+                            outFile.writeBytes(PdfLinkAnnotator.injectLinksIntoPdf(rawCmyk, pageLinks))
                         } finally {
                             pageBitmaps.forEach { if (!it.isRecycled) it.recycle() }
                         }
                     } else {
                         val pdf = PdfDocument()
+                        val pageLinks = ArrayList<List<PdfLinkRect>>(pageIndices.size)
                         try {
                             pageIndices.forEachIndexed { seqIdx, pageIdx ->
+                                val pState = state.pageProjectState(pageIdx)
                                 val info = PdfDocument.PageInfo.Builder(dims.first, dims.second, seqIdx + 1).create()
                                 val page = pdf.startPage(info)
-                                renderVectorPdfPage(page.canvas, state.pageProjectState(pageIdx), dims.first, dims.second)
+                                renderVectorPdfPage(page.canvas, pState, dims.first, dims.second)
                                 pdf.finishPage(page)
+                                pageLinks.add(PdfLinkAnnotator.collectPageLinks(pState, dims.first.toFloat(), dims.second.toFloat()))
                             }
-                            FileOutputStream(outFile).use { pdf.writeTo(it) }
+                            val rawPdf = java.io.ByteArrayOutputStream().apply { pdf.writeTo(this) }.toByteArray()
+                            outFile.writeBytes(PdfLinkAnnotator.injectLinksIntoPdf(rawPdf, pageLinks))
                         } finally {
                             pdf.close()
                         }
@@ -917,9 +936,11 @@ object ExportManager {
     private fun savePdfDocument(
         context: Context,
         pdf: PdfDocument,
-        fileName: String
+        fileName: String,
+        pageLinks: List<List<PdfLinkRect>> = emptyList()
     ): ExportResult {
-        val bytes = java.io.ByteArrayOutputStream().apply { pdf.writeTo(this) }.toByteArray()
+        val rawBytes = java.io.ByteArrayOutputStream().apply { pdf.writeTo(this) }.toByteArray()
+        val bytes = PdfLinkAnnotator.injectLinksIntoPdf(rawBytes, pageLinks)
         return saveBytesExport(context, bytes, fileName, ExportFormat.PDF, isMedia = false)
     }
 

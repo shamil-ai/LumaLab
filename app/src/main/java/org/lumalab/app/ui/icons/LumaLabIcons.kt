@@ -1621,4 +1621,44 @@ object LumaLabIcons {
             moveTo(9.5f, 19f); lineTo(5f, 19f); lineTo(5f, 14.5f)
         }
     }
+
+    val Link: ImageVector by lazy {
+        icon("Link") {
+            moveTo(10.2f, 13.8f); lineTo(13.8f, 10.2f)
+            moveTo(9f, 15f)
+            lineTo(7.2f, 16.8f)
+            curveTo(5.6f, 18.4f, 5.6f, 20.2f, 7.2f, 20.2f)
+            curveTo(8.8f, 20.2f, 10.6f, 18.4f, 12.2f, 16.8f)
+            lineTo(13.5f, 15.5f)
+            moveTo(15f, 9f)
+            lineTo(16.8f, 7.2f)
+            curveTo(18.4f, 5.6f, 18.4f, 3.8f, 16.8f, 3.8f)
+            curveTo(15.2f, 3.8f, 13.4f, 5.6f, 11.8f, 7.2f)
+            lineTo(10.5f, 8.5f)
+        }
+    }
+
+    val FolderOpen: ImageVector by lazy {
+        icon("FolderOpen") {
+            moveTo(3f, 6f); lineTo(9f, 6f); lineTo(11f, 8f); lineTo(19f, 8f); lineTo(19f, 10.5f)
+            moveTo(3f, 6f); lineTo(3f, 18.5f); lineTo(18.5f, 18.5f); lineTo(21.5f, 11f); lineTo(6f, 11f); lineTo(3f, 18.5f)
+        }
+    }
+
+    val GridView: ImageVector by lazy {
+        icon("GridView") {
+            moveTo(4f, 4f); lineTo(10f, 4f); lineTo(10f, 10f); lineTo(4f, 10f); close()
+            moveTo(14f, 4f); lineTo(20f, 4f); lineTo(20f, 10f); lineTo(14f, 10f); close()
+            moveTo(4f, 14f); lineTo(10f, 14f); lineTo(10f, 20f); lineTo(4f, 20f); close()
+            moveTo(14f, 14f); lineTo(20f, 14f); lineTo(20f, 20f); lineTo(14f, 20f); close()
+        }
+    }
+
+    val EjectFromFolder: ImageVector by lazy {
+        icon("EjectFromFolder") {
+            moveTo(9f, 20f); lineTo(4.5f, 20f); lineTo(4.5f, 4f); lineTo(9f, 4f)
+            moveTo(11f, 12f); lineTo(20f, 12f)
+            moveTo(16.5f, 8.5f); lineTo(20f, 12f); lineTo(16.5f, 15.5f)
+        }
+    }
 }

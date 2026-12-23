@@ -1229,6 +1229,7 @@ object ProjectSerializer {
         put("isClippedToBelow", layer.isClippedToBelow)
         put("blendMode", layer.blendMode.name)
         layer.parentGroupId?.let { put("parentGroupId", it) }
+        layer.linkUrl?.takeIf { it.isNotBlank() }?.let { put("linkUrl", it) }
 
         when (layer) {
             is TextLayer -> {
@@ -1719,6 +1720,7 @@ object ProjectSerializer {
         val blendMode = runCatching { LayerBlendMode.valueOf(json.optString("blendMode", "NORMAL")) }
             .getOrDefault(LayerBlendMode.NORMAL)
         val parentGroupId = if (json.has("parentGroupId")) json.optString("parentGroupId").takeIf { it.isNotBlank() } else null
+        val linkUrl = if (json.has("linkUrl")) json.optString("linkUrl").takeIf { it.isNotBlank() } else null
 
         val parsed: CanvasLayer? = when (json.optString("type")) {
             "text" -> TextLayer(
@@ -2080,7 +2082,7 @@ object ProjectSerializer {
             )
             else -> null
         }
-        return parsed?.withParentGroup(parentGroupId)
+        return parsed?.withParentGroup(parentGroupId)?.withCommon(linkUrl = linkUrl)
     }
 
     private fun layer3DToJson(c: Layer3DConfig): JSONObject = JSONObject().apply {
