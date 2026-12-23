@@ -314,6 +314,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private fun checkForRecoverableAutosave() {
         val ctx = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
+            val hasRecovery = AutoSaveManager.hasUncleanRecovery(ctx)
             val internalLb = File(ctx.filesDir, "autosave.lb")
             val internalLegacy = File(ctx.filesDir, "autosave.lumalab")
             val hasInternal = (internalLb.exists() && internalLb.length() > 120L) || (internalLegacy.exists() && internalLegacy.length() > 120L)
@@ -325,7 +326,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             (File(d, "lumalab_ext.json").exists() || File(d, "data.plab").exists())
                     } == true
             }.getOrDefault(false)
-            if (hasInternal || hasExt) {
+            if (hasRecovery || hasInternal || hasExt) {
                 _ui.update { it.copy(showRecoverSessionDialog = true) }
             }
         }
@@ -333,8 +334,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissRecoverSessionDialog(discardAutosave: Boolean = false) {
         _ui.update { it.copy(showRecoverSessionDialog = false) }
+        val ctx = getApplication<Application>()
         if (discardAutosave) {
-            val ctx = getApplication<Application>()
+            AutoSaveManager.clearRecovery(ctx)
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { File(ctx.filesDir, "autosave.lb").delete(); File(ctx.filesDir, "autosave.lumalab").delete() }
             }
@@ -347,6 +349,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val latest = _project.value
         autosaveJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
+            AutoSaveManager.saveRecoverySnapshot(ctx, latest)
             ProjectSerializer.saveAutosave(ctx, latest)
         }
     }
@@ -594,6 +597,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         autosaveJob = viewModelScope.launch {
             kotlinx.coroutines.delay(400L)
             ProjectSerializer.saveAutosave(ctx, latest)
+            kotlinx.coroutines.delay(19_600L)
+            AutoSaveManager.saveRecoverySnapshot(ctx, latest)
         }
     }
 
@@ -882,6 +887,16 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleMagnetSnap() {
         _ui.update {
             it.copy(gridConfig = it.gridConfig.copy(isMagnetSnapEnabled = !it.gridConfig.isMagnetSnapEnabled))
+        }
+    }
+
+    fun toggleShowPrintBleed() {
+        _ui.update {
+            val next = !it.gridConfig.showPrintBleed
+            it.copy(
+                gridConfig = it.gridConfig.copy(showPrintBleed = next),
+                snackbarMessage = if (next) "Print Bleed Guide ON (3mm)" else "Print Bleed Guide OFF"
+            )
         }
     }
 
@@ -1507,7 +1522,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         return when (tool) {
             ToolKey.LAYER_POSITION, ToolKey.LAYER_RELATIVE_POS, ToolKey.LAYER_LINK -> tool
             ToolKey.LAYER_BLENDING -> if (layer !is GroupLayer) tool else ToolKey.NONE
-            ToolKey.LAYER_ADJUST -> if (layer is TextLayer || layer is ImageLayer || layer is ShapeLayer) tool else ToolKey.NONE
+            ToolKey.LAYER_ADJUST -> if (layer !is GroupLayer) tool else ToolKey.NONE
             ToolKey.TEXT_STYLES, ToolKey.TEXT_PADDING, ToolKey.TEXT_FONT, ToolKey.TEXT_SIZE,
             ToolKey.TEXT_COLOR, ToolKey.TEXT_STYLE, ToolKey.TEXT_FORMAT, ToolKey.TEXT_ALIGN,
             ToolKey.TEXT_SPACING, ToolKey.TEXT_LINE_SPACING, ToolKey.TEXT_BACKGROUND,
@@ -1556,22 +1571,24 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE ->
                 when (layer) {
                     is TextLayer -> ToolKey.TEXT_TEXTURE
-                    is ImageLayer, is ShapeLayer -> ToolKey.LAYER_TEXTURE
+                    !is GroupLayer -> ToolKey.LAYER_TEXTURE
                     else -> ToolKey.NONE
                 }
             ToolKey.TEXT_FILTER, ToolKey.LAYER_FILTER ->
                 when (layer) {
                     is TextLayer -> ToolKey.TEXT_FILTER
-                    is ImageLayer, is ShapeLayer -> ToolKey.LAYER_FILTER
+                    !is GroupLayer -> ToolKey.LAYER_FILTER
                     else -> ToolKey.NONE
                 }
             ToolKey.LAYER_SIZE -> if (layer !is TextLayer) tool else ToolKey.NONE
             ToolKey.LAYER_COLOR ->
                 if (layer is ShapeLayer || layer is BezierLayer || layer is ArrowLayer || layer is VectorLayer) tool else ToolKey.NONE
             ToolKey.LAYER_COLOR_OVERLAY, ToolKey.LAYER_ERASE_COLOR ->
-                if (layer is ImageLayer) tool else ToolKey.NONE
-            ToolKey.LAYER_CORNERS, ToolKey.LAYER_3D_SHAPE ->
+                if (layer !is TextLayer && layer !is GroupLayer) tool else ToolKey.NONE
+            ToolKey.LAYER_CORNERS ->
                 if (layer is ImageLayer || layer is ShapeLayer) tool else ToolKey.NONE
+            ToolKey.LAYER_3D_SHAPE ->
+                if (layer !is TextLayer && layer !is GroupLayer) tool else ToolKey.NONE
             ToolKey.LAYER_TEXT_WRAP ->
                 if (layer is ImageLayer || layer is ShapeLayer || layer is VectorLayer) tool else ToolKey.NONE
             ToolKey.SHAPE_PICKER -> if (layer is ShapeLayer) tool else ToolKey.NONE
@@ -2356,6 +2373,151 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val id = _project.value.selectedLayerId ?: return
         commitProjectChange(recordHistory = recordHistory) { state ->
             state.copy(layers = state.layers.map { l -> if (l.id == id) updater(l) else l })
+        }
+    }
+
+    fun addDirectLayer(layer: CanvasLayer) {
+        commitProjectChange(recordHistory = true) { state ->
+            state.copy(
+                layers = state.layers + layer,
+                selectedLayerId = layer.id
+            )
+        }
+        val nextTab = if (layer is TextLayer) BottomTab.TEXT else BottomTab.ELEMENTS
+        _ui.update { it.copy(activeTab = nextTab, activeTool = ToolKey.NONE) }
+    }
+
+    fun addTypographySticker(preset: org.lumalab.app.assets.TypographyStickerPreset) {
+        val state = _project.value
+        val cw = state.canvasWidth.toFloat()
+        val ch = state.canvasHeight.toFloat()
+        if (preset.svgPaths.isNotEmpty()) {
+            val dim = minOf(cw, ch) * 0.42f
+            addDirectLayer(
+                VectorLayer(
+                    name = preset.title,
+                    x = cw / 2f,
+                    y = ch / 2f,
+                    width = dim,
+                    height = dim,
+                    paths = preset.svgPaths,
+                    sourceWidth = 24f,
+                    sourceHeight = 24f,
+                    fillColorOverride = preset.primaryColor
+                )
+            )
+            return
+        }
+        val ctx = getApplication<Application>()
+        val isRtl = preset.language == org.lumalab.app.assets.TypographyLanguageFilter.ISLAMIC ||
+            preset.language == org.lumalab.app.assets.TypographyLanguageFilter.ARABIC ||
+            preset.language == org.lumalab.app.assets.TypographyLanguageFilter.URDU
+        val fontHint = when (preset.language) {
+            org.lumalab.app.assets.TypographyLanguageFilter.MALAYALAM -> "malayalam"
+            org.lumalab.app.assets.TypographyLanguageFilter.ISLAMIC,
+            org.lumalab.app.assets.TypographyLanguageFilter.ARABIC,
+            org.lumalab.app.assets.TypographyLanguageFilter.URDU -> "arabic"
+            else -> null
+        }
+        val resolvedFont = fontHint?.let { FontManager.resolveFontKeyFuzzy(ctx, it) } ?: "system:sans-bold"
+        val fs = (minOf(cw, ch) * 0.082f).coerceIn(36f, 120f)
+        val tl = TextLayer(
+            name = preset.title,
+            x = cw / 2f,
+            y = ch / 2f,
+            width = cw * 0.78f,
+            height = fs * 2.2f,
+            text = preset.displayText,
+            fontKey = resolvedFont,
+            fontSize = fs,
+            color = preset.primaryColor,
+            gradient = preset.gradient,
+            textBgColor = preset.bgColor,
+            textBgRadius = 22f,
+            paddingH = if (preset.bgColor != null) 28f else 12f,
+            paddingV = if (preset.bgColor != null) 16f else 8f,
+            isBold = preset.isBold,
+            isItalic = preset.isItalic,
+            letterSpacing = preset.letterSpacing,
+            textDirection = if (isRtl) TextDirectionMode.RTL else TextDirectionMode.AUTO,
+            stroke = preset.strokeColor?.let { StrokeConfig(true, it, 4f) } ?: StrokeConfig()
+        )
+        addDirectLayer(tl.copy(height = maxOf(tl.height, CanvasRenderer.measureTextLayerHeight(tl))))
+    }
+
+    fun addDesignerVectorIcon(icon: org.lumalab.app.assets.DesignerVectorIcon) {
+        val state = _project.value
+        val dim = minOf(state.canvasWidth, state.canvasHeight) * 0.24f
+        addDirectLayer(
+            VectorLayer(
+                name = icon.title,
+                x = state.canvasWidth / 2f,
+                y = state.canvasHeight / 2f,
+                width = dim,
+                height = dim,
+                paths = icon.paths,
+                sourceWidth = 24f,
+                sourceHeight = 24f
+            )
+        )
+    }
+
+    fun convertSelectedTextToVectorPath() {
+        val sel = _project.value.selectedLayer as? TextLayer ?: return
+        val vec = TextPathConverter.convertTextLayerToVector(getApplication(), sel)
+        if (vec == null) {
+            showMessage("Could not outline empty text")
+            return
+        }
+        commitProjectChange(recordHistory = true) { state ->
+            state.copy(
+                layers = state.layers.map { if (it.id == sel.id) vec else it },
+                selectedLayerId = vec.id
+            )
+        }
+        _ui.update { it.copy(activeTab = BottomTab.ELEMENTS, activeTool = ToolKey.NONE) }
+        showMessage("Converted text to editable Vector Path!")
+    }
+
+    fun applyMagicResize(newW: Int, newH: Int) {
+        commitProjectChange(recordHistory = true) { state ->
+            MagicResizeEngine.resizeProject(state, newW, newH)
+        }
+        showMessage("Resized to ${newW}×${newH}")
+    }
+
+    fun loadDirectProjectState(loaded: ProjectState, displayName: String? = null) {
+        BitmapUtils.clearPinnedProxies()
+        _project.value = loaded
+        pageUndoStacks.clear()
+        pageRedoStacks.clear()
+        syncUndoFlags()
+        _ui.update {
+            it.copy(
+                currentProjectSource = null,
+                currentProjectDisplayName = displayName ?: loaded.projectName,
+                activeTool = ToolKey.NONE
+            )
+        }
+        showMessage("Opened ${displayName ?: loaded.projectName}")
+    }
+
+    fun updateLayerAnimation(layerId: String, anim: LayerAnimationType, durationMs: Int, delayMs: Int) {
+        commitProjectChange(recordHistory = true) { state ->
+            state.copy(
+                layers = state.layers.map { l ->
+                    if (l.id != layerId) l else when (l) {
+                        is TextLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
+                        is ImageLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
+                        is ShapeLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
+                        is VectorLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
+                        is DrawingLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
+                        is BezierLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
+                        is ArrowLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
+                        is GroupLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
+                    }
+                }
+            )
         }
     }
 
@@ -3808,7 +3970,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         _ui.update { it.copy(showRecoverSessionDialog = false) }
         viewModelScope.launch {
-            val loaded = ProjectSerializer.loadAutosave(ctx)
+            val loaded = AutoSaveManager.loadRecoverySnapshot(ctx) ?: ProjectSerializer.loadAutosave(ctx)
             if (loaded != null) {
                 hasUserEditedSession = true
                 BitmapUtils.clearPinnedProxies()
@@ -4494,7 +4656,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         customRange: String = "1",
         outlineText: Boolean = true,
         dpi: Int = 300,
-        colorMode: String = "RGB"
+        colorMode: String = "RGB",
+        targetPdfBytes: Long? = null,
+        showBleedCropMarks: Boolean = false
     ) {
         val ctx = getApplication<Application>()
         activeIoJob?.cancel()
@@ -4515,7 +4679,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     rawFileName = fileName,
                     pageScope = pageScope,
                     customRange = customRange,
-                    options = ExportOptions(dpi = dpi, outlineText = outlineText, colorMode = colorMode),
+                    options = ExportOptions(
+                        dpi = dpi,
+                        outlineText = outlineText,
+                        colorMode = colorMode,
+                        targetPdfBytes = targetPdfBytes,
+                        showBleedCropMarks = showBleedCropMarks
+                    ),
                     onProgress = { step, frac ->
                         _ui.update { cur ->
                             cur.copy(operationProgress = OperationProgress("Exporting .${format.label}", step, frac.coerceIn(0f, 1f)))

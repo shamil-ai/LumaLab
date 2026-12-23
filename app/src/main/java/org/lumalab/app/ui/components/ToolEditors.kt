@@ -2,6 +2,7 @@ package org.lumalab.app.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -507,6 +508,34 @@ fun ColorSwatchStrip(
                     )
                 )
         )
+
+        // Palette Extractor chip (extracts 6 dominant colors from active project/image)
+        if (onRequestEyedropperBitmap != null) {
+            val palCtx = androidx.compose.ui.platform.LocalContext.current
+            val palScope = androidx.compose.runtime.rememberCoroutineScope()
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(Color(0xFF121212))
+                    .border(1.dp, Color(0xFF2A2A2A))
+                    .clickable {
+                        palScope.launch {
+                            val bmp = onRequestEyedropperBitmap() ?: return@launch
+                            val extracted = org.lumalab.app.engine.ColorPaletteExtractor.extractDominantColors(bmp, 6)
+                            if (!bmp.isRecycled) bmp.recycle()
+                            if (extracted.isNotEmpty()) {
+                                org.lumalab.app.engine.ColorPaletteExtractor.saveActivePalette(palCtx, extracted)
+                                extracted.reversed().forEach { recordRecentCustomColor(it) }
+                                onSelectColor(extracted.first())
+                                android.widget.Toast.makeText(palCtx, "Extracted ${extracted.size} palette colors!", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(LumaLabIcons.Palette, "Extract Palette", tint = Color(0xFF60A5FA), modifier = Modifier.size(22.dp))
+            }
+        }
 
         // Permanently pinned 48dp x 48dp dark square '+' button on far right
         Box(

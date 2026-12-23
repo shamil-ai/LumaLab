@@ -1661,4 +1661,56 @@ object LumaLabIcons {
             moveTo(16.5f, 8.5f); lineTo(20f, 12f); lineTo(16.5f, 15.5f)
         }
     }
+
+    val QrCode: ImageVector by lazy {
+        icon("QrCode") {
+            moveTo(3f, 3f); lineTo(10f, 3f); lineTo(10f, 10f); lineTo(3f, 10f); close()
+            moveTo(14f, 3f); lineTo(21f, 3f); lineTo(21f, 10f); lineTo(14f, 10f); close()
+            moveTo(3f, 14f); lineTo(10f, 14f); lineTo(10f, 21f); lineTo(3f, 21f); close()
+            moveTo(14f, 14f); lineTo(17f, 14f); moveTo(20f, 14f); lineTo(21f, 14f)
+            moveTo(14f, 18f); lineTo(18f, 18f); moveTo(20f, 17f); lineTo(21f, 21f)
+        }
+    }
+
+    val VideoPlay: ImageVector by lazy {
+        icon("VideoPlay") {
+            moveTo(3f, 5f); lineTo(21f, 5f); lineTo(21f, 19f); lineTo(3f, 19f); close()
+            moveTo(10f, 9f); lineTo(15.5f, 12f); lineTo(10f, 15f); close()
+        }
+    }
+
+    val ResizeMagic: ImageVector by lazy {
+        icon("ResizeMagic") {
+            moveTo(4f, 9f); lineTo(4f, 4f); lineTo(9f, 4f)
+            moveTo(20f, 15f); lineTo(20f, 20f); lineTo(15f, 20f)
+            moveTo(4f, 4f); lineTo(10f, 10f)
+            moveTo(20f, 20f); lineTo(14f, 14f)
+            moveTo(15f, 4f); lineTo(20f, 4f); lineTo(20f, 9f)
+        }
+    }
+
+    val BrandKit: ImageVector by lazy {
+        icon("BrandKit") {
+            moveTo(4f, 7f); lineTo(20f, 7f); lineTo(20f, 20f); lineTo(4f, 20f); close()
+            moveTo(9f, 7f); lineTo(9f, 4f); lineTo(15f, 4f); lineTo(15f, 7f)
+            moveTo(4f, 12f); lineTo(20f, 12f)
+        }
+    }
+
+    val PrintBleed: ImageVector by lazy {
+        icon("PrintBleed") {
+            moveTo(6f, 2f); lineTo(6f, 22f)
+            moveTo(18f, 2f); lineTo(18f, 22f)
+            moveTo(2f, 6f); lineTo(22f, 6f)
+            moveTo(2f, 18f); lineTo(22f, 18f)
+        }
+    }
+
+    val TemplateStore: ImageVector by lazy {
+        icon("TemplateStore") {
+            moveTo(3f, 4f); lineTo(21f, 4f); lineTo(21f, 9f); lineTo(3f, 9f); close()
+            moveTo(3f, 12f); lineTo(11f, 12f); lineTo(11f, 20f); lineTo(3f, 20f); close()
+            moveTo(14f, 12f); lineTo(21f, 12f); lineTo(21f, 20f); lineTo(14f, 20f); close()
+        }
+    }
 }

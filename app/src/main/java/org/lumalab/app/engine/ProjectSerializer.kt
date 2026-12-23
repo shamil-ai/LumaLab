@@ -1230,6 +1230,12 @@ object ProjectSerializer {
         put("blendMode", layer.blendMode.name)
         layer.parentGroupId?.let { put("parentGroupId", it) }
         layer.linkUrl?.takeIf { it.isNotBlank() }?.let { put("linkUrl", it) }
+        if (layer.clipPanX != 0f) put("clipPanX", layer.clipPanX.toDouble())
+        if (layer.clipPanY != 0f) put("clipPanY", layer.clipPanY.toDouble())
+        if (layer.clipZoom != 1f) put("clipZoom", layer.clipZoom.toDouble())
+        if (layer.animEntrance != LayerAnimationType.NONE) put("animEntrance", layer.animEntrance.name)
+        if (layer.animDurationMs != 600) put("animDurationMs", layer.animDurationMs)
+        if (layer.animDelayMs != 0) put("animDelayMs", layer.animDelayMs)
 
         when (layer) {
             is TextLayer -> {
@@ -1328,6 +1334,10 @@ object ProjectSerializer {
                 put("textureMaintainRatio", layer.textureMaintainRatio)
                 if (layer.psFilter.isActive()) put("psFilter", psFilterToJson(layer.psFilter))
                 if (!layer.adjustments.isIdentity()) put("proAdjustments", proAdjToJson(layer.adjustments))
+                if (layer.textPathPreset != TextPathPreset.NONE) put("textPathPreset", layer.textPathPreset.name)
+                if (layer.textPathIntensity != 50f) put("textPathIntensity", layer.textPathIntensity.toDouble())
+                if (layer.textPathOffset != 0f) put("textPathOffset", layer.textPathOffset.toDouble())
+                if (layer.autoFitBox) put("autoFitBox", true)
                 if (layer.colorSpans.isNotEmpty()) {
                     put("colorSpans", JSONArray().apply {
                         layer.colorSpans.forEach { sp ->
@@ -1430,6 +1440,7 @@ object ProjectSerializer {
                         })
                     }
                 })
+                writeUniversalLayerProps(this, layer)
             }
             is BezierLayer -> {
                 put("type", "bezier")
@@ -1462,6 +1473,7 @@ object ProjectSerializer {
                         })
                     }
                 })
+                writeUniversalLayerProps(this, layer)
             }
             is ArrowLayer -> {
                 put("type", "arrow")
@@ -1471,6 +1483,7 @@ object ProjectSerializer {
                 put("shaftThickness", layer.shaftThickness.toDouble())
                 put("fillColor", layer.fillColor)
                 layer.fillGradient?.let { put("fillGradient", gradientToJson(it)) }
+                writeUniversalLayerProps(this, layer)
             }
             is VectorLayer -> {
                 put("type", "vector")
@@ -1491,12 +1504,86 @@ object ProjectSerializer {
                         })
                     }
                 })
+                writeUniversalLayerProps(this, layer)
             }
             is GroupLayer -> {
                 put("type", "group")
                 put("isExpanded", layer.isExpanded)
+                writeUniversalLayerProps(this, layer)
             }
         }
+    }
+
+    private fun writeUniversalLayerProps(obj: JSONObject, layer: CanvasLayer) {
+        val colorOv: Int?
+        val colorOvGrad: GradientConfig?
+        val colorOvAlpha: Float
+        val adj: ProAdjustments
+        val innerSh: ShadowConfig
+        val eraseEn: Boolean
+        val eraseRules: List<EraseColorRule>
+        val texPath: String?
+        val texScale: Float
+        val texMaintain: Boolean
+        val flt: PhotoshopFilterConfig
+        val l3d: Layer3DConfig
+        val sMask: ShapeMaskConfig?
+        val bMask: BezierMaskConfig?
+        val rMask: RasterMaskConfig?
+        when (layer) {
+            is DrawingLayer -> {
+                colorOv = layer.colorOverlay; colorOvGrad = layer.colorOverlayGradient; colorOvAlpha = layer.colorOverlayAlpha
+                adj = layer.adjustments; innerSh = layer.innerShadow; eraseEn = layer.eraseColorEnabled; eraseRules = layer.eraseColorRules
+                texPath = layer.texturePath; texScale = layer.textureScale; texMaintain = layer.textureMaintainRatio
+                flt = layer.psFilter; l3d = layer.layer3d; sMask = layer.shapeMask; bMask = layer.bezierMask; rMask = layer.rasterMask
+            }
+            is BezierLayer -> {
+                colorOv = layer.colorOverlay; colorOvGrad = layer.colorOverlayGradient; colorOvAlpha = layer.colorOverlayAlpha
+                adj = layer.adjustments; innerSh = layer.innerShadow; eraseEn = layer.eraseColorEnabled; eraseRules = layer.eraseColorRules
+                texPath = layer.texturePath; texScale = layer.textureScale; texMaintain = layer.textureMaintainRatio
+                flt = layer.psFilter; l3d = layer.layer3d; sMask = layer.shapeMask; bMask = layer.bezierMask; rMask = layer.rasterMask
+            }
+            is ArrowLayer -> {
+                colorOv = layer.colorOverlay; colorOvGrad = layer.colorOverlayGradient; colorOvAlpha = layer.colorOverlayAlpha
+                adj = layer.adjustments; innerSh = layer.innerShadow; eraseEn = layer.eraseColorEnabled; eraseRules = layer.eraseColorRules
+                texPath = layer.texturePath; texScale = layer.textureScale; texMaintain = layer.textureMaintainRatio
+                flt = layer.psFilter; l3d = layer.layer3d; sMask = layer.shapeMask; bMask = layer.bezierMask; rMask = layer.rasterMask
+            }
+            is VectorLayer -> {
+                colorOv = layer.colorOverlay; colorOvGrad = layer.colorOverlayGradient; colorOvAlpha = layer.colorOverlayAlpha
+                adj = layer.adjustments; innerSh = layer.innerShadow; eraseEn = layer.eraseColorEnabled; eraseRules = layer.eraseColorRules
+                texPath = layer.texturePath; texScale = layer.textureScale; texMaintain = layer.textureMaintainRatio
+                flt = layer.psFilter; l3d = layer.layer3d; sMask = null; bMask = null; rMask = null
+            }
+            is GroupLayer -> {
+                colorOv = layer.colorOverlay; colorOvGrad = layer.colorOverlayGradient; colorOvAlpha = layer.colorOverlayAlpha
+                adj = layer.adjustments; innerSh = layer.innerShadow; eraseEn = layer.eraseColorEnabled; eraseRules = layer.eraseColorRules
+                texPath = layer.texturePath; texScale = layer.textureScale; texMaintain = layer.textureMaintainRatio
+                flt = layer.psFilter; l3d = layer.layer3d; sMask = null; bMask = null; rMask = null
+            }
+            else -> return
+        }
+        colorOv?.let { obj.put("colorOverlay", it) }
+        colorOvGrad?.let { obj.put("colorOverlayGradient", gradientToJson(it)) }
+        if (colorOvAlpha != 1f) obj.put("colorOverlayAlpha", colorOvAlpha.toDouble())
+        if (!adj.isIdentity()) obj.put("proAdjustments", proAdjToJson(adj))
+        if (innerSh.enabled) obj.put("innerShadow", shadowToJson(innerSh))
+        if (eraseEn) {
+            obj.put("eraseColorEnabled", true)
+            obj.put("eraseColorRules", JSONArray().apply {
+                eraseRules.forEach { r ->
+                    put(JSONObject().apply { put("color", r.color); put("tol", r.tolerance.toDouble()); put("sm", r.smoothEdges.toDouble()) })
+                }
+            })
+        }
+        texPath?.let { obj.put("texturePath", it) }
+        if (texScale != 1f) obj.put("textureScale", texScale.toDouble())
+        if (!texMaintain) obj.put("textureMaintainRatio", false)
+        if (flt.isActive()) obj.put("psFilter", psFilterToJson(flt))
+        if (l3d.enabled) obj.put("layer3d", layer3DToJson(l3d))
+        sMask?.let { obj.put("shapeMask", shapeMaskToJson(it)) }
+        bMask?.let { obj.put("bezierMask", bezierMaskToJson(it)) }
+        rMask?.let { obj.put("rasterMask", rasterMaskToJson(it)) }
     }
 
     private fun psFilterToJson(f: PhotoshopFilterConfig): JSONObject = JSONObject().apply {
@@ -1830,6 +1917,11 @@ object ProjectSerializer {
                 textureMaintainRatio = json.optBoolean("textureMaintainRatio", true),
                 psFilter = jsonToPsFilter(json.optJSONObject("psFilter")),
                 adjustments = jsonToProAdj(json.optJSONObject("proAdjustments")),
+                textPathPreset = runCatching { TextPathPreset.valueOf(json.optString("textPathPreset", "NONE")) }
+                    .getOrDefault(TextPathPreset.NONE),
+                textPathIntensity = json.optDouble("textPathIntensity", 50.0).toFloat(),
+                textPathOffset = json.optDouble("textPathOffset", 0.0).toFloat(),
+                autoFitBox = json.optBoolean("autoFitBox", false),
                 colorSpans = run {
                     val arr = json.optJSONArray("colorSpans") ?: return@run emptyList()
                     buildList {
@@ -2082,7 +2174,81 @@ object ProjectSerializer {
             )
             else -> null
         }
-        return parsed?.withParentGroup(parentGroupId)?.withCommon(linkUrl = linkUrl)
+        val withUniv = parsed?.let { readUniversalLayerProps(it, json) }
+        return withUniv?.withParentGroup(parentGroupId)?.withCommon(linkUrl = linkUrl)
+    }
+
+    private fun readUniversalLayerProps(layer: CanvasLayer, json: JSONObject): CanvasLayer {
+        val cPanX = json.optDouble("clipPanX", 0.0).toFloat()
+        val cPanY = json.optDouble("clipPanY", 0.0).toFloat()
+        val cZoom = json.optDouble("clipZoom", 1.0).toFloat().coerceIn(0.2f, 5f)
+        val animType = runCatching { LayerAnimationType.valueOf(json.optString("animEntrance", "NONE")) }
+            .getOrDefault(LayerAnimationType.NONE)
+        val animDur = json.optInt("animDurationMs", 600).coerceIn(100, 10000)
+        val animDel = json.optInt("animDelayMs", 0).coerceIn(0, 10000)
+
+        val colorOv = if (json.has("colorOverlay")) json.optInt("colorOverlay") else null
+        val colorOvGrad = json.optJSONObject("colorOverlayGradient")?.let { jsonToGradient(it) }
+        val colorOvAlpha = json.optDouble("colorOverlayAlpha", 1.0).toFloat()
+        val adj = jsonToProAdj(json.optJSONObject("proAdjustments"))
+        val innerSh = jsonToShadow(json.optJSONObject("innerShadow"))
+        val eraseEn = json.optBoolean("eraseColorEnabled", false)
+        val eraseRules = run {
+            val arr = json.optJSONArray("eraseColorRules") ?: return@run listOf(EraseColorRule())
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(EraseColorRule(o.optInt("color", 0xFFFFFFFF.toInt()), o.optDouble("tol", 10.0).toFloat(), o.optDouble("sm", 0.0).toFloat()))
+                }
+            }.ifEmpty { listOf(EraseColorRule()) }
+        }
+        val texPath = if (json.has("texturePath")) json.optString("texturePath").takeIf { it.isNotBlank() } else null
+        val texScale = json.optDouble("textureScale", 1.0).toFloat()
+        val texMaintain = json.optBoolean("textureMaintainRatio", true)
+        val flt = jsonToPsFilter(json.optJSONObject("psFilter"))
+        val l3d = jsonToLayer3D(json.optJSONObject("layer3d"))
+        val sMask = if (json.has("shapeMask")) jsonToShapeMask(json.optJSONObject("shapeMask")) else null
+        val bMask = if (json.has("bezierMask")) jsonToBezierMask(json.optJSONObject("bezierMask")) else null
+        val rMask = if (json.has("rasterMask")) jsonToRasterMask(json.optJSONObject("rasterMask")) else null
+
+        return when (layer) {
+            is TextLayer -> layer.copy(clipPanX = cPanX, clipPanY = cPanY, clipZoom = cZoom, animEntrance = animType, animDurationMs = animDur, animDelayMs = animDel)
+            is ImageLayer -> layer.copy(clipPanX = cPanX, clipPanY = cPanY, clipZoom = cZoom, animEntrance = animType, animDurationMs = animDur, animDelayMs = animDel)
+            is ShapeLayer -> layer.copy(clipPanX = cPanX, clipPanY = cPanY, clipZoom = cZoom, animEntrance = animType, animDurationMs = animDur, animDelayMs = animDel)
+            is DrawingLayer -> layer.copy(
+                colorOverlay = colorOv, colorOverlayGradient = colorOvGrad, colorOverlayAlpha = colorOvAlpha,
+                adjustments = adj, innerShadow = innerSh, eraseColorEnabled = eraseEn, eraseColorRules = eraseRules,
+                texturePath = texPath, textureScale = texScale, textureMaintainRatio = texMaintain, psFilter = flt, layer3d = l3d,
+                shapeMask = sMask ?: layer.shapeMask, bezierMask = bMask ?: layer.bezierMask, rasterMask = rMask ?: layer.rasterMask,
+                clipPanX = cPanX, clipPanY = cPanY, clipZoom = cZoom, animEntrance = animType, animDurationMs = animDur, animDelayMs = animDel
+            )
+            is BezierLayer -> layer.copy(
+                colorOverlay = colorOv, colorOverlayGradient = colorOvGrad, colorOverlayAlpha = colorOvAlpha,
+                adjustments = adj, innerShadow = innerSh, eraseColorEnabled = eraseEn, eraseColorRules = eraseRules,
+                texturePath = texPath, textureScale = texScale, textureMaintainRatio = texMaintain, psFilter = flt, layer3d = l3d,
+                shapeMask = sMask ?: layer.shapeMask, bezierMask = bMask ?: layer.bezierMask, rasterMask = rMask ?: layer.rasterMask,
+                clipPanX = cPanX, clipPanY = cPanY, clipZoom = cZoom, animEntrance = animType, animDurationMs = animDur, animDelayMs = animDel
+            )
+            is ArrowLayer -> layer.copy(
+                colorOverlay = colorOv, colorOverlayGradient = colorOvGrad, colorOverlayAlpha = colorOvAlpha,
+                adjustments = adj, innerShadow = innerSh, eraseColorEnabled = eraseEn, eraseColorRules = eraseRules,
+                texturePath = texPath, textureScale = texScale, textureMaintainRatio = texMaintain, psFilter = flt, layer3d = l3d,
+                shapeMask = sMask ?: layer.shapeMask, bezierMask = bMask ?: layer.bezierMask, rasterMask = rMask ?: layer.rasterMask,
+                clipPanX = cPanX, clipPanY = cPanY, clipZoom = cZoom, animEntrance = animType, animDurationMs = animDur, animDelayMs = animDel
+            )
+            is VectorLayer -> layer.copy(
+                colorOverlay = colorOv, colorOverlayGradient = colorOvGrad, colorOverlayAlpha = colorOvAlpha,
+                adjustments = adj, innerShadow = innerSh, eraseColorEnabled = eraseEn, eraseColorRules = eraseRules,
+                texturePath = texPath, textureScale = texScale, textureMaintainRatio = texMaintain, psFilter = flt, layer3d = l3d,
+                clipPanX = cPanX, clipPanY = cPanY, clipZoom = cZoom, animEntrance = animType, animDurationMs = animDur, animDelayMs = animDel
+            )
+            is GroupLayer -> layer.copy(
+                colorOverlay = colorOv, colorOverlayGradient = colorOvGrad, colorOverlayAlpha = colorOvAlpha,
+                adjustments = adj, innerShadow = innerSh, eraseColorEnabled = eraseEn, eraseColorRules = eraseRules,
+                texturePath = texPath, textureScale = texScale, textureMaintainRatio = texMaintain, psFilter = flt, layer3d = l3d,
+                clipPanX = cPanX, clipPanY = cPanY, clipZoom = cZoom, animEntrance = animType, animDurationMs = animDur, animDelayMs = animDel
+            )
+        }
     }
 
     private fun layer3DToJson(c: Layer3DConfig): JSONObject = JSONObject().apply {

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.lumalab.app.R
 import org.lumalab.app.engine.BitmapUtils
+import org.lumalab.app.engine.PdfSizeTarget
 import org.lumalab.app.model.ExportCategory
 import org.lumalab.app.model.ExportFormat
 import org.lumalab.app.model.ExportPageScope
@@ -47,8 +48,10 @@ fun ExportBottomSheet(
     pageCount: Int = 1,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onShare: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String) -> Unit,
-    onExport: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String) -> Unit
+    onShare: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean) -> Unit,
+    onExport: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean) -> Unit,
+    onOpenMockupStudio: () -> Unit = {},
+    onOpenAnimationStudio: () -> Unit = {}
 ) {
     var selectedCategory by remember { mutableStateOf(ExportCategory.IMAGE) }
     var selectedFormat by remember { mutableStateOf(ExportFormat.PNG) }
@@ -56,6 +59,8 @@ fun ExportBottomSheet(
     var outlineText by remember { mutableStateOf(true) }
     var dpi by remember { mutableIntStateOf(300) }
     var colorMode by remember { mutableStateOf("RGB") }
+    var pdfSizeTarget by remember { mutableStateOf(PdfSizeTarget.FULL) }
+    var showBleedCropMarks by remember { mutableStateOf(false) }
     var pageScope by remember(pageCount) {
         mutableStateOf(if (pageCount > 1) ExportPageScope.ALL_PAGES else ExportPageScope.CURRENT_PAGE)
     }
@@ -143,8 +148,36 @@ fun ExportBottomSheet(
                         PixelLabIcon(R.drawable.pl_action_save, null, Color(0xFF2680EB), Modifier.size(18.dp))
                         Text("Export As", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
-                    Box(modifier = Modifier.size(28.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
-                        PixelLabIcon(R.drawable.pl_cancel, "Close", LumaColors.TextSecondary, Modifier.size(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF1A2234))
+                                .border(1.dp, Color(0xFF2B3852), RoundedCornerShape(6.dp))
+                                .clickable { onDismiss(); onOpenMockupStudio() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(LumaLabIcons.TemplateStore, null, tint = Color(0xFF60A5FA), modifier = Modifier.size(13.dp))
+                            Text("Mockup", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF1E1B2E))
+                                .border(1.dp, Color(0xFF3B2F5E), RoundedCornerShape(6.dp))
+                                .clickable { onDismiss(); onOpenAnimationStudio() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(LumaLabIcons.VideoPlay, null, tint = Color(0xFFC084FC), modifier = Modifier.size(13.dp))
+                            Text("MP4", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        Box(modifier = Modifier.size(28.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+                            PixelLabIcon(R.drawable.pl_cancel, "Close", LumaColors.TextSecondary, Modifier.size(14.dp))
+                        }
                     }
                 }
                 FlatHDivider()
@@ -437,6 +470,22 @@ fun ExportBottomSheet(
                         }
                     }
 
+                    if (selectedFormat == ExportFormat.PDF || selectedFormat == ExportFormat.CMYK_PDF) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text("Smart PDF Size Target", color = LumaColors.TextSecondary, fontSize = 11.5.sp)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                PdfSizeTarget.entries.forEach { target ->
+                                    PixelLabFlatButton(target.label, pdfSizeTarget == target, Modifier.weight(1f)) {
+                                        pdfSizeTarget = target
+                                    }
+                                }
+                            }
+                        }
+                        PixelLabToggleRow("Print Bleed & Corner Crop Marks", showBleedCropMarks) {
+                            showBleedCropMarks = it
+                        }
+                    }
+
                     PixelLabToggleRow("Custom File Name", customFileNameEnabled) {
                         customFileNameEnabled = it
                     }
@@ -481,7 +530,7 @@ fun ExportBottomSheet(
                             .clip(RoundedCornerShape(6.dp))
                             .background(LumaColors.SliderBlue)
                             .clickable(enabled = !isBusy) {
-                                onExport(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode)
+                                onExport(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode, pdfSizeTarget.maxBytes, showBleedCropMarks)
                             },
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
@@ -503,7 +552,7 @@ fun ExportBottomSheet(
                             .background(LumaColors.SubtleBox)
                             .border(1.dp, LumaColors.Divider, RoundedCornerShape(6.dp))
                             .clickable(enabled = !isBusy) {
-                                onShare(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode)
+                                onShare(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode, pdfSizeTarget.maxBytes, showBleedCropMarks)
                             },
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically

@@ -1,0 +1,65 @@
+{
+  "projectName": "Academic Certificate",
+  "canvasWidth": 1920,
+  "canvasHeight": 1080,
+  "background": {
+    "type": "solid",
+    "color": -330000
+  },
+  "layers": [
+    {
+      "type": "shape",
+      "id": "tpl_cert_border",
+      "name": "Gold Border",
+      "x": 960.0,
+      "y": 540.0,
+      "width": 1760.0,
+      "height": 930.0,
+      "shapeType": "RECTANGLE",
+      "fillColor": 16777215,
+      "fillOpacity": 0.0,
+      "stroke": { "enabled": true, "color": -4959479, "width": 10.0 }
+    },
+    {
+      "type": "text",
+      "id": "tpl_cert_title",
+      "name": "Certificate Header",
+      "x": 960.0,
+      "y": 240.0,
+      "width": 1500.0,
+      "height": 140.0,
+      "text": "CERTIFICATE OF EXCELLENCE",
+      "fontSize": 68.0,
+      "color": -14801093,
+      "isBold": true,
+      "alignment": "CENTER"
+    },
+    {
+      "type": "text",
+      "id": "tpl_cert_name",
+      "name": "Recipient Placeholder",
+      "x": 960.0,
+      "y": 520.0,
+      "width": 1400.0,
+      "height": 160.0,
+      "text": "{{name}}",
+      "fontSize": 96.0,
+      "color": -4959479,
+      "isBold": true,
+      "alignment": "CENTER"
+    },
+    {
+      "type": "text",
+      "id": "tpl_cert_role",
+      "name": "Role Placeholder",
+      "x": 960.0,
+      "y": 700.0,
+      "width": 1350.0,
+      "height": 120.0,
+      "text": "{{role}}",
+      "fontSize": 44.0,
+      "color": -12036743,
+      "alignment": "CENTER"
+    }
+  ]
+}

@@ -61,6 +61,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.lumalab.app.engine.AutoSaveManager
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.CanvasRenderer
 import org.lumalab.app.engine.ExportManager
@@ -78,6 +79,8 @@ import org.lumalab.app.state.PastePlacementMode
 import org.lumalab.app.state.ToolKey
 import org.lumalab.app.ui.canvas.CanvasWorkspace
 import org.lumalab.app.ui.components.*
+import org.lumalab.app.ui.dialogs.LumaProSuiteHost
+import org.lumalab.app.ui.dialogs.ProSuiteDialogType
 import org.lumalab.app.ui.icons.LumaLabIcons
 import org.lumalab.app.ui.theme.LumaColors
 import org.lumalab.app.ui.theme.LumaLabTheme
@@ -482,6 +485,7 @@ fun LumaLabScreen(
     // Back-press confirmation dialog states
     var showToolBackConfirm by remember { mutableStateOf(false) }
     var showExitEditorConfirm by remember { mutableStateOf(false) }
+    var activeProSuiteDialog by remember { mutableStateOf(ProSuiteDialogType.NONE) }
 
     fun runUpdateCheck(manual: Boolean) {
         if (!manual && !autoCheckUpdatesEnabled) return
@@ -615,7 +619,9 @@ fun LumaLabScreen(
     val lifecycleOwner = context as? androidx.lifecycle.LifecycleOwner
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                vm.saveAutosaveNow()
+            } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 if (PixelLabStorage.hasAllFilesAccess(context)) {
                     PixelLabStorage.ensureLumaLabDirs(context)
                 }
@@ -732,6 +738,7 @@ fun LumaLabScreen(
                         isRulerEnabled = ui.isRulerEnabled,
                         rulerUnit = ui.rulerUnit,
                         isGridEnabled = ui.isGridEnabled,
+                        isPrintBleedEnabled = ui.gridConfig.showPrintBleed,
                         isLayerDrawerOpen = ui.isLayerDrawerOpen,
                         layerCount = project.layers.size,
                         onAddText = { vm.addTextLayer(openEditor = true) },
@@ -797,6 +804,13 @@ fun LumaLabScreen(
                         onToggleRuler = { vm.toggleRuler() },
                         onSelectRulerUnit = { vm.setRulerUnit(it) },
                         onToggleGrid = { vm.toggleGrid() },
+                        onTogglePrintBleed = { vm.toggleShowPrintBleed() },
+                        onOpenQrGenerator = { activeProSuiteDialog = ProSuiteDialogType.QR_GENERATOR },
+                        onOpenBrandKit = { activeProSuiteDialog = ProSuiteDialogType.BRAND_KIT },
+                        onOpenTemplateStore = { activeProSuiteDialog = ProSuiteDialogType.TEMPLATE_STORE },
+                        onOpenBulkGenerator = { activeProSuiteDialog = ProSuiteDialogType.BULK_GENERATOR },
+                        onOpenMagicResize = { activeProSuiteDialog = ProSuiteDialogType.MAGIC_RESIZE },
+                        onOpenAnimationStudio = { activeProSuiteDialog = ProSuiteDialogType.ANIMATION_STUDIO },
                         onOpenAiStudio = { vm.setDialogFlags(showAiStudioDialog = true) },
                         onToggleLayers = { vm.toggleLayerDrawer() },
                         onOpenPages = { vm.togglePageRail() }
@@ -1193,7 +1207,11 @@ fun LumaLabScreen(
                         onUngroupLayer = { gid -> vm.ungroupLayer(gid) },
                         onEditInsideGroup = { gid -> vm.selectChildInsideGroup(gid) },
                         onSelectParentGroup = { lid -> vm.selectParentGroup(lid) },
-                        onSaveTextStyle = { vm.saveCurrentTextStyle() }
+                        onSaveTextStyle = { vm.saveCurrentTextStyle() },
+                        onOpenProSuiteDialog = { activeProSuiteDialog = it },
+                        onConvertTextToPath = { vm.convertSelectedTextToVectorPath() },
+                        onPickTypographySticker = { vm.addTypographySticker(it) },
+                        onPickDesignerIcon = { vm.addDesignerVectorIcon(it) }
                     )
                 }
             }
@@ -1272,6 +1290,14 @@ fun LumaLabScreen(
             selectedImageName = (project.selectedLayer as? ImageLayer)?.name,
             onPickCustomSticker = { path, title ->
                 vm.addImageAssetLayer(path, title)
+                vm.setDialogFlags(showStickerBrowserDialog = false)
+            },
+            onPickTypographySticker = { preset ->
+                vm.addTypographySticker(preset)
+                vm.setDialogFlags(showStickerBrowserDialog = false)
+            },
+            onPickDesignerIcon = { icon ->
+                vm.addDesignerVectorIcon(icon)
                 vm.setDialogFlags(showStickerBrowserDialog = false)
             }
         )
@@ -1506,7 +1532,11 @@ fun LumaLabScreen(
             onApplyBlur = { r -> vm.blurSelectedImageForAi(r) },
                         onNewChat = { vm.startNewAiChat() },
                         onLoadChatSession = { s -> vm.loadAiChatSession(s) },
-                    onCancelAi = { vm.cancelAiCommand() }
+                    onCancelAi = { vm.cancelAiCommand() },
+            onOpenUpscale4K = { activeProSuiteDialog = ProSuiteDialogType.UPSCALE_4K },
+            onOpenExtractPosterBg = { activeProSuiteDialog = ProSuiteDialogType.EXTRACT_POSTER_BG },
+            onInsertVectorIcon = { vm.addDesignerVectorIcon(it) },
+            onAddTextFromAi = { txt -> vm.addTextLayer(initialText = txt, openEditor = false) }
         )
     }
     if (ui.showAboutDialog) {
@@ -1549,6 +1579,7 @@ fun LumaLabScreen(
             onDismissCancel = { showExitEditorConfirm = false },
             onConfirmBack = {
                 showExitEditorConfirm = false
+                AutoSaveManager.markCleanExit(context)
                 (context as? Activity)?.finish()
             }
         )
@@ -1645,7 +1676,7 @@ fun LumaLabScreen(
             pageCount = project.resolvedPages().size,
             isBusy = ui.isBusy,
             onDismiss = { vm.setDialogFlags(showExportSheet = false) },
-            onShare = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode ->
+            onShare = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode, targetPdfBytes, bleedMarks ->
                 vm.setDialogFlags(showExportSheet = false)
                 scope.launch {
                     val intent = ExportManager.shareExportedProject(
@@ -1657,7 +1688,13 @@ fun LumaLabScreen(
                         rawFileName = name,
                         pageScope = scopeMode,
                         customRange = range,
-                        options = org.lumalab.app.engine.ExportOptions(dpi = dpi, outlineText = outlineText, colorMode = colorMode)
+                        options = org.lumalab.app.engine.ExportOptions(
+                            dpi = dpi,
+                            outlineText = outlineText,
+                            colorMode = colorMode,
+                            targetPdfBytes = targetPdfBytes,
+                            showBleedCropMarks = bleedMarks
+                        )
                     )
                     if (intent != null) {
                         context.startActivity(Intent.createChooser(intent, "Share via"))
@@ -1666,11 +1703,27 @@ fun LumaLabScreen(
                     }
                 }
             },
-            onExport = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode ->
-                vm.exportProject(fmt, w, h, name, scopeMode, range, outlineText = outlineText, dpi = dpi, colorMode = colorMode)
-            }
+            onExport = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode, targetPdfBytes, bleedMarks ->
+                vm.exportProject(
+                    fmt, w, h, name, scopeMode, range,
+                    outlineText = outlineText,
+                    dpi = dpi,
+                    colorMode = colorMode,
+                    targetPdfBytes = targetPdfBytes,
+                    showBleedCropMarks = bleedMarks
+                )
+            },
+            onOpenMockupStudio = { activeProSuiteDialog = ProSuiteDialogType.MOCKUP_STUDIO },
+            onOpenAnimationStudio = { activeProSuiteDialog = ProSuiteDialogType.ANIMATION_STUDIO }
         )
     }
+
+    LumaProSuiteHost(
+        activeDialog = activeProSuiteDialog,
+        project = project,
+        vm = vm,
+        onDismiss = { activeProSuiteDialog = ProSuiteDialogType.NONE }
+    )
 
     val fileErr = ui.fileErrorReport
     if (fileErr != null) {

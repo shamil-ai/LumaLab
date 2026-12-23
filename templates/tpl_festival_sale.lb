@@ -1,0 +1,56 @@
+{
+  "projectName": "Festival Mega Sale",
+  "canvasWidth": 1080,
+  "canvasHeight": 1080,
+  "background": {
+    "type": "gradient",
+    "startColor": -8639214,
+    "endColor": -12252662,
+    "gradType": "RADIAL",
+    "angleDegrees": 90.0
+  },
+  "layers": [
+    {
+      "type": "text",
+      "id": "tpl_sale_badge",
+      "name": "Badge",
+      "x": 540.0,
+      "y": 280.0,
+      "width": 740.0,
+      "height": 120.0,
+      "text": "LIMITED TIME OFFER",
+      "fontSize": 46.0,
+      "color": -139209,
+      "isBold": true,
+      "alignment": "CENTER"
+    },
+    {
+      "type": "text",
+      "id": "tpl_sale_main",
+      "name": "Mega Sale",
+      "x": 540.0,
+      "y": 510.0,
+      "width": 920.0,
+      "height": 230.0,
+      "text": "MEGA SALE",
+      "fontSize": 132.0,
+      "color": -1,
+      "isBold": true,
+      "alignment": "CENTER"
+    },
+    {
+      "type": "text",
+      "id": "tpl_sale_sub",
+      "name": "Discount",
+      "x": 540.0,
+      "y": 730.0,
+      "width": 820.0,
+      "height": 130.0,
+      "text": "UP TO 50% OFF",
+      "fontSize": 58.0,
+      "color": -148904,
+      "isBold": true,
+      "alignment": "CENTER"
+    }
+  ]
+}

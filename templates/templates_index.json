@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "templates": [
+    {
+      "id": "tpl_business_promo",
+      "title": "Modern Business Offer",
+      "category": "Business",
+      "width": 1080,
+      "height": 1080,
+      "accent": "#2563EB",
+      "thumb_url": "",
+      "project_url": "https://raw.githubusercontent.com/shamil-ai/LumaLab/main/templates/tpl_business_promo.lb"
+    },
+    {
+      "id": "tpl_islamic_eid",
+      "title": "Islamic Eid / Juma Poster",
+      "category": "Islamic",
+      "width": 1080,
+      "height": 1350,
+      "accent": "#059669",
+      "thumb_url": "",
+      "project_url": "https://raw.githubusercontent.com/shamil-ai/LumaLab/main/templates/tpl_islamic_eid.lb"
+    },
+    {
+      "id": "tpl_festival_sale",
+      "title": "Festival Mega Sale",
+      "category": "Festival",
+      "width": 1080,
+      "height": 1080,
+      "accent": "#D97706",
+      "thumb_url": "",
+      "project_url": "https://raw.githubusercontent.com/shamil-ai/LumaLab/main/templates/tpl_festival_sale.lb"
+    },
+    {
+      "id": "tpl_academic_cert",
+      "title": "Academic Certificate ({{name}})",
+      "category": "Academic",
+      "width": 1920,
+      "height": 1080,
+      "accent": "#7C3AED",
+      "thumb_url": "",
+      "project_url": "https://raw.githubusercontent.com/shamil-ai/LumaLab/main/templates/tpl_academic_cert.lb"
+    }
+  ]
+}

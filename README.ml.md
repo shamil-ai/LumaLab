@@ -1,19 +1,19 @@
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.4%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.6/LumaLab-v1.0.6.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.6%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.4`)
+### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.6`)
 
 | ഫയൽ | വലിപ്പം | നേരിട്ട് ഡൗൺലോഡ് |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.4.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk) |
+| 📱 **`LumaLab-v1.0.6.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.6/LumaLab-v1.0.6.apk) |
 | ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.4.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.4.tar.gz) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.6/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.6.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.6.tar.gz) |
 
 > **സഹായം / അപ്‌ഡേറ്റ് ആവശ്യങ്ങൾക്ക്:** **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403))
 

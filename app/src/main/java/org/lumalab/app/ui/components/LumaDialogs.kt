@@ -1173,6 +1173,8 @@ fun AssetLibraryBrowserBody(
     selectedImagePath: String? = null,
     selectedImageName: String? = null,
     onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
+    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
+    onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
     compactMode: Boolean = false,
     onRequestExpandFull: (() -> Unit)? = null
 ) {
@@ -1216,8 +1218,8 @@ fun AssetLibraryBrowserBody(
 
     val rawTabItems = when (tab) {
         0 -> typography
-        1 -> stickers
-        2 -> proStickers
+        2 -> stickers
+        3 -> proStickers
         else -> emptyList()
     }
 
@@ -1230,7 +1232,7 @@ fun AssetLibraryBrowserBody(
     }
 
     val searchQuery = stickerSearchQuery.trim().lowercase()
-    val isShowingFolderGrid = tab != 3 && quickMode == "Folders" && openFolder == null && searchQuery.isEmpty()
+    val isShowingFolderGrid = (tab == 2 || tab == 3) && quickMode == "Folders" && openFolder == null && searchQuery.isEmpty()
 
     val displayedItems = remember(rawTabItems, searchQuery, quickMode, openFolder, favoriteIds, recentIds) {
         if (searchQuery.isNotEmpty()) {
@@ -1255,6 +1257,7 @@ fun AssetLibraryBrowserBody(
     val tabEntries = remember(typography.size, stickers.size, proStickers.size, myStickers.size) {
         listOf(
             Triple("Typography", LumaLabIcons.Font, typography.size),
+            Triple("Icons", LumaLabIcons.Sticker, org.lumalab.app.assets.DesignerIconCatalog.icons.size),
             Triple("3D", LumaLabIcons.EffectsTab, stickers.size),
             Triple("Pro", LumaLabIcons.EffectsTab, proStickers.size),
             Triple("My", LumaLabIcons.Add, myStickers.size)
@@ -1361,7 +1364,7 @@ fun AssetLibraryBrowserBody(
                 }
             }
 
-            if (tab != 3) {
+            if (tab != 4) {
                 // 2. Search Bar
                 item(key = "hdr_search", span = { GridItemSpan(maxLineSpan) }) {
                     Row(
@@ -1406,6 +1409,7 @@ fun AssetLibraryBrowserBody(
                 }
 
                 // 3. Folders / Favorites / Recent OR Back-to-Folders bar
+                if (tab == 2 || tab == 3) {
                 item(key = "hdr_chips", span = { GridItemSpan(maxLineSpan) }) {
                     if (openFolder != null && searchQuery.isEmpty() && quickMode == "Folders") {
                         Row(
@@ -1475,9 +1479,11 @@ fun AssetLibraryBrowserBody(
                         }
                     }
                 }
+                }
             }
 
             // 4. Quick Actions (+ Add Selected PNG & + Gallery PNG)
+            if (tab == 4) {
             item(key = "hdr_actions", span = { GridItemSpan(maxLineSpan) }) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (!selectedImagePath.isNullOrBlank()) {
@@ -1487,20 +1493,39 @@ fun AssetLibraryBrowserBody(
                             )
                             if (saved != null) {
                                 myStickers = CustomAssetLibrary.listStickers(dlgCtx)
-                                tab = 3
+                                tab = 4
                                 Toast.makeText(dlgCtx, "Added selected PNG to My Stickers!", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
                     PixelLabFlatButton("+ Gallery PNG", false, icon = LumaLabIcons.Add) {
                         galleryStickerPicker.launch("image/*")
-                        tab = 3
+                        tab = 4
                     }
                 }
             }
+            }
 
             // 5. Grid Content
-            if (tab == 3) {
+            if (tab == 0) {
+                item(key = "typo_catalog", span = { GridItemSpan(maxLineSpan) }) {
+                    TypographyStickerGrid(
+                        searchQuery = stickerSearchQuery,
+                        compactMode = compactMode,
+                        onSelectPreset = onPickTypographySticker,
+                        modifier = Modifier.fillMaxWidth().height(if (compactMode) 150.dp else 380.dp)
+                    )
+                }
+            } else if (tab == 1) {
+                item(key = "designer_icons", span = { GridItemSpan(maxLineSpan) }) {
+                    DesignerIconsGrid(
+                        searchQuery = stickerSearchQuery,
+                        compactMode = compactMode,
+                        onSelectIcon = onPickDesignerIcon,
+                        modifier = Modifier.fillMaxWidth().height(if (compactMode) 150.dp else 380.dp)
+                    )
+                }
+            } else if (tab == 4) {
                 if (myStickers.isEmpty()) {
                     item(key = "empty_my", span = { GridItemSpan(maxLineSpan) }) {
                         Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
@@ -1630,6 +1655,8 @@ fun StickerEmojiBrowserDialog(
     selectedImagePath: String? = null,
     selectedImageName: String? = null,
     onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
+    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
+    onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
     initialFraction: Float = 0.62f
 ) {
     val screenH = LocalConfiguration.current.screenHeightDp.toFloat().coerceAtLeast(600f)
@@ -1731,7 +1758,9 @@ fun StickerEmojiBrowserDialog(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     selectedImagePath = selectedImagePath,
                     selectedImageName = selectedImageName,
-                    onPickCustomSticker = onPickCustomSticker
+                    onPickCustomSticker = onPickCustomSticker,
+                    onPickTypographySticker = onPickTypographySticker,
+                    onPickDesignerIcon = onPickDesignerIcon
                 )
             }
         }

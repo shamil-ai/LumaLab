@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.6] - 2026-12-23
+
+### Added
+- **Multilingual Typography Stickers & 100+ Commercial Vector Icons (`TypographyStickerCatalog.kt`, `DesignerIconCatalog.kt`):** Dedicated **Typography** tab inside Stickers with `All | Islamic | Arabic | മലയാളം | English | हिन्दी | اردو` filters (90+ 8K tintable calligraphic/display pieces) and **Icons** tab with 100+ categorized SVG icons + cross-script search.
+- **Poster Backgrounds Library & Clean Extractor (`PosterBackgroundEngine.kt`, `PosterBgExtractor.kt`):** 9 procedural minimalist poster backgrounds plus free online public search (`Openverse` / `Wikimedia Commons`) with instant `Use as BG` or OCR+GrabCut+TELEA `Clean Text -> BG` reconstruction.
+- **Universal Layer Tools & Stacked Group/Merge Popup (`UniversalLayerEffectRenderer.kt`, `LayerDrawer.kt`):** Brought `adjust`, `filter`, `texture`, `color overlay`, `erase color`, `inner shadow`, `3d shape`, and masking uniformly to Vector, Drawing, Bezier, Arrow, Shape, and Group layers; replaced `LayerDrawer` `Select (N)` bar with a 4-button bar + floating color-coded **Group** (`#F59E0B`) / **Merge** (`#06B6D4`) popup.
+- **Supercharged AI Studio & Tiled 4K Upscaler (`AiStudioDialog.kt`, `Tiled4KUpscaler.kt`, `OfflineBgRemover.kt`):** Multilingual design chat with inline `"Add Text to Canvas"` & `"Copy"`, instant live Vector Icon Finder (`+ Insert Vector`), memory-safe 512px tiled `INTER_LANCZOS4`+CLAHE 4K Upscaler (`Pictures/LumaLab/4K`), and 1-tap offline OpenCV GrabCut BG remover.
+- **Spec-Accurate PSD v1 / PSB v2 Engine (`SpecPsdPsbReader.kt`):** Added 1-bit Bitmap & 8/16-bit Lab decoding, Compression 2 & 3 (ZIP + horizontal delta prediction), and `lfx2`/`lrFX` Drop Shadow & Stroke extraction alongside `TySh`/`lsct`/`SoCo`/`vmsk`.
+- **Pro Designer, Print & Workflow Suite (`QrCodeGenerator.kt`, `ColorPaletteExtractor.kt`, `BrandKitManager.kt`, `TextPathConverter.kt`, `BulkGeneratorEngine.kt`, `PdfPrintOptimizer.kt`, `MockupStudioEngine.kt`, `AutoSaveManager.kt`, `MagicResizeEngine.kt`, `TemplateStoreManager.kt`, `PosterAnimatorEngine.kt`):** Vector QR & UPI links, Color Palette Extractor, Brand Kit, Text-to-Vector-Path & Custom Path presets (`Wave`, `Arch`, `Valley`, `S-Curve`, `Circle`) + Auto-Fit box, Clipping Mask pan/zoom, Bulk CSV/tag certificate PDF generator, Smart PDF size targets (`Full Print`, `< 9 MB`, `< 5 MB`, `< 2 MB`), 3mm Print Bleed & crop marks, 4 procedural 3D Mockup previews, atomic crash-recovery Auto-Save, Magic Resize, GitHub Template Store, and native `MediaCodec`/`MediaMuxer` H.264 MP4 animation export (`Movies/LumaLab`).
+
 ## [v1.0.5] - 2026-12-23
 
 ### Added

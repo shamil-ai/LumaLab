@@ -2882,6 +2882,21 @@ fun CanvasWorkspace(
                 }
             }
 
+            if (gridConfig.showPrintBleed) {
+                val bleedInsetX = (artboardScreenW * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
+                val bleedInsetY = (artboardScreenH * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
+                val bleedDash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                drawRect(
+                    color = Color(0xCCEF4444),
+                    topLeft = Offset(artboardOrigin.x + bleedInsetX, artboardOrigin.y + bleedInsetY),
+                    size = Size(
+                        (artboardScreenW - bleedInsetX * 2f).coerceAtLeast(8f),
+                        (artboardScreenH - bleedInsetY * 2f).coerceAtLeast(8f)
+                    ),
+                    style = Stroke(width = 1.1.dp.toPx(), pathEffect = bleedDash)
+                )
+            }
+
             if (isRulerEnabled) {
                 val rulerShadowStroke = 1.5.dp.toPx()
                 val rulerCoreStroke = 0.85.dp.toPx()
@@ -3424,6 +3439,21 @@ fun CanvasWorkspace(
             }
 
             // 6. Photoshop Graduated Rulers along top & left edges
+            if (gridConfig.showPrintBleed) {
+                val bleedInsetX = (artboardScreenW * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
+                val bleedInsetY = (artboardScreenH * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
+                val bleedDash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                drawRect(
+                    color = Color(0xCCEF4444),
+                    topLeft = Offset(artboardOrigin.x + bleedInsetX, artboardOrigin.y + bleedInsetY),
+                    size = Size(
+                        (artboardScreenW - bleedInsetX * 2f).coerceAtLeast(8f),
+                        (artboardScreenH - bleedInsetY * 2f).coerceAtLeast(8f)
+                    ),
+                    style = Stroke(width = 1.1.dp.toPx(), pathEffect = bleedDash)
+                )
+            }
+
             if (isRulerEnabled) {
                 drawPhotoshopRulers(
                     rulerThickPx = rulerThickPx,

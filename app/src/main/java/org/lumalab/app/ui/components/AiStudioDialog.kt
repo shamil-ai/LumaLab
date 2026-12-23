@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
+import org.lumalab.app.assets.DesignerIconCatalog
+import org.lumalab.app.assets.DesignerVectorIcon
 import org.lumalab.app.engine.*
 import org.lumalab.app.model.*
 import org.lumalab.app.state.LumaUiState
@@ -71,9 +73,14 @@ fun AiStudioDialog(
     onApplyBlur: (Int) -> Unit = {},
     onNewChat: () -> Unit = {},
     onLoadChatSession: (AiChatSession) -> Unit = {},
-    onCancelAi: () -> Unit = {}
+    onCancelAi: () -> Unit = {},
+    onOpenUpscale4K: () -> Unit = {},
+    onOpenExtractPosterBg: () -> Unit = {},
+    onInsertVectorIcon: (DesignerVectorIcon) -> Unit = {},
+    onAddTextFromAi: (String) -> Unit = {}
 ) {
     val ctx = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.toFloat().coerceAtLeast(600f)
 
@@ -766,15 +773,50 @@ fun AiStudioDialog(
                                 item {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(top = if (isFullScreen) 48.dp else 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text("✦ Hello!", color = geminiCyan, fontSize = if (isFullScreen) 24.sp else 19.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            "Tap any image on the canvas above to auto-attach it here, or drag the bar up for full screen.",
+                                            "Ask in English, മലയാളം, العربية, हिन्दी — tap any image above to auto-attach, or use Pro AI tools:",
                                             color = Color(0xFF9CA3AF),
-                                            fontSize = 13.sp,
-                                            lineHeight = 18.sp
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 17.sp
                                         )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFF14223A))
+                                                    .border(1.dp, Color(0xFF26436E), RoundedCornerShape(10.dp))
+                                                    .clickable { onDismiss(); onOpenUpscale4K() }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("✦ 4K Upscale", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFF112622))
+                                                    .border(1.dp, Color(0xFF1E4E44), RoundedCornerShape(10.dp))
+                                                    .clickable { onDismiss(); onOpenExtractPosterBg() }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("✂ Clean Poster BG", color = Color(0xFF6EE7B7), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFF231932))
+                                                    .border(1.dp, Color(0xFF452E69), RoundedCornerShape(10.dp))
+                                                    .clickable { prompt = "WhatsApp icon" }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("◆ Vector Icon Finder", color = Color(0xFFD8B4FE), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -804,11 +846,47 @@ fun AiStudioDialog(
                                                 Text(st.durationSec, color = mutedText, fontSize = 10.sp)
                                             }
                                         }
+                                        val cleanMsgText = if (msg.isError) {
+                                            msg.text.lineSequence().firstOrNull { it.isNotBlank() }?.take(220) ?: "AI request failed. Check network or API key in Settings."
+                                        } else msg.text
                                         Text(
-                                            text = msg.text,
+                                            text = cleanMsgText,
                                             color = if (msg.isError) Color(0xFFFCA5A5) else Color(0xFFE8EAED),
                                             fontSize = 14.sp, lineHeight = 20.sp
                                         )
+                                        if (!msg.isError && msg.text.isNotBlank()) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(Color(0xFF161923))
+                                                        .border(1.dp, borderSubtle, RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(msg.text))
+                                                            Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text("Copy", color = Color(0xFFCBD5E1), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                val headline = msg.text.lineSequence()
+                                                    .map { it.trim().trim('"', '*', '#', '-') }
+                                                    .firstOrNull { it.length in 2..120 } ?: msg.text.take(80)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(Color(0xFF142238))
+                                                        .border(1.dp, Color(0xFF284776), RoundedCornerShape(8.dp))
+                                                        .clickable { onAddTextFromAi(headline) }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text("+ Add Text to Canvas", color = geminiCyan, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -890,6 +968,65 @@ fun AiStudioDialog(
                                             if (manualAttachedBitmap != null) manualAttachedBitmap = null
                                             else dismissedAutoLayerId = selectedLayer?.id
                                         }.padding(4.dp)
+                                    )
+                                }
+                            }
+
+                            // Quick Pro Tools + Live Vector Icon Finder while typing
+                            val liveIconMatches = remember(prompt) {
+                                val q = prompt.trim()
+                                if (q.length >= 2) DesignerIconCatalog.search(q).take(6) else emptyList()
+                            }
+                            if (liveIconMatches.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Vector Icons:", color = geminiCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    liveIconMatches.forEach { ic ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0xFF161E2E))
+                                                .border(1.dp, Color(0xFF2E4774), RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    onInsertVectorIcon(ic)
+                                                    prompt = ""
+                                                    Toast.makeText(ctx, "Inserted '${ic.title}' vector", Toast.LENGTH_SHORT).show()
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("＋ ${ic.title}", color = Color.White, fontSize = 10.5.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            } else if (ui.aiChatMessages.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        "✦ 4K Upscale",
+                                        color = Color(0xFF93C5FD),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF131D2E))
+                                            .clickable { onDismiss(); onOpenUpscale4K() }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                    Text(
+                                        "✂ Clean Poster BG",
+                                        color = Color(0xFF6EE7B7),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF102420))
+                                            .clickable { onDismiss(); onOpenExtractPosterBg() }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                             }

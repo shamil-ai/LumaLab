@@ -1133,7 +1133,8 @@ data class GridConfig(
     val verticalCount: Int = 3,
     val horizontalGuides: List<Float> = listOf(0.25f, 0.5f, 0.75f),
     val verticalGuides: List<Float> = listOf(0.25f, 0.5f, 0.75f),
-    val isMagnetSnapEnabled: Boolean = false
+    val isMagnetSnapEnabled: Boolean = false,
+    val showPrintBleed: Boolean = false
 )
 
 enum class PerspectiveMode(val label: String) {
@@ -1205,6 +1206,25 @@ data class Layer3DConfig(
     val lightSpecular: Float = 35f
 )
 
+enum class LayerAnimationType(val label: String) {
+    NONE("None"),
+    FADE_IN("Fade In"),
+    SLIDE_UP("Slide Up"),
+    SLIDE_DOWN("Slide Down"),
+    SLIDE_LEFT("Slide Left"),
+    SLIDE_RIGHT("Slide Right"),
+    POP_ZOOM("Pop Zoom")
+}
+
+enum class TextPathPreset(val label: String) {
+    NONE("None"),
+    WAVE("Wave"),
+    ARCH("Arch"),
+    VALLEY("Valley"),
+    S_CURVE("S-Curve"),
+    CIRCLE("Circle")
+}
+
 @Immutable
 sealed interface CanvasLayer {
     val id: String
@@ -1231,6 +1251,12 @@ sealed interface CanvasLayer {
     val blendMode: LayerBlendMode
     val parentGroupId: String?
     val linkUrl: String?
+    val clipPanX: Float get() = 0f
+    val clipPanY: Float get() = 0f
+    val clipZoom: Float get() = 1f
+    val animEntrance: LayerAnimationType get() = LayerAnimationType.NONE
+    val animDurationMs: Int get() = 600
+    val animDelayMs: Int get() = 0
 
     fun withTransform(
         x: Float = this.x,
@@ -1399,7 +1425,17 @@ data class TextLayer(
     val textureScale: Float = 1f,
     val textureMaintainRatio: Boolean = true,
     val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
-    val adjustments: ProAdjustments = ProAdjustments()
+    val adjustments: ProAdjustments = ProAdjustments(),
+    val textPathPreset: TextPathPreset = TextPathPreset.NONE,
+    val textPathIntensity: Float = 50f,
+    val textPathOffset: Float = 0f,
+    val autoFitBox: Boolean = false,
+    override val clipPanX: Float = 0f,
+    override val clipPanY: Float = 0f,
+    override val clipZoom: Float = 1f,
+    override val animEntrance: LayerAnimationType = LayerAnimationType.NONE,
+    override val animDurationMs: Int = 600,
+    override val animDelayMs: Int = 0
 ) : CanvasLayer {
     override fun withTransform(
         x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
@@ -1507,7 +1543,14 @@ data class ImageLayer(
     val bezierMask: BezierMaskConfig = BezierMaskConfig(),
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
-    val textWrapMargin: Float = 16f
+    val textWrapMargin: Float = 16f,
+    val eraserStrokes: List<DrawStroke> = emptyList(),
+    override val clipPanX: Float = 0f,
+    override val clipPanY: Float = 0f,
+    override val clipZoom: Float = 1f,
+    override val animEntrance: LayerAnimationType = LayerAnimationType.NONE,
+    override val animDurationMs: Int = 600,
+    override val animDelayMs: Int = 0
 ) : CanvasLayer {
     override fun withTransform(
         x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
@@ -1580,7 +1623,20 @@ data class ShapeLayer(
     val bezierMask: BezierMaskConfig = BezierMaskConfig(),
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
-    val textWrapMargin: Float = 16f
+    val textWrapMargin: Float = 16f,
+    val colorOverlay: Int? = null,
+    val colorOverlayGradient: GradientConfig? = null,
+    val colorOverlayAlpha: Float = 1f,
+    val eraseColorEnabled: Boolean = false,
+    val eraseColorRules: List<EraseColorRule> = listOf(EraseColorRule()),
+    val eraserStrokes: List<DrawStroke> = emptyList(),
+    val cropRect: NormalizedRect = NormalizedRect(),
+    override val clipPanX: Float = 0f,
+    override val clipPanY: Float = 0f,
+    override val clipZoom: Float = 1f,
+    override val animEntrance: LayerAnimationType = LayerAnimationType.NONE,
+    override val animDurationMs: Int = 600,
+    override val animDelayMs: Int = 0
 ) : CanvasLayer {
     fun effectiveCornerRadiusPercent(): Float =
         cornerRadiusPercent?.coerceIn(0f, 100f)
@@ -1651,7 +1707,30 @@ data class DrawingLayer(
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
     override val linkUrl: String? = null,
-    val strokes: List<DrawStroke> = emptyList()
+    val strokes: List<DrawStroke> = emptyList(),
+    val colorOverlay: Int? = null,
+    val colorOverlayGradient: GradientConfig? = null,
+    val colorOverlayAlpha: Float = 1f,
+    val adjustments: ProAdjustments = ProAdjustments(),
+    val innerShadow: ShadowConfig = ShadowConfig(),
+    val eraseColorEnabled: Boolean = false,
+    val eraseColorRules: List<EraseColorRule> = listOf(EraseColorRule()),
+    val eraserStrokes: List<DrawStroke> = emptyList(),
+    val texturePath: String? = null,
+    val textureScale: Float = 1f,
+    val textureMaintainRatio: Boolean = true,
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val layer3d: Layer3DConfig = Layer3DConfig(),
+    val cropRect: NormalizedRect = NormalizedRect(),
+    val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
+    val bezierMask: BezierMaskConfig = BezierMaskConfig(),
+    val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    override val clipPanX: Float = 0f,
+    override val clipPanY: Float = 0f,
+    override val clipZoom: Float = 1f,
+    override val animEntrance: LayerAnimationType = LayerAnimationType.NONE,
+    override val animDurationMs: Int = 600,
+    override val animDelayMs: Int = 0
 ) : CanvasLayer {
     override fun withTransform(
         x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
@@ -1736,7 +1815,30 @@ data class BezierLayer(
     val pathTextItalic: Boolean = false,
     val pathShowRibbon: Boolean = true,
     val pathRibbonColor: Int? = null,
-    val pathTextInsideClosed: Boolean = false
+    val pathTextInsideClosed: Boolean = false,
+    val colorOverlay: Int? = null,
+    val colorOverlayGradient: GradientConfig? = null,
+    val colorOverlayAlpha: Float = 1f,
+    val adjustments: ProAdjustments = ProAdjustments(),
+    val innerShadow: ShadowConfig = ShadowConfig(),
+    val eraseColorEnabled: Boolean = false,
+    val eraseColorRules: List<EraseColorRule> = listOf(EraseColorRule()),
+    val eraserStrokes: List<DrawStroke> = emptyList(),
+    val texturePath: String? = null,
+    val textureScale: Float = 1f,
+    val textureMaintainRatio: Boolean = true,
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val layer3d: Layer3DConfig = Layer3DConfig(),
+    val cropRect: NormalizedRect = NormalizedRect(),
+    val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
+    val bezierMask: BezierMaskConfig = BezierMaskConfig(),
+    val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    override val clipPanX: Float = 0f,
+    override val clipPanY: Float = 0f,
+    override val clipZoom: Float = 1f,
+    override val animEntrance: LayerAnimationType = LayerAnimationType.NONE,
+    override val animDurationMs: Int = 600,
+    override val animDelayMs: Int = 0
 ) : CanvasLayer {
     override fun withTransform(
         x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
@@ -1809,7 +1911,30 @@ data class ArrowLayer(
     val headSize: Float = 68f,
     val shaftThickness: Float = 24f,
     val fillColor: Int = 0xFFFFFFFF.toInt(),
-    val fillGradient: GradientConfig? = null
+    val fillGradient: GradientConfig? = null,
+    val colorOverlay: Int? = null,
+    val colorOverlayGradient: GradientConfig? = null,
+    val colorOverlayAlpha: Float = 1f,
+    val adjustments: ProAdjustments = ProAdjustments(),
+    val innerShadow: ShadowConfig = ShadowConfig(),
+    val eraseColorEnabled: Boolean = false,
+    val eraseColorRules: List<EraseColorRule> = listOf(EraseColorRule()),
+    val eraserStrokes: List<DrawStroke> = emptyList(),
+    val texturePath: String? = null,
+    val textureScale: Float = 1f,
+    val textureMaintainRatio: Boolean = true,
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val layer3d: Layer3DConfig = Layer3DConfig(),
+    val cropRect: NormalizedRect = NormalizedRect(),
+    val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
+    val bezierMask: BezierMaskConfig = BezierMaskConfig(),
+    val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    override val clipPanX: Float = 0f,
+    override val clipPanY: Float = 0f,
+    override val clipZoom: Float = 1f,
+    override val animEntrance: LayerAnimationType = LayerAnimationType.NONE,
+    override val animDurationMs: Int = 600,
+    override val animDelayMs: Int = 0
 ) : CanvasLayer {
     override fun withTransform(
         x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
@@ -1884,7 +2009,27 @@ data class VectorLayer(
     val bezierMask: BezierMaskConfig = BezierMaskConfig(),
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
-    val textWrapMargin: Float = 16f
+    val textWrapMargin: Float = 16f,
+    val colorOverlay: Int? = null,
+    val colorOverlayGradient: GradientConfig? = null,
+    val colorOverlayAlpha: Float = 1f,
+    val adjustments: ProAdjustments = ProAdjustments(),
+    val innerShadow: ShadowConfig = ShadowConfig(),
+    val eraseColorEnabled: Boolean = false,
+    val eraseColorRules: List<EraseColorRule> = listOf(EraseColorRule()),
+    val eraserStrokes: List<DrawStroke> = emptyList(),
+    val texturePath: String? = null,
+    val textureScale: Float = 1f,
+    val textureMaintainRatio: Boolean = true,
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val layer3d: Layer3DConfig = Layer3DConfig(),
+    val cropRect: NormalizedRect = NormalizedRect(),
+    override val clipPanX: Float = 0f,
+    override val clipPanY: Float = 0f,
+    override val clipZoom: Float = 1f,
+    override val animEntrance: LayerAnimationType = LayerAnimationType.NONE,
+    override val animDurationMs: Int = 600,
+    override val animDelayMs: Int = 0
 ) : CanvasLayer {
     override fun withTransform(
         x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float
@@ -1936,7 +2081,27 @@ data class GroupLayer(
     override val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
     override val parentGroupId: String? = null,
     override val linkUrl: String? = null,
-    val isExpanded: Boolean = true
+    val isExpanded: Boolean = true,
+    val colorOverlay: Int? = null,
+    val colorOverlayGradient: GradientConfig? = null,
+    val colorOverlayAlpha: Float = 1f,
+    val adjustments: ProAdjustments = ProAdjustments(),
+    val innerShadow: ShadowConfig = ShadowConfig(),
+    val eraseColorEnabled: Boolean = false,
+    val eraseColorRules: List<EraseColorRule> = listOf(EraseColorRule()),
+    val eraserStrokes: List<DrawStroke> = emptyList(),
+    val texturePath: String? = null,
+    val textureScale: Float = 1f,
+    val textureMaintainRatio: Boolean = true,
+    val psFilter: PhotoshopFilterConfig = PhotoshopFilterConfig(),
+    val layer3d: Layer3DConfig = Layer3DConfig(),
+    val cropRect: NormalizedRect = NormalizedRect(),
+    override val clipPanX: Float = 0f,
+    override val clipPanY: Float = 0f,
+    override val clipZoom: Float = 1f,
+    override val animEntrance: LayerAnimationType = LayerAnimationType.NONE,
+    override val animDurationMs: Int = 600,
+    override val animDelayMs: Int = 0
 ) : CanvasLayer {
     override fun withTransform(
         x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float

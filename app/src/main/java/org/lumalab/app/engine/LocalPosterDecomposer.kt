@@ -388,6 +388,9 @@ object LocalPosterDecomposer {
         }
     }
 
+    fun detectOcrLinesPublic(context: Context, source: Bitmap): List<RectF> =
+        detectOfflineTexts(context, source, source.height.coerceAtLeast(100), "medium").second
+
     private fun detectOfflineTexts(
         context: Context,
         source: Bitmap,

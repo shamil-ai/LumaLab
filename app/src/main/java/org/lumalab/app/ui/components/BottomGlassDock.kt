@@ -210,6 +210,10 @@ fun BottomGlassDock(
     onUngroupLayer: (String) -> Unit = {},
     onEditInsideGroup: (String) -> Unit = {},
     onSelectParentGroup: (String) -> Unit = {},
+    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit = {},
+    onConvertTextToPath: () -> Unit = {},
+    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
+    onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val selectedLayer = project.selectedLayer
@@ -266,7 +270,7 @@ fun BottomGlassDock(
     }
 
     val isLightroomDockAdjust = (ui.activeTool == ToolKey.FX_ADJUST) ||
-        (ui.activeTool == ToolKey.LAYER_ADJUST && (selectedLayer is ImageLayer || selectedLayer is ShapeLayer || selectedLayer is TextLayer))
+        (ui.activeTool == ToolKey.LAYER_ADJUST && UniversalLayerToolHelper.supportsLayerAdjust(selectedLayer))
 
     Column(
         modifier = modifier
@@ -279,14 +283,9 @@ fun BottomGlassDock(
             // 0A. Lightroom-Style Expandable Dock Adjust Panel
             isLightroomDockAdjust -> {
                 val isLayerAdj = ui.activeTool == ToolKey.LAYER_ADJUST &&
-                    (selectedLayer is ImageLayer || selectedLayer is ShapeLayer || selectedLayer is TextLayer)
+                    UniversalLayerToolHelper.supportsLayerAdjust(selectedLayer)
                 val currentAdj = if (isLayerAdj) {
-                    when (selectedLayer) {
-                        is ImageLayer -> selectedLayer.adjustments
-                        is ShapeLayer -> selectedLayer.adjustments
-                        is TextLayer -> selectedLayer.adjustments
-                        else -> project.globalEffects.proAdjustments
-                    }
+                    UniversalLayerToolHelper.getAdjustments(selectedLayer)
                 } else {
                     project.globalEffects.proAdjustments
                 }
@@ -303,13 +302,8 @@ fun BottomGlassDock(
                     onBeginGesture = onBeginGesture,
                     onEndGesture = onEndGesture,
                     onUpdateAdjustments = { next ->
-                        if (isLayerAdj) {
-                            when (selectedLayer) {
-                                is ImageLayer -> onUpdateImage(false) { it.copy(adjustments = next) }
-                                is ShapeLayer -> onUpdateShape(false) { it.copy(adjustments = next) }
-                                is TextLayer -> onUpdateText(false) { it.copy(adjustments = next) }
-                                else -> Unit
-                            }
+                        if (isLayerAdj && selectedLayer != null) {
+                            onUpdateLayer(false) { l -> UniversalLayerToolHelper.setAdjustments(l, next) }
                         } else {
                             onUpdateEffects(false) { it.copy(proAdjustments = next) }
                         }
@@ -320,28 +314,10 @@ fun BottomGlassDock(
                 )
             }
             // 0. 3-Mode Masking Panel (Shape Mask | Bezier Mask | Brush Mask) - Locked 168dp height
-            ui.isMaskEditMode && (selectedLayer is ImageLayer || selectedLayer is TextLayer || selectedLayer is ShapeLayer || selectedLayer is VectorLayer) -> {
-                val shapeMask = when (selectedLayer) {
-                    is ImageLayer -> selectedLayer.shapeMask
-                    is TextLayer -> selectedLayer.shapeMask
-                    is ShapeLayer -> selectedLayer.shapeMask
-                    is VectorLayer -> selectedLayer.shapeMask
-                    else -> ShapeMaskConfig()
-                }
-                val bezierMask = when (selectedLayer) {
-                    is ImageLayer -> selectedLayer.bezierMask
-                    is TextLayer -> selectedLayer.bezierMask
-                    is ShapeLayer -> selectedLayer.bezierMask
-                    is VectorLayer -> selectedLayer.bezierMask
-                    else -> BezierMaskConfig()
-                }
-                val rasterMask = when (selectedLayer) {
-                    is ImageLayer -> selectedLayer.rasterMask
-                    is TextLayer -> selectedLayer.rasterMask
-                    is ShapeLayer -> selectedLayer.rasterMask
-                    is VectorLayer -> selectedLayer.rasterMask
-                    else -> RasterMaskConfig()
-                }
+            ui.isMaskEditMode && (selectedLayer != null && selectedLayer !is GroupLayer) -> {
+                val shapeMask = UniversalLayerToolHelper.getShapeMask(selectedLayer)
+                val bezierMask = UniversalLayerToolHelper.getBezierMask(selectedLayer)
+                val rasterMask = UniversalLayerToolHelper.getRasterMask(selectedLayer)
                 DualMaskPanel(
                     shapeMask = shapeMask,
                     bezierMask = bezierMask,
@@ -464,7 +440,9 @@ fun BottomGlassDock(
                                 onToggleFilterBrush = onToggleFilterBrush,
                                 onUpdateFilterBrush = onUpdateFilterBrush,
                                 onClearFilterBrush = onClearFilterBrush,
-                        onAddCustomSticker = onAddCustomSticker
+                        onAddCustomSticker = onAddCustomSticker,
+                        onPickTypographySticker = onPickTypographySticker,
+                        onPickDesignerIcon = onPickDesignerIcon
                     )
                             }
                         }
@@ -548,6 +526,8 @@ fun BottomGlassDock(
                             onToggleTool = onToggleTool,
                             onOpenMask = { onOpenMaskMode(false) },
                             onSelectParentGroup = onSelectParentGroup,
+                            onConvertTextToPath = onConvertTextToPath,
+                            onOpenProSuiteDialog = onOpenProSuiteDialog,
                             onDuplicate = onDuplicateSelected,
                             onDelete = onDeleteSelected,
                             onToFront = onToFrontSelected,
@@ -578,6 +558,10 @@ fun BottomGlassDock(
                             onUngroupLayer = onUngroupLayer,
                             onEditInsideGroup = onEditInsideGroup,
                             onSelectParentGroup = onSelectParentGroup,
+                            onOpenProSuiteDialog = onOpenProSuiteDialog,
+                            onToggleClipMask = {
+                                onUpdateLayer(true) { l -> l.withCommon(isClippedToBelow = !l.isClippedToBelow) }
+                            },
                             onDuplicate = onDuplicateSelected,
                             onDelete = onDeleteSelected,
                             onToFront = onToFrontSelected,
@@ -593,7 +577,8 @@ fun BottomGlassDock(
                             onOpenBgCrop = onOpenBgCrop,
                             onOpenBgGallery = onOpenBgGallery,
                             onPickGallery = onPickBgFromGallery,
-                            onPickCamera = onPickBgFromCamera
+                            onPickCamera = onPickBgFromCamera,
+                            onOpenProSuiteDialog = onOpenProSuiteDialog
                         )
                         BottomTab.EFFECTS -> EffectsToolsStrip(
                             scrollState = fxStripState,
@@ -1701,6 +1686,8 @@ private fun TextToolsStrip(
     onToggleTool: (ToolKey) -> Unit,
     onOpenMask: () -> Unit,
     onSelectParentGroup: (String) -> Unit,
+    onConvertTextToPath: () -> Unit,
+    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToFront: () -> Unit,
@@ -1756,6 +1743,11 @@ private fun TextToolsStrip(
             ToolStripButton("3d text", R.drawable.pl_controls_3d, activeTool == ToolKey.TEXT_3D_DEPTH || selectedText.is3dTextEnabled) { onToggleTool(ToolKey.TEXT_3D_DEPTH) }
             ToolStripButton("3d shadow", R.drawable.pl_shadow_3d, activeTool == ToolKey.TEXT_3D_SHADOW || selectedText.shadow3dEnabled) { onToggleTool(ToolKey.TEXT_3D_SHADOW) }
             ToolStripButton("reflection", R.drawable.pl_controls_reflection, activeTool == ToolKey.TEXT_REFLECTION || selectedText.reflectionEnabled) { onToggleTool(ToolKey.TEXT_REFLECTION) }
+            ToolStripVectorButton("text path", LumaLabIcons.Curve, activeTool == ToolKey.TEXT_CURVE || selectedText.textPathPreset != TextPathPreset.NONE) { onToggleTool(ToolKey.TEXT_CURVE) }
+            ToolStripVectorButton("to path", LumaLabIcons.NodePoint, false, onClick = onConvertTextToPath)
+            ToolStripVectorButton("animate", LumaLabIcons.VideoPlay, selectedText.animEntrance != LayerAnimationType.NONE) {
+                onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.ANIMATION_STUDIO)
+            }
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         }
     }
@@ -1793,6 +1785,8 @@ private fun ElementToolsStrip(
     onUngroupLayer: (String) -> Unit,
     onEditInsideGroup: (String) -> Unit,
     onSelectParentGroup: (String) -> Unit,
+    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit,
+    onToggleClipMask: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToFront: () -> Unit,
@@ -1912,26 +1906,32 @@ private fun ElementToolsStrip(
                 }
             }
             ToolStripButton("rel size", R.drawable.pl_controls_relative_size, activeTool == ToolKey.LAYER_SIZE) { onToggleTool(ToolKey.LAYER_SIZE) }
+            ToolStripVectorButton("clip mask", LumaLabIcons.ClippingMask, selectedLayer.isClippedToBelow, onClick = onToggleClipMask)
             ToolStripVectorButton("link", LumaLabIcons.Link, activeTool == ToolKey.LAYER_LINK || !selectedLayer.linkUrl.isNullOrBlank()) { onToggleTool(ToolKey.LAYER_LINK) }
             if (selectedLayer is ShapeLayer || selectedLayer is BezierLayer || selectedLayer is ArrowLayer || selectedLayer is VectorLayer) {
                 ToolStripButton("color", R.drawable.pl_controls_color, activeTool == ToolKey.LAYER_COLOR) { onToggleTool(ToolKey.LAYER_COLOR) }
-            } else if (selectedLayer is ImageLayer) {
+                ToolStripVectorButton("tint overlay", LumaLabIcons.Palette, activeTool == ToolKey.LAYER_COLOR_OVERLAY) { onToggleTool(ToolKey.LAYER_COLOR_OVERLAY) }
+            } else if (selectedLayer is ImageLayer || selectedLayer is DrawingLayer) {
                 ToolStripButton("color", R.drawable.pl_controls_color, activeTool == ToolKey.LAYER_COLOR_OVERLAY) { onToggleTool(ToolKey.LAYER_COLOR_OVERLAY) }
             }
-            if (selectedLayer is ImageLayer || selectedLayer is ShapeLayer) {
+            if (UniversalLayerToolHelper.supportsUniversalVisualTools(selectedLayer)) {
                 ToolStripButton("texture", R.drawable.pl_controls_texture, activeTool == ToolKey.LAYER_TEXTURE) { onToggleTool(ToolKey.LAYER_TEXTURE) }
             }
             ToolStripButton("opacity", R.drawable.pl_controls_opacity, activeTool == ToolKey.LAYER_OPACITY) { onToggleTool(ToolKey.LAYER_OPACITY) }
             ToolStripVectorButton("blending", LumaLabIcons.BlendCircles, activeTool == ToolKey.LAYER_BLENDING || selectedLayer.blendMode != LayerBlendMode.NORMAL) {
                 onToggleTool(ToolKey.LAYER_BLENDING)
             }
-            if (selectedLayer is ImageLayer) {
-                ToolStripButton("adjust", R.drawable.pl_control_color_filters, activeTool == ToolKey.LAYER_ADJUST || !selectedLayer.adjustments.isIdentity()) {
+            if (UniversalLayerToolHelper.supportsLayerAdjust(selectedLayer)) {
+                val adj = UniversalLayerToolHelper.getAdjustments(selectedLayer)
+                val flt = UniversalLayerToolHelper.getFilter(selectedLayer)
+                ToolStripButton("adjust", R.drawable.pl_control_color_filters, activeTool == ToolKey.LAYER_ADJUST || !adj.isIdentity()) {
                     onToggleTool(ToolKey.LAYER_ADJUST)
                 }
-                ToolStripVectorButton("filter", LumaLabIcons.SparkleFilter, activeTool == ToolKey.LAYER_FILTER || selectedLayer.psFilter.isActive()) {
+                ToolStripVectorButton("filter", LumaLabIcons.SparkleFilter, activeTool == ToolKey.LAYER_FILTER || flt.isActive()) {
                     onToggleTool(ToolKey.LAYER_FILTER)
                 }
+            }
+            if (selectedLayer is ImageLayer) {
                 val stickerSaveCtx = androidx.compose.ui.platform.LocalContext.current
                 ToolStripVectorButton("save sticker", LumaLabIcons.Sticker, false) {
                     val saved = org.lumalab.app.engine.CustomAssetLibrary.saveStickerFromFilePath(
@@ -1943,12 +1943,11 @@ private fun ElementToolsStrip(
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                 }
-            } else if (selectedLayer is ShapeLayer) {
-                ToolStripButton("adjust", R.drawable.pl_control_color_filters, activeTool == ToolKey.LAYER_ADJUST || !selectedLayer.adjustments.isIdentity()) {
-                    onToggleTool(ToolKey.LAYER_ADJUST)
+                ToolStripVectorButton("4k upscale", LumaLabIcons.RenderSun, false) {
+                    onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.UPSCALE_4K)
                 }
-                ToolStripVectorButton("filter", LumaLabIcons.SparkleFilter, activeTool == ToolKey.LAYER_FILTER || selectedLayer.psFilter.isActive()) {
-                    onToggleTool(ToolKey.LAYER_FILTER)
+                ToolStripVectorButton("bg remove", LumaLabIcons.AutoAiPerson, false) {
+                    onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.OFFLINE_BG_REMOVE)
                 }
             }
             ToolStripButton("stroke", R.drawable.pl_controls_stroke, activeTool == ToolKey.LAYER_STROKE) { onToggleTool(ToolKey.LAYER_STROKE) }
@@ -1959,22 +1958,25 @@ private fun ElementToolsStrip(
                 }
                 ToolStripButton("eraser", R.drawable.pl_controls_eraser, onClick = onOpenEraseEditor)
                 ToolStripVectorButton("patch", ProStudioIcons.SpotHealingBrush, onClick = onOpenModernErase)
+            }
+            if (UniversalLayerToolHelper.supportsUniversalVisualTools(selectedLayer)) {
                 ToolStripButton("mask", R.drawable.pl_controls_shape_mask, onClick = onOpenMask)
-                ToolStripButton("erase color", R.drawable.pl_controls_remove_color, activeTool == ToolKey.LAYER_ERASE_COLOR) { onToggleTool(ToolKey.LAYER_ERASE_COLOR) }
-            } else if (selectedLayer is ShapeLayer || selectedLayer is VectorLayer) {
-                ToolStripButton("mask", R.drawable.pl_controls_shape_mask, onClick = onOpenMask)
+                val eraseOn = UniversalLayerToolHelper.getEraseColor(selectedLayer).first
+                ToolStripButton("erase color", R.drawable.pl_controls_remove_color, activeTool == ToolKey.LAYER_ERASE_COLOR || eraseOn) { onToggleTool(ToolKey.LAYER_ERASE_COLOR) }
             }
             ToolStripButton("rotate", R.drawable.pl_controls_rotate, activeTool == ToolKey.LAYER_ROTATE) { onToggleTool(ToolKey.LAYER_ROTATE) }
             ToolStripButton("3d rotate", R.drawable.pl_controls_rotation_3d, activeTool == ToolKey.LAYER_3D_ROTATE) { onToggleTool(ToolKey.LAYER_3D_ROTATE) }
-            if (selectedLayer is ShapeLayer || selectedLayer is ImageLayer) {
-                val active3d = (selectedLayer as? ShapeLayer)?.effectiveLayer3DConfig()?.enabled == true ||
-                    (selectedLayer as? ImageLayer)?.layer3d?.enabled == true
+            if (UniversalLayerToolHelper.getLayer3D(selectedLayer) != null) {
+                val active3d = UniversalLayerToolHelper.getLayer3D(selectedLayer)?.enabled == true
                 ToolStripButton("3d shape", R.drawable.pl_shape_3d, activeTool == ToolKey.LAYER_3D_SHAPE || active3d) { onToggleTool(ToolKey.LAYER_3D_SHAPE) }
             }
             ToolStripButton("perspective", R.drawable.pl_controls_shape_perspective, activeTool == ToolKey.LAYER_PERSPECTIVE) { onToggleTool(ToolKey.LAYER_PERSPECTIVE) }
             ToolStripButton("shadow", R.drawable.pl_controls_shadow, activeTool == ToolKey.LAYER_SHADOW) { onToggleTool(ToolKey.LAYER_SHADOW) }
             ToolStripButton("inner shadow", R.drawable.pl_controls_shadow_inner, activeTool == ToolKey.LAYER_INNER_SHADOW) { onToggleTool(ToolKey.LAYER_INNER_SHADOW) }
             ToolStripButton("emboss", R.drawable.pl_controls_emboss, activeTool == ToolKey.LAYER_EMBOSS) { onToggleTool(ToolKey.LAYER_EMBOSS) }
+            ToolStripVectorButton("animate", LumaLabIcons.VideoPlay, selectedLayer.animEntrance != LayerAnimationType.NONE) {
+                onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.ANIMATION_STUDIO)
+            }
         }
     }
 }
@@ -1990,7 +1992,8 @@ private fun BackgroundToolsStrip(
     onOpenBgCrop: () -> Unit,
     onOpenBgGallery: () -> Unit,
     onPickGallery: () -> Unit,
-    onPickCamera: () -> Unit
+    onPickCamera: () -> Unit,
+    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -2009,6 +2012,12 @@ private fun BackgroundToolsStrip(
             }
         }
         ToolStripButton("image", R.drawable.pl_controls_bg_image, onClick = onOpenBgGallery)
+        ToolStripVectorButton("poster bgs", LumaLabIcons.TemplateStore, false) {
+            onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.POSTER_BG)
+        }
+        ToolStripVectorButton("extract bg", LumaLabIcons.AutoAiPerson, false) {
+            onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.EXTRACT_POSTER_BG)
+        }
         ToolStripButton("from gallery", R.drawable.pl_controls_gallery, onClick = onPickGallery)
         ToolStripButton("from camera", R.drawable.pl_controls_camera, onClick = onPickCamera)
     }
@@ -2233,6 +2242,8 @@ private fun ToolParameterContent(
     onUpdateFilterBrush: (size: Float?, eraser: Boolean?) -> Unit = { _, _ -> },
     onClearFilterBrush: (isGlobal: Boolean) -> Unit = {},
     onAddCustomSticker: (String, String) -> Unit = { _, _ -> },
+    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
+    onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
 ) {
     val selected = project.selectedLayer
     val textLayer = selected as? TextLayer
@@ -2317,6 +2328,13 @@ private fun ToolParameterContent(
                     textLayer.rotation,
                     nextFs
                 )
+            }
+            PixelLabToggleRow("Auto-fit inside Box", textLayer.autoFitBox) { autoEn ->
+                onUpdateText(true) { l ->
+                    val updated = l.copy(autoFitBox = autoEn)
+                    if (autoEn) updated.copy(fontSize = CanvasRenderer.autoFitFontSizeForTextLayer(updated))
+                    else updated
+                }
             }
         }
         ToolKey.TEXT_PADDING -> if (textLayer != null) {
@@ -2535,24 +2553,7 @@ private fun ToolParameterContent(
             }
         }
         ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE -> if (selected != null) {
-            val curTex = when (selected) {
-                is TextLayer -> selected.texturePath
-                is ShapeLayer -> selected.texturePath
-                is ImageLayer -> selected.texturePath
-                else -> null
-            }
-            val curScale = when (selected) {
-                is TextLayer -> selected.textureScale
-                is ShapeLayer -> selected.textureScale
-                is ImageLayer -> selected.textureScale
-                else -> 1f
-            }
-            val curMaintain = when (selected) {
-                is TextLayer -> selected.textureMaintainRatio
-                is ShapeLayer -> selected.textureMaintainRatio
-                is ImageLayer -> selected.textureMaintainRatio
-                else -> true
-            }
+            val (curTex, curScale, curMaintain) = UniversalLayerToolHelper.getTexture(selected)
             val texBmp = remember(curTex) {
                 curTex?.let { BitmapUtils.getCachedBitmap(it, 256) }
             }
@@ -2600,14 +2601,7 @@ private fun ToolParameterContent(
                                 .background(LumaColors.SubtleBox)
                                 .border(1.dp, LumaColors.Divider)
                                 .clickable {
-                                    onUpdateLayer(false) { l ->
-                                        when (l) {
-                                            is TextLayer -> l.copy(texturePath = null)
-                                            is ShapeLayer -> l.copy(texturePath = null)
-                                            is ImageLayer -> l.copy(texturePath = null)
-                                            else -> l
-                                        }
-                                    }
+                                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setTexture(l, path = null) }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -2618,25 +2612,11 @@ private fun ToolParameterContent(
             }
             if (curTex != null) {
                 PixelLabToggleRow("Maintain ratio", curMaintain) { en ->
-                    onUpdateLayer(false) { l ->
-                        when (l) {
-                            is TextLayer -> l.copy(textureMaintainRatio = en)
-                            is ShapeLayer -> l.copy(textureMaintainRatio = en)
-                            is ImageLayer -> l.copy(textureMaintainRatio = en)
-                            else -> l
-                        }
-                    }
+                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setTexture(l, maintainRatio = en) }
                 }
                 PixelLabSlider("Scale", curScale * 100f, 25f..300f, "${(curScale * 100).roundToInt()}%", nudgeStep = 5f, onValueChangeFinished = onEndGesture) { sc ->
                     onBeginGesture()
-                    onUpdateLayer(false) { l ->
-                        when (l) {
-                            is TextLayer -> l.copy(textureScale = sc / 100f)
-                            is ShapeLayer -> l.copy(textureScale = sc / 100f)
-                            is ImageLayer -> l.copy(textureScale = sc / 100f)
-                            else -> l
-                        }
-                    }
+                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setTexture(l, scale = sc / 100f) }
                 }
             }
         }
@@ -2698,22 +2678,10 @@ private fun ToolParameterContent(
             }
         }
         ToolKey.TEXT_INNER_SHADOW, ToolKey.LAYER_INNER_SHADOW -> if (selected != null) {
-            val cur = when (selected) {
-                is TextLayer -> selected.innerShadow
-                is ShapeLayer -> selected.innerShadow
-                is ImageLayer -> selected.innerShadow
-                else -> null
-            }
+            val cur = UniversalLayerToolHelper.getInnerShadow(selected)
             if (cur != null) {
                 fun setInner(s: ShadowConfig) {
-                    onUpdateLayer(false) { l ->
-                        when (l) {
-                            is TextLayer -> l.copy(innerShadow = s)
-                            is ShapeLayer -> l.copy(innerShadow = s)
-                            is ImageLayer -> l.copy(innerShadow = s)
-                            else -> l
-                        }
-                    }
+                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setInnerShadow(l, s) }
                 }
                 PixelLabToggleRow("Enabled", cur.enabled) { en -> setInner(cur.copy(enabled = en)) }
                 if (cur.enabled) {
@@ -2764,18 +2732,13 @@ private fun ToolParameterContent(
                 }
             }
         }
-        ToolKey.TEXT_FILTER, ToolKey.LAYER_FILTER -> if (selected is ImageLayer || selected is TextLayer || selected is ShapeLayer) {
-            val curFilter = when (selected) {
-                is ImageLayer -> selected.psFilter
-                is TextLayer -> selected.psFilter
-                is ShapeLayer -> selected.psFilter
-                else -> PhotoshopFilterConfig()
-            }
+        ToolKey.TEXT_FILTER, ToolKey.LAYER_FILTER -> if (UniversalLayerToolHelper.supportsLayerFilter(selected) && selected != null) {
+            val curFilter = UniversalLayerToolHelper.getFilter(selected)
             val ctxLocal = LocalContext.current
             val scopeLocal = rememberCoroutineScope()
             PhotoshopFilterDrawerContent(
                 config = curFilter,
-                isImageLayer = selected is ImageLayer,
+                isImageLayer = selected !is TextLayer,
                 brushActive = ui.filterBrushActive && curFilter.brushMaskEnabled,
                 brushSize = ui.filterBrushSize,
                 brushEraser = ui.filterBrushEraser,
@@ -2807,25 +2770,17 @@ private fun ToolParameterContent(
                         MaskRenderer.persistMaskBitmapAsync(maskPath, maskBmp)
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                             onUpdateLayer(true) { l ->
-                                when (l) {
-                                    is ImageLayer -> l.copy(psFilter = l.psFilter.copy(brushMaskEnabled = true, brushMaskPath = maskPath, brushMaskVersion = l.psFilter.brushMaskVersion + 1))
-                                    is TextLayer -> l.copy(psFilter = l.psFilter.copy(brushMaskEnabled = true, brushMaskPath = maskPath, brushMaskVersion = l.psFilter.brushMaskVersion + 1))
-                                    is ShapeLayer -> l.copy(psFilter = l.psFilter.copy(brushMaskEnabled = true, brushMaskPath = maskPath, brushMaskVersion = l.psFilter.brushMaskVersion + 1))
-                                    else -> l
-                                }
+                                val f = UniversalLayerToolHelper.getFilter(l)
+                                UniversalLayerToolHelper.setFilter(
+                                    l,
+                                    f.copy(brushMaskEnabled = true, brushMaskPath = maskPath, brushMaskVersion = f.brushMaskVersion + 1)
+                                )
                             }
                         }
                     }
                 },
                 onUpdateConfig = { next ->
-                    onUpdateLayer(false) { l ->
-                        when (l) {
-                            is ImageLayer -> l.copy(psFilter = next)
-                            is TextLayer -> l.copy(psFilter = next)
-                            is ShapeLayer -> l.copy(psFilter = next)
-                            else -> l
-                        }
-                    }
+                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setFilter(l, next) }
                 }
             )
         }
@@ -2883,35 +2838,19 @@ private fun ToolParameterContent(
                 onUpdateText(false) { it.withLayer3DConfig(nextCfg) }
             }
         }
-        ToolKey.LAYER_3D_SHAPE -> when (selected) {
-            is ShapeLayer -> {
+        ToolKey.LAYER_3D_SHAPE -> {
+            val cur3d = UniversalLayerToolHelper.getLayer3D(selected)
+            if (cur3d != null) {
                 PixelLabLayer3DEditor(
-                    cfg = selected.effectiveLayer3DConfig(),
+                    cfg = cur3d,
                     renderEyedropperBitmap = renderEyedropperBitmap,
                     buildEyedropperSources = buildEyedropperSources,
                     onBeginGesture = onBeginGesture,
                     onEndGesture = onEndGesture
                 ) { nextCfg ->
-                    onUpdateShape(false) {
-                        it.copy(
-                            layer3d = nextCfg,
-                            depth3d = if (nextCfg.enabled) nextCfg.depth else 0f
-                        )
-                    }
+                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setLayer3D(l, nextCfg) }
                 }
             }
-            is ImageLayer -> {
-                PixelLabLayer3DEditor(
-                    cfg = selected.layer3d,
-                    renderEyedropperBitmap = renderEyedropperBitmap,
-                    buildEyedropperSources = buildEyedropperSources,
-                    onBeginGesture = onBeginGesture,
-                    onEndGesture = onEndGesture
-                ) { nextCfg ->
-                    onUpdateImage(false) { it.copy(layer3d = nextCfg) }
-                }
-            }
-            else -> Unit
         }
         ToolKey.TEXT_3D_SHADOW -> if (textLayer != null) {
             Column(
@@ -2986,6 +2925,38 @@ private fun ToolParameterContent(
                 onValueChangeFinished = onEndGesture
             ) {
                 onBeginGesture(); onUpdateText(false) { l -> l.copy(curveAngle = it) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                TextPathPreset.entries.forEach { preset ->
+                    PixelLabFlatButton(preset.label, textLayer.textPathPreset == preset) {
+                        onUpdateText(true) { l -> l.copy(textPathPreset = preset) }
+                    }
+                }
+            }
+            if (textLayer.textPathPreset != TextPathPreset.NONE) {
+                PixelLabSlider(
+                    "path depth",
+                    textLayer.textPathIntensity,
+                    -100f..100f,
+                    "${textLayer.textPathIntensity.roundToInt()}%",
+                    resetValue = 50f,
+                    onValueChangeFinished = onEndGesture
+                ) {
+                    onBeginGesture(); onUpdateText(false) { l -> l.copy(textPathIntensity = it) }
+                }
+                PixelLabSlider(
+                    "path offset",
+                    textLayer.textPathOffset,
+                    -100f..100f,
+                    "${textLayer.textPathOffset.roundToInt()}%",
+                    resetValue = 0f,
+                    onValueChangeFinished = onEndGesture
+                ) {
+                    onBeginGesture(); onUpdateText(false) { l -> l.copy(textPathOffset = it) }
+                }
             }
         }
         ToolKey.TEXT_PERSPECTIVE, ToolKey.LAYER_PERSPECTIVE -> if (selected != null) {
@@ -3091,7 +3062,9 @@ private fun ToolParameterContent(
                 onPickItem = onAddStickerItem,
                 selectedImagePath = (project.selectedLayer as? ImageLayer)?.imagePath,
                 selectedImageName = (project.selectedLayer as? ImageLayer)?.name,
-                onPickCustomSticker = onAddCustomSticker
+                onPickCustomSticker = onAddCustomSticker,
+                onPickTypographySticker = onPickTypographySticker,
+                onPickDesignerIcon = onPickDesignerIcon
             )
         }
         ToolKey.BEZIER_EDITOR -> if (selected is BezierLayer) {
@@ -3443,31 +3416,33 @@ private fun ToolParameterContent(
             )
             else -> Unit
         }
-        ToolKey.LAYER_COLOR_OVERLAY -> if (selected is ImageLayer) {
-            val isEnabled = selected.colorOverlay != null || selected.colorOverlayGradient != null
+        ToolKey.LAYER_COLOR_OVERLAY -> if (UniversalLayerToolHelper.supportsUniversalVisualTools(selected) && selected != null) {
+            val (curSolid, curGrad) = UniversalLayerToolHelper.getColorOverlay(selected)
+            val isEnabled = curSolid != null || curGrad != null
             PixelLabToggleRow("Enabled", isEnabled) { en ->
-                onUpdateImage(false) {
-                    if (en) it.copy(colorOverlay = 0xFF2196F3.toInt(), colorOverlayGradient = null)
-                    else it.copy(colorOverlay = null, colorOverlayGradient = null)
+                onUpdateLayer(false) { l ->
+                    if (en) UniversalLayerToolHelper.setColorOverlay(l, 0xFF2196F3.toInt(), null)
+                    else UniversalLayerToolHelper.setColorOverlay(l, null, null)
                 }
             }
             if (isEnabled) {
                 ColorOrGradientSelector(
-                    selectedColor = selected.colorOverlay ?: 0xFF2196F3.toInt(),
-                    selectedGradient = selected.colorOverlayGradient,
+                    selectedColor = curSolid ?: 0xFF2196F3.toInt(),
+                    selectedGradient = curGrad,
                     onRequestEyedropperBitmap = renderEyedropperBitmap,
                     onRequestEyedropperSources = buildEyedropperSources,
-                    onSelectSolid = { c -> onUpdateImage(false) { it.copy(colorOverlay = c, colorOverlayGradient = null) } },
-                    onSelectGradient = { g -> onUpdateImage(false) { it.copy(colorOverlay = null, colorOverlayGradient = g) } }
+                    onSelectSolid = { c -> onUpdateLayer(false) { l -> UniversalLayerToolHelper.setColorOverlay(l, c, null) } },
+                    onSelectGradient = { g -> onUpdateLayer(false) { l -> UniversalLayerToolHelper.setColorOverlay(l, null, g) } }
                 )
             }
         }
-        ToolKey.LAYER_ERASE_COLOR -> if (selected is ImageLayer) {
+        ToolKey.LAYER_ERASE_COLOR -> if (UniversalLayerToolHelper.supportsUniversalVisualTools(selected) && selected != null) {
             EraseColorDrawerContent(
                 layer = selected,
+                renderEyedropperBitmap = renderEyedropperBitmap,
                 buildEyedropperSources = buildEyedropperSources,
                 onOpenCanvasLoupe = onOpenEraseColorLoupe,
-                onUpdateImage = onUpdateImage
+                onUpdateLayer = onUpdateLayer
             )
         }
         ToolKey.LAYER_SIZE -> if (selected != null) {
@@ -3525,6 +3500,20 @@ private fun ToolParameterContent(
             }
             PixelLabSlider("Move by", moveStep, 1f..40f, "${moveStep.roundToInt()} px", nudgeStep = 1f) {
                 moveStep = it
+            }
+            if (selected.isClippedToBelow) {
+                PixelLabSlider("Clip Zoom", selected.clipZoom * 100f, 30f..300f, "${(selected.clipZoom * 100).roundToInt()}%", resetValue = 100f, onValueChangeFinished = onEndGesture) {
+                    onBeginGesture()
+                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setClipAdjust(l, l.clipPanX, l.clipPanY, it / 100f) }
+                }
+                PixelLabSlider("Clip Pan X", selected.clipPanX, -300f..300f, "${selected.clipPanX.roundToInt()}", resetValue = 0f, onValueChangeFinished = onEndGesture) {
+                    onBeginGesture()
+                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setClipAdjust(l, it, l.clipPanY, l.clipZoom) }
+                }
+                PixelLabSlider("Clip Pan Y", selected.clipPanY, -300f..300f, "${selected.clipPanY.roundToInt()}", resetValue = 0f, onValueChangeFinished = onEndGesture) {
+                    onBeginGesture()
+                    onUpdateLayer(false) { l -> UniversalLayerToolHelper.setClipAdjust(l, l.clipPanX, it, l.clipZoom) }
+                }
             }
         }
         ToolKey.LAYER_RELATIVE_POS -> {
@@ -3709,7 +3698,9 @@ private fun StickerEmojiDrawerContent(
     onPickItem: (AssetMediaItem) -> Unit,
     selectedImagePath: String? = null,
     selectedImageName: String? = null,
-    onPickCustomSticker: (String, String) -> Unit = { _, _ -> }
+    onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
+    onPickTypographySticker: (org.lumalab.app.assets.TypographyStickerPreset) -> Unit = {},
+    onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {}
 ) {
     var expandedFullSheet by remember { mutableStateOf(false) }
     AssetLibraryBrowserBody(
@@ -3721,6 +3712,8 @@ private fun StickerEmojiDrawerContent(
         selectedImagePath = selectedImagePath,
         selectedImageName = selectedImageName,
         onPickCustomSticker = onPickCustomSticker,
+        onPickTypographySticker = onPickTypographySticker,
+        onPickDesignerIcon = onPickDesignerIcon,
         compactMode = true,
         onRequestExpandFull = { expandedFullSheet = true }
     )
@@ -3735,6 +3728,14 @@ private fun StickerEmojiDrawerContent(
             selectedImageName = selectedImageName,
             onPickCustomSticker = { path, name ->
                 onPickCustomSticker(path, name)
+                expandedFullSheet = false
+            },
+            onPickTypographySticker = {
+                onPickTypographySticker(it)
+                expandedFullSheet = false
+            },
+            onPickDesignerIcon = {
+                onPickDesignerIcon(it)
                 expandedFullSheet = false
             },
             initialFraction = 0.96f
@@ -4342,12 +4343,14 @@ private fun LayerLinkDrawerContent(
 
 @Composable
 private fun EraseColorDrawerContent(
-    layer: ImageLayer,
+    layer: CanvasLayer,
+    renderEyedropperBitmap: () -> Bitmap?,
     buildEyedropperSources: () -> List<EyedropperSource>,
     onOpenCanvasLoupe: (Int) -> Unit,
-    onUpdateImage: (Boolean, (ImageLayer) -> ImageLayer) -> Unit
+    onUpdateLayer: (Boolean, (CanvasLayer) -> CanvasLayer) -> Unit
 ) {
-    val rules = layer.eraseColorRules.ifEmpty {
+    val (eraseEnabled, curRules) = UniversalLayerToolHelper.getEraseColor(layer)
+    val rules = curRules.ifEmpty {
         listOf(EraseColorRule(color = 0xFFFFFFFF.toInt(), tolerance = 10f, smoothEdges = 0f))
     }
     var activeIdx by remember(layer.id) { mutableIntStateOf(0) }
@@ -4359,7 +4362,7 @@ private fun EraseColorDrawerContent(
     fun updateRule(fn: (EraseColorRule) -> EraseColorRule) {
         val next = rules.toMutableList()
         next[safeIdx] = fn(activeRule)
-        onUpdateImage(false) { it.copy(eraseColorEnabled = true, eraseColorRules = next) }
+        onUpdateLayer(false) { UniversalLayerToolHelper.setEraseColor(it, true, next) }
     }
 
     val plBlue = Color(0xFF2680EB)
@@ -4382,14 +4385,14 @@ private fun EraseColorDrawerContent(
             )
             Spacer(Modifier.width(12.dp))
             Switch(
-                checked = layer.eraseColorEnabled,
+                checked = eraseEnabled,
                 onCheckedChange = { en ->
-                    val initRules = if (en && layer.eraseColorRules.isEmpty()) {
+                    val initRules = if (en && curRules.isEmpty()) {
                         listOf(EraseColorRule(color = 0xFFFFFFFF.toInt(), tolerance = 10f, smoothEdges = 0f))
                     } else {
                         rules
                     }
-                    onUpdateImage(false) { it.copy(eraseColorEnabled = en, eraseColorRules = initRules) }
+                    onUpdateLayer(false) { UniversalLayerToolHelper.setEraseColor(it, en, initRules) }
                 },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
@@ -4401,7 +4404,7 @@ private fun EraseColorDrawerContent(
             )
         }
 
-        if (layer.eraseColorEnabled) {
+        if (eraseEnabled) {
             // Row 2 — PixelLab Multi-Rule Color Bar: [ + ] [ < ] ( 1 ) [ Pipette ] [ Color Swatch ] [ > ] [ - ]
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -4426,7 +4429,7 @@ private fun EraseColorDrawerContent(
                             .clickable {
                                 val next = rules + EraseColorRule(color = 0xFFFFFFFF.toInt(), tolerance = 10f, smoothEdges = 0f)
                                 activeIdx = next.lastIndex
-                                onUpdateImage(false) { it.copy(eraseColorEnabled = true, eraseColorRules = next) }
+                                onUpdateLayer(false) { UniversalLayerToolHelper.setEraseColor(it, true, next) }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -4507,7 +4510,7 @@ private fun EraseColorDrawerContent(
                             .clickable(enabled = rules.size > 1) {
                                 val next = rules.toMutableList().apply { removeAt(safeIdx) }
                                 activeIdx = safeIdx.coerceIn(0, next.lastIndex)
-                                onUpdateImage(false) { it.copy(eraseColorRules = next) }
+                                onUpdateLayer(false) { UniversalLayerToolHelper.setEraseColor(it, eraseEnabled, next) }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -4547,7 +4550,9 @@ private fun EraseColorDrawerContent(
     if (showColorDialog) {
         CustomColorPickerDialog(
             initialColor = activeRule.color,
-            onRequestEyedropperBitmap = { BitmapUtils.getCachedBitmap(layer.imagePath, 720) },
+            onRequestEyedropperBitmap = {
+                (layer as? ImageLayer)?.let { BitmapUtils.getCachedBitmap(it.imagePath, 720) } ?: renderEyedropperBitmap()
+            },
             onRequestEyedropperSources = buildEyedropperSources,
             onDismiss = { showColorDialog = false },
             onConfirm = { picked ->

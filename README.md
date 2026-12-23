@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `23 Dec 2026, 02:22 PM IST` | **Version:** `v1.0.5` | **APK Size:** `163.7 MB` | **SHA-256:** `1df7b1753999…`
+> **Last Updated:** `23 Dec 2026, 04:11 PM IST` | **Version:** `v1.0.6` | **APK Size:** `164.1 MB` | **SHA-256:** `94b50ea1a99e…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -38,7 +38,7 @@
 </div>
 
 > [!TIP]
-> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.5.apk` and verify it against `checksums.sha256`.
+> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.6.apk` and verify it against `checksums.sha256`.
 
 ---
 
@@ -47,13 +47,15 @@
 Most mobile design apps lock pro-grade typography, vector paths, and layered exports behind subscriptions, cloud-only processing, or intrusive watermarks. **LumaLab** is built for creators who demand desktop-class precision directly on Android:
 
 - **100% Offline-First Studio:** Multi-layer canvas rendering, OpenCV adjustments, ML Kit segmentation, SVG/EPS/AI cubic-Bezier vectorization, 3D Metallic/Glass material shaders, and Tesseract OCR run locally on your device—no mandatory internet connection and zero forced cloud uploads.
-- **Zero Watermarks & Zero Paywalls:** Export high-resolution `PNG`, `JPEG`, `WEBP`, `PDF` (both vector RGB and `DeviceCMYK` 300/600 DPI print), `TIFF` (RGB & CMYK separated), `SVG`, `EPS`, `AI`, `PSD`, `PSB`, and `.plp` / `.lb` projects completely clean.
+- **Zero Watermarks & Zero Paywalls:** Export high-resolution `PNG`, `JPEG`, `WEBP`, `PDF` (both vector RGB and `DeviceCMYK` 300/600 DPI print), `TIFF` (RGB & CMYK separated), `SVG`, `EPS`, `AI`, `PSD`, `PSB`, `MP4` reels, and `.plp` / `.lb` projects completely clean.
 - **Script-Respectful Typography:** Purpose-built line breaking and shaping for **Malayalam**, **Arabic (RTL)**, **Indic**, and **Latin** scripts—no broken conjuncts or detached ligatures.
 
 ---
 
 <a name="features"></a>
 ## Key Features & Latest Fixes
+
+- **v1.0.6 Ultimate Pro Suite:** Multilingual Vector Typography Stickers (**Islamic, Arabic, Malayalam, English, Hindi, Urdu**), 100+ Commercial Vector Icons, Poster Background Search & OCR+GrabCut Cleaner, Universal Layer Effects across Vector/Drawing/Shape/Bezier/Arrow layers, Stacked Group/Merge Popup, Tiled 4K Upscaler, Offline 1-Tap BG Remover, Vector QR & UPI Generator, Brand Kit, Palette Extractor, Text-to-Path & Curved Text Presets, Bulk CSV PDF Generator, Smart PDF Size Targets + 3mm Print Bleed, 4 Procedural Mockups, Atomic Crash Recovery, Magic Resize, Free GitHub Template Store, Spec PSD/PSB v2 Decoding, and Native H.264 `MP4` Animation Export.
 
 - **Layer Drawer Folder / Group Box & Expandable Tree (`LayerDrawer.kt` + `LumaViewModel.kt` + `CanvasRenderer.kt`):** Dedicated **Folder** button in `Select (N)` multi-select bar (Create New Folder or Add to existing Folder while preserving exact world coordinates), high-contrast blue selected checkboxes + `All`/`Clear` toggle, crisp Folder Box rows with real composited group thumbnails (`renderGroupThumbnail`), `▸`/`▾` expand/collapse browsing, and one-tap **Remove from Folder**.
 - **PixelLab Persistent Active Tool on Layer Switch (`LumaViewModel.kt` + `CanvasWorkspace.kt`):** Switching from Layer A to Layer B directly on the canvas or in the Layer Drawer commits active edits and keeps any supported tool drawer open and immediately re-bound to Layer B (`isToolSupportedForLayer`), resetting only on empty-canvas deselection or incompatible layer types.

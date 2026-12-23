@@ -1,0 +1,55 @@
+{
+  "projectName": "Islamic Eid Poster",
+  "canvasWidth": 1080,
+  "canvasHeight": 1350,
+  "background": {
+    "type": "gradient",
+    "startColor": -16363973,
+    "endColor": -16634846,
+    "gradType": "LINEAR",
+    "angleDegrees": 180.0
+  },
+  "layers": [
+    {
+      "type": "text",
+      "id": "tpl_eid_bismillah",
+      "name": "Bismillah",
+      "x": 540.0,
+      "y": 320.0,
+      "width": 860.0,
+      "height": 150.0,
+      "text": "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
+      "fontSize": 56.0,
+      "color": -142454,
+      "isBold": true,
+      "alignment": "CENTER"
+    },
+    {
+      "type": "text",
+      "id": "tpl_eid_title",
+      "name": "Eid Headline",
+      "x": 540.0,
+      "y": 620.0,
+      "width": 900.0,
+      "height": 220.0,
+      "text": "EID MUBARAK",
+      "fontSize": 112.0,
+      "color": -1,
+      "isBold": true,
+      "alignment": "CENTER"
+    },
+    {
+      "type": "text",
+      "id": "tpl_eid_sub",
+      "name": "Blessing Subtitle",
+      "x": 540.0,
+      "y": 840.0,
+      "width": 820.0,
+      "height": 140.0,
+      "text": "Wishing you peace, joy & blessings",
+      "fontSize": 44.0,
+      "color": -5770288,
+      "alignment": "CENTER"
+    }
+  ]
+}

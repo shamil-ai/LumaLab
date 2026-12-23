@@ -72,6 +72,14 @@ fun TopGlassBar(
     isCheckingUpdates: Boolean = false,
     updateCheckStatusText: String = "",
     onToggleAutoCheckUpdates: () -> Unit = {},
+    isPrintBleedEnabled: Boolean = false,
+    onTogglePrintBleed: () -> Unit = {},
+    onOpenQrGenerator: () -> Unit = {},
+    onOpenBrandKit: () -> Unit = {},
+    onOpenTemplateStore: () -> Unit = {},
+    onOpenBulkGenerator: () -> Unit = {},
+    onOpenMagicResize: () -> Unit = {},
+    onOpenAnimationStudio: () -> Unit = {},
     onExitApp: () -> Unit,
     onQuickCopy: () -> Unit,
     onCopyToClipboard: () -> Unit = {},
@@ -326,6 +334,39 @@ fun TopGlassBar(
                     FlatHDivider()
                     CompactOverflowRow("Pages (Multi-Page)", vectorIcon = LumaLabIcons.PagesIcon) {
                         showMoreMenu = false; onOpenPages()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow(
+                        title = "Print Bleed (3mm)",
+                        vectorIcon = LumaLabIcons.PrintBleed,
+                        tint = if (isPrintBleedEnabled) LumaColors.AccentBlue else Color.White,
+                        trailingCheck = isPrintBleedEnabled
+                    ) {
+                        onTogglePrintBleed()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow("QR & UPI Code", vectorIcon = LumaLabIcons.QrCode) {
+                        showMoreMenu = false; onOpenQrGenerator()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow("Brand Kit", vectorIcon = LumaLabIcons.BrandKit) {
+                        showMoreMenu = false; onOpenBrandKit()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow("Template Store", vectorIcon = LumaLabIcons.TemplateStore) {
+                        showMoreMenu = false; onOpenTemplateStore()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow("Bulk Export (CSV)", vectorIcon = LumaLabIcons.PagesIcon) {
+                        showMoreMenu = false; onOpenBulkGenerator()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow("Magic Resize", vectorIcon = LumaLabIcons.ResizeMagic) {
+                        showMoreMenu = false; onOpenMagicResize()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow("Animate -> MP4", vectorIcon = LumaLabIcons.VideoPlay) {
+                        showMoreMenu = false; onOpenAnimationStudio()
                     }
                     FlatHDivider()
                     CompactOverflowRow(

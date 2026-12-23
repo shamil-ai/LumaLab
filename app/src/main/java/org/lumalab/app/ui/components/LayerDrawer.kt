@@ -158,6 +158,7 @@ fun SlideOutLayerDrawer(
     val context = LocalContext.current
     var showMergeConfirm by remember { mutableStateOf(false) }
     var showFolderActionDialog by remember { mutableStateOf(false) }
+    var showGroupMergePopup by remember { mutableStateOf(false) }
     var showMultiBackConfirm by remember { mutableStateOf(false) }
     var renameTargetLayer by remember { mutableStateOf<CanvasLayer?>(null) }
     var renameLayerText by remember { mutableStateOf("") }
@@ -645,15 +646,92 @@ fun SlideOutLayerDrawer(
                         )
                     }
                 } else {
-                    // 5-Action Compact Multi-Select Footer: Done | Delete | Folder | Merge | Batch
+                    // Stacked Two-Box Color-Coded Group / Merge Popup directly above Select (N) bar
                     val validCount = validMultiIds.size
+                    AnimatedVisibility(visible = isMultiSelectMode && showGroupMergePopup) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            // Top Box: Group (Amber/Gold #F59E0B)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF231B0E))
+                                    .border(1.1.dp, Color(0xFFF59E0B), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        showGroupMergePopup = false
+                                        guardSelection { ids ->
+                                            val selectedGroups = ids.mapNotNull { layerMap[it] as? GroupLayer }
+                                            val otherGroups = allGroups.filter { it.id !in ids }
+                                            if (selectedGroups.isEmpty() && otherGroups.isEmpty()) {
+                                                onGroupLayers(ids)
+                                            } else {
+                                                showFolderActionDialog = true
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = LumaLabIcons.FolderIcon,
+                                    contentDescription = "Group",
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Group", color = Color(0xFFFDE68A), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("Editable folder", color = Color(0xFF94A3B8), fontSize = 9.5.sp, maxLines = 1)
+                                }
+                            }
+
+                            // Bottom Box: Merge (Cyan #06B6D4)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (validCount >= 2) 1f else 0.45f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF0E2026))
+                                    .border(1.1.dp, Color(0xFF06B6D4), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        showGroupMergePopup = false
+                                        when {
+                                            validCount == 0 -> Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
+                                            validCount == 1 -> Toast.makeText(context, "Select at least 2 layers to merge!", Toast.LENGTH_SHORT).show()
+                                            else -> showMergeConfirm = true
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PixelLabIcon(
+                                    resId = R.drawable.pl_layers_select_merge,
+                                    contentDescription = "Merge",
+                                    tint = Color(0xFF22D3EE),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Merge", color = Color(0xFF67E8F9), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("Flatten layers", color = Color(0xFF94A3B8), fontSize = 9.5.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+
+                    // 4-Action Clean Multi-Select Footer: Done | Delete | Group | Batch
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .background(Color(0xFF151518))
                             .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // 1. Done / Exit Multi-Select
@@ -663,6 +741,7 @@ fun SlideOutLayerDrawer(
                             tint = Color(0xFF60A5FA),
                             modifier = Modifier.weight(1f)
                         ) {
+                            showGroupMergePopup = false
                             onExitMultiSelect()
                         }
 
@@ -674,47 +753,30 @@ fun SlideOutLayerDrawer(
                             enabled = validCount >= 1,
                             modifier = Modifier.weight(1f)
                         ) {
+                            showGroupMergePopup = false
                             guardSelection { ids ->
                                 onBatchDelete(ids)
                                 onExitMultiSelect()
                             }
                         }
 
-                        // 3. Dedicated Folder / Group Box
+                        // 3. Group (opens stacked two-box Group / Merge popup)
                         MultiBarCompactBtn(
                             icon = LumaLabIcons.FolderIcon,
-                            label = "Folder",
-                            tint = if (validCount >= 1) Color(0xFFFBBF24) else LumaColors.TextMuted,
+                            label = "Group",
+                            tint = if (validCount >= 1) Color(0xFFF59E0B) else LumaColors.TextMuted,
+                            activeBg = showGroupMergePopup,
                             enabled = validCount >= 1,
                             modifier = Modifier.weight(1f)
                         ) {
-                            guardSelection { ids ->
-                                val selectedGroups = ids.mapNotNull { layerMap[it] as? GroupLayer }
-                                val otherGroups = allGroups.filter { it.id !in ids }
-                                if (selectedGroups.isEmpty() && otherGroups.isEmpty()) {
-                                    onGroupLayers(ids)
-                                } else {
-                                    showFolderActionDialog = true
-                                }
+                            if (validCount == 0) {
+                                Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
+                            } else {
+                                showGroupMergePopup = !showGroupMergePopup
                             }
                         }
 
-                        // 4. Merge (Flatten)
-                        MultiBarCompactResBtn(
-                            resId = R.drawable.pl_layers_select_merge,
-                            label = "Merge",
-                            tint = if (validCount >= 2) Color.White else LumaColors.TextMuted,
-                            enabled = validCount >= 1,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            when {
-                                validCount == 0 -> Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
-                                validCount == 1 -> Toast.makeText(context, "Select at least 2 layers to merge!", Toast.LENGTH_SHORT).show()
-                                else -> showMergeConfirm = true
-                            }
-                        }
-
-                        // 5. Batch Edit Toolbar Toggle (manual open only)
+                        // 4. Batch Edit Toolbar Toggle (manual open only)
                         MultiBarCompactBtn(
                             icon = LumaLabIcons.GridView,
                             label = "Batch",
@@ -722,6 +784,7 @@ fun SlideOutLayerDrawer(
                             activeBg = isBatchMenuExpanded,
                             modifier = Modifier.weight(1f)
                         ) {
+                            showGroupMergePopup = false
                             if (validCount == 0) {
                                 Toast.makeText(context, "You haven't selected anything!", Toast.LENGTH_SHORT).show()
                             } else {

@@ -116,7 +116,10 @@ object ExportManager {
                             onProgress("Separating /DeviceCMYK PDF (${options.dpi} DPI)...", 0.78f)
                             val cmykBytes = withContext(Dispatchers.Default) {
                                 val raw = CmykPdfWriter.encodeCmykPdf(pageBitmaps, dpi = options.dpi)
-                                PdfLinkAnnotator.injectLinksIntoPdf(raw, pageLinks)
+                                val linked = PdfLinkAnnotator.injectLinksIntoPdf(raw, pageLinks)
+                                PdfPrintOptimizer.optimizePdfToTargetSize(
+                                    linked, state, pageIndices, outW, outH, options.targetPdfBytes, pageLinks, options.showBleedCropMarks
+                                )
                             }
                             onProgress("Saving CMYK PDF atomically...", 0.92f)
                             saveBytesExport(context, cmykBytes, "$baseName.pdf", format, mimeOverride = "application/pdf", isMedia = false)
@@ -133,11 +136,19 @@ object ExportManager {
                                 val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, seqIdx + 1).create()
                                 val page = pdf.startPage(pageInfo)
                                 renderVectorPdfPage(page.canvas, pageState, outW, outH)
+                                if (options.showBleedCropMarks) {
+                                    PdfPrintOptimizer.drawBleedCropMarks(page.canvas, outW.toFloat(), outH.toFloat(), minOf(outW, outH) * 0.025f)
+                                }
                                 pdf.finishPage(page)
                                 pageLinks.add(PdfLinkAnnotator.collectPageLinks(pageState, outW.toFloat(), outH.toFloat()))
                             }
                             onProgress("Saving PDF atomically...", 0.9f)
-                            savePdfDocument(context, pdf, "$baseName.pdf", pageLinks)
+                            val rawPdf = java.io.ByteArrayOutputStream().apply { pdf.writeTo(this) }.toByteArray()
+                            val linkedPdf = PdfLinkAnnotator.injectLinksIntoPdf(rawPdf, pageLinks)
+                            val finalPdf = PdfPrintOptimizer.optimizePdfToTargetSize(
+                                linkedPdf, state, pageIndices, outW, outH, options.targetPdfBytes, pageLinks, options.showBleedCropMarks
+                            )
+                            saveBytesExport(context, finalPdf, "$baseName.pdf", ExportFormat.PDF, isMedia = false)
                         } finally {
                             pdf.close()
                         }

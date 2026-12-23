@@ -1014,7 +1014,8 @@ object CanvasRenderer {
 
             val compBmp = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
             for (clipLayer in clipped) {
-                compositeSingleLayerOntoBitmap(compBmp, clipLayer, w, h, sx, sy, bitmapMaxDim, synchronous)
+                val effClip = applyClipPanZoomTransform(clipLayer)
+                compositeSingleLayerOntoBitmap(compBmp, effClip, w, h, sx, sy, bitmapMaxDim, synchronous)
             }
 
             // Mask composite strictly to the base layer's alpha channel (Photoshop Clipping Mask)
@@ -1068,7 +1069,8 @@ object CanvasRenderer {
 
                 val groupComp = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
                 for (clipLayer in visibleClipped) {
-                    compositeSingleLayerOntoBitmap(groupComp, clipLayer, canvasW, canvasH, sx, sy, bitmapMaxDim, synchronous)
+                    val effClip = applyClipPanZoomTransform(clipLayer)
+                    compositeSingleLayerOntoBitmap(groupComp, effClip, canvasW, canvasH, sx, sy, bitmapMaxDim, synchronous)
                 }
                 val mc = Canvas(groupComp)
                 mc.drawBitmap(baseBmp, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2273,11 +2275,17 @@ object CanvasRenderer {
                         drawShapeLayer(tc, layer, bitmapMaxDim, synchronous)
                     }
                     is VectorLayer -> MaskRenderer.drawWithMasksSoftware(offC, layer.width, layer.height, layer.shapeMask, layer.bezierMask, layer.rasterMask) { tc ->
-                        drawVectorLayer(tc, layer)
+                        drawUniversalOrDirect(tc, layer, bitmapMaxDim, synchronous) { drawVectorLayer(it, layer) }
                     }
-                    is DrawingLayer -> drawDrawingLayer(offC, layer)
-                    is BezierLayer -> drawBezierLayer(offC, layer)
-                    is ArrowLayer -> drawArrowLayer(offC, layer)
+                    is DrawingLayer -> MaskRenderer.drawWithMasksSoftware(offC, layer.width, layer.height, layer.shapeMask, layer.bezierMask, layer.rasterMask) { tc ->
+                        drawUniversalOrDirect(tc, layer, bitmapMaxDim, synchronous) { drawDrawingLayer(it, layer) }
+                    }
+                    is BezierLayer -> MaskRenderer.drawWithMasksSoftware(offC, layer.width, layer.height, layer.shapeMask, layer.bezierMask, layer.rasterMask) { tc ->
+                        drawUniversalOrDirect(tc, layer, bitmapMaxDim, synchronous) { drawBezierLayer(it, layer) }
+                    }
+                    is ArrowLayer -> MaskRenderer.drawWithMasksSoftware(offC, layer.width, layer.height, layer.shapeMask, layer.bezierMask, layer.rasterMask) { tc ->
+                        drawUniversalOrDirect(tc, layer, bitmapMaxDim, synchronous) { drawArrowLayer(it, layer) }
+                    }
                     else -> Unit
                 }
                 val scratch = scratchDraw.get() ?: ScratchDrawObjects()
@@ -2380,12 +2388,18 @@ object CanvasRenderer {
                         drawShapeLayer(targetC, layer, bitmapMaxDim, synchronous)
                     }
                 }
-                is DrawingLayer -> drawDrawingLayer(canvas, layer)
-                is BezierLayer -> drawBezierLayer(canvas, layer)
-                is ArrowLayer -> drawArrowLayer(canvas, layer)
+                is DrawingLayer -> MaskRenderer.drawWithMasksSoftware(canvas, layer.width, layer.height, layer.shapeMask, layer.bezierMask, layer.rasterMask) { targetC ->
+                    drawUniversalOrDirect(targetC, layer, bitmapMaxDim, synchronous) { drawDrawingLayer(it, layer) }
+                }
+                is BezierLayer -> MaskRenderer.drawWithMasksSoftware(canvas, layer.width, layer.height, layer.shapeMask, layer.bezierMask, layer.rasterMask) { targetC ->
+                    drawUniversalOrDirect(targetC, layer, bitmapMaxDim, synchronous) { drawBezierLayer(it, layer) }
+                }
+                is ArrowLayer -> MaskRenderer.drawWithMasksSoftware(canvas, layer.width, layer.height, layer.shapeMask, layer.bezierMask, layer.rasterMask) { targetC ->
+                    drawUniversalOrDirect(targetC, layer, bitmapMaxDim, synchronous) { drawArrowLayer(it, layer) }
+                }
                 is VectorLayer -> {
                     MaskRenderer.drawWithMasksSoftware(canvas, layer.width, layer.height, layer.shapeMask, layer.bezierMask, layer.rasterMask) { targetC ->
-                        drawVectorLayer(targetC, layer)
+                        drawUniversalOrDirect(targetC, layer, bitmapMaxDim, synchronous) { drawVectorLayer(it, layer) }
                     }
                 }
                 is GroupLayer -> { /* Folder container; children render in layer order */ }
@@ -3260,6 +3274,11 @@ object CanvasRenderer {
                 }
             } else null
             drawCurvedText(canvas, layer, formatted, lines, fillPaint, strokePaint, lineHeight)
+            return
+        }
+
+        if (layer.textPathPreset != TextPathPreset.NONE) {
+            drawPresetTextOnPath(canvas, layer, rawText, fillPaint)
             return
         }
 
@@ -4678,7 +4697,7 @@ object CanvasRenderer {
         return compBmp
     }
 
-    private fun drawImageBitmapWithOptional3D(
+    internal fun drawImageBitmapWithOptional3D(
         canvas: Canvas,
         bmp: Bitmap,
         src: Rect?,
@@ -4806,6 +4825,14 @@ object CanvasRenderer {
         synchronous: Boolean = false
     ) {
         val safeMaxDim = bitmapMaxDim.coerceAtLeast(32)
+        if (!layer.psFilter.isActive() && !layer.emboss.enabled && layer.adjustments.isIdentity() &&
+            UniversalLayerEffectRenderer.hasActiveUniversalEffects(layer)
+        ) {
+            UniversalLayerEffectRenderer.drawWithUniversalEffects(canvas, layer, bitmapMaxDim, synchronous) {
+                drawShapeLayerDirect(it, layer)
+            }
+            return
+        }
         if (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity()) {
             val fPad = if (layer.psFilter.isActive()) maxOf(layer.psFilter.param1.finiteOr(0f) * 1.4f, layer.psFilter.param2.finiteOr(0f), 48f) else 0f
             val extPad = if (layer.psFilter.material3d.enabled) layer.psFilter.material3d.extrusionDepth * 0.45f + layer.psFilter.material3d.bevelDepth * 0.25f else 0f
@@ -5417,6 +5444,109 @@ object CanvasRenderer {
         p.fillType = if (evenOdd) Path.FillType.EVEN_ODD else Path.FillType.WINDING
         svgPathCache.put(key, p)
         return p
+    }
+
+    private fun applyClipPanZoomTransform(clipLayer: CanvasLayer): CanvasLayer {
+        if (clipLayer.clipPanX == 0f && clipLayer.clipPanY == 0f && abs(clipLayer.clipZoom - 1f) <= 0.005f) {
+            return clipLayer
+        }
+        return clipLayer.withTransform(
+            x = clipLayer.x + clipLayer.clipPanX,
+            y = clipLayer.y + clipLayer.clipPanY,
+            scaleX = clipLayer.scaleX * clipLayer.clipZoom.coerceIn(0.25f, 4f),
+            scaleY = clipLayer.scaleY * clipLayer.clipZoom.coerceIn(0.25f, 4f)
+        )
+    }
+
+    private fun drawUniversalOrDirect(
+        canvas: Canvas,
+        layer: CanvasLayer,
+        bitmapMaxDim: Int,
+        synchronous: Boolean,
+        drawDirect: (Canvas) -> Unit
+    ) {
+        if (UniversalLayerEffectRenderer.hasActiveUniversalEffects(layer)) {
+            UniversalLayerEffectRenderer.drawWithUniversalEffects(canvas, layer, bitmapMaxDim, synchronous, drawDirect)
+        } else {
+            drawDirect(canvas)
+        }
+    }
+
+    private fun drawPresetTextOnPath(
+        canvas: Canvas,
+        layer: TextLayer,
+        rawText: String,
+        fillPaint: TextPaint
+    ) {
+        val hw = layer.width.coerceAtLeast(120f) / 2f
+        val hh = layer.height.coerceAtLeast(80f) / 2f
+        val amp = (hh * 0.65f * (layer.textPathIntensity / 100f)).coerceAtLeast(12f)
+        val path = Path()
+        when (layer.textPathPreset) {
+            TextPathPreset.WAVE -> {
+                path.moveTo(-hw, 0f)
+                path.cubicTo(-hw * 0.33f, -amp, hw * 0.33f, amp, hw, 0f)
+            }
+            TextPathPreset.ARCH -> {
+                path.moveTo(-hw, amp * 0.5f)
+                path.quadTo(0f, -amp * 1.4f, hw, amp * 0.5f)
+            }
+            TextPathPreset.VALLEY -> {
+                path.moveTo(-hw, -amp * 0.5f)
+                path.quadTo(0f, amp * 1.4f, hw, -amp * 0.5f)
+            }
+            TextPathPreset.S_CURVE -> {
+                path.moveTo(-hw, amp * 0.55f)
+                path.cubicTo(-hw * 0.2f, -amp * 1.1f, hw * 0.2f, amp * 1.1f, hw, -amp * 0.55f)
+            }
+            TextPathPreset.CIRCLE -> {
+                val r = minOf(hw, hh).coerceAtLeast(48f) * (0.55f + 0.45f * (layer.textPathIntensity / 100f))
+                path.addCircle(0f, 0f, r, Path.Direction.CW)
+            }
+            TextPathPreset.NONE -> return
+        }
+        val pm = PathMeasure(path, false)
+        val hOff = (layer.textPathOffset / 100f) * pm.length * 0.5f
+        val texShader = buildTextureShader(layer.texturePath, layer.textureScale, layer.width, layer.height, layer.textureMaintainRatio)
+        if (texShader != null) fillPaint.shader = texShader else layer.gradient?.let {
+            fillPaint.shader = buildGradientShader(it, -hw, -hh, hw, hh)
+        }
+        fillPaint.textAlign = Paint.Align.CENTER
+        if (layer.shadow.enabled) {
+            fillPaint.setShadowLayer(layer.shadow.blurRadius.coerceAtLeast(0.5f), layer.shadow.offsetX, layer.shadow.offsetY, layer.shadow.color)
+        }
+        val singleLine = rawText.replace('\n', ' ')
+        if (layer.stroke.enabled && layer.stroke.width > 0f) {
+            val stP = TextPaint(fillPaint).apply {
+                shader = null; clearShadowLayer()
+                style = Paint.Style.STROKE
+                strokeWidth = layer.stroke.width * 2f
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+                color = layer.stroke.color
+            }
+            canvas.drawTextOnPath(singleLine, path, hOff, 0f, stP)
+        }
+        canvas.drawTextOnPath(singleLine, path, hOff, 0f, fillPaint)
+    }
+
+    fun autoFitFontSizeForTextLayer(layer: TextLayer): Float {
+        if (layer.text.isBlank()) return layer.fontSize
+        val boxH = layer.height.coerceAtLeast(40f)
+        var lo = 12f
+        var hi = minOf(400f, boxH * 0.9f).coerceAtLeast(16f)
+        var best = layer.fontSize.coerceIn(lo, hi)
+        repeat(10) {
+            val mid = (lo + hi) * 0.5f
+            val h = measureTextLayerHeight(layer.copy(fontSize = mid))
+            if (h <= boxH * 0.94f) {
+                best = mid
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return best
     }
 
     fun drawVectorLayer(canvas: Canvas, layer: VectorLayer) {

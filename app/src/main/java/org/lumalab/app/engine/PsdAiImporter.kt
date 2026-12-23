@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.lumalab.app.importer.SpecPsdPsbReader
 import org.lumalab.app.model.*
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -820,6 +821,8 @@ object PsdAiImporter {
         val maskDefaultColor: Int = 255,
         val maskFlags: Int = 0,
         val textInfo: PsdTextInfo? = null,
+        val effectShadow: ShadowConfig? = null,
+        val effectStroke: StrokeConfig? = null,
         val unknownBlocks: List<PreservedRawBlock> = emptyList()
     )
 
@@ -1009,8 +1012,8 @@ object PsdAiImporter {
                 val docWidth = r.readInt().coerceIn(1, 300000)
                 val depth = r.readUShort()
                 val colorMode = r.readUShort()
-                if (depth != 8 && depth != 16) {
-                    return recordError("Unsupported bit depth $depth-bit (expected 8 or 16 bit)")
+                if (depth != 1 && depth != 8 && depth != 16) {
+                    return recordError("Unsupported bit depth $depth-bit (expected 1, 8, or 16 bit)")
                 }
 
                 // Color Mode Data
@@ -1094,6 +1097,8 @@ object PsdAiImporter {
                             var hasLayerMask = false
                             var maskTop = 0; var maskLeft = 0; var maskBottom = 0; var maskRight = 0
                             var maskDefaultColor = 255; var maskFlags = 0
+                            var effectShadow: ShadowConfig? = null
+                            var effectStroke: StrokeConfig? = null
                             val unknownBlocks = ArrayList<PreservedRawBlock>()
 
                             // Layer Mask Data (parse bounds & flags for channel -2!)
@@ -1164,6 +1169,12 @@ object PsdAiImporter {
                                         val soCoBytes = r.readBytes(tLenLong.toInt())
                                         extractPsdSoCoColor(soCoBytes)?.let { soCoColors[i] = it }
                                         unknownBlocks.add(PreservedRawBlock(sigStr, keyStr, soCoBytes))
+                                    } else if (sigStr == "8BIM" && (keyStr == "lfx2" || keyStr == "lrFX") && tLenLong in 16L..524_288L) {
+                                        val lfxBytes = r.readBytes(tLenLong.toInt())
+                                        val (sh, st) = SpecPsdPsbReader.parseLayerEffectsBlock(lfxBytes)
+                                        if (sh != null) effectShadow = sh
+                                        if (st != null) effectStroke = st
+                                        unknownBlocks.add(PreservedRawBlock(sigStr, keyStr, lfxBytes))
                                     } else if (keyStr !in setOf("iOpa", "SoLd", "PlLd", "lnk2", "lnkE", "lnkD") &&
                                         tLenLong in 1L..262_144L
                                     ) {
@@ -1212,6 +1223,8 @@ object PsdAiImporter {
                                     maskDefaultColor = maskDefaultColor,
                                     maskFlags = maskFlags,
                                     textInfo = tyShInfo,
+                                    effectShadow = effectShadow,
+                                    effectStroke = effectStroke,
                                     unknownBlocks = unknownBlocks
                                 )
                             )
@@ -1307,6 +1320,8 @@ object PsdAiImporter {
                                             opacity = rec.opacity,
                                             isVisible = rec.visible,
                                             isLocked = rec.locked,
+                                            shadow = rec.effectShadow ?: ShadowConfig(),
+                                            stroke = rec.effectStroke ?: StrokeConfig(),
                                             isClippedToBelow = rec.isClipped,
                                             blendMode = rec.blendMode,
                                             parentGroupId = openGroups.lastOrNull()?.id,
@@ -1364,6 +1379,8 @@ object PsdAiImporter {
                                                     opacity = rec.opacity,
                                                     isVisible = rec.visible,
                                                     isLocked = rec.locked,
+                                                    shadow = rec.effectShadow ?: ShadowConfig(),
+                                                    stroke = rec.effectStroke ?: StrokeConfig(),
                                                     isClippedToBelow = rec.isClipped,
                                                     blendMode = rec.blendMode,
                                                     parentGroupId = openGroups.lastOrNull()?.id,
@@ -1384,6 +1401,8 @@ object PsdAiImporter {
                                             opacity = rec.opacity,
                                             isVisible = rec.visible,
                                             isLocked = rec.locked,
+                                            shadow = rec.effectShadow ?: ShadowConfig(),
+                                            stroke = rec.effectStroke ?: StrokeConfig(),
                                             isClippedToBelow = rec.isClipped,
                                             blendMode = rec.blendMode,
                                             parentGroupId = openGroups.lastOrNull()?.id,
@@ -1504,6 +1523,12 @@ object PsdAiImporter {
                 }
                 if (depth == 8) rawOut else ByteArray(planeSize) { i -> rawOut[i * 2] }
             }
+            2, 3 -> {
+                val avail = (chEnd - r.pos).coerceIn(0L, 64_000_000L).toInt()
+                if (avail <= 0) return null
+                val compressed = r.readBytes(avail)
+                SpecPsdPsbReader.decodeZipChannel(compressed, w, h, depth, withPrediction = (compression == 3))
+            }
             else -> null
         }
     }
@@ -1612,6 +1637,9 @@ object PsdAiImporter {
         maskDefaultColor: Int = 255,
         maskFlags: Int = 0
     ): Bitmap? {
+        if (colorMode == 0 || colorMode == 9) {
+            return SpecPsdPsbReader.assembleExtendedColorMode(w, h, colorMode, channels)
+        }
         val count = w * h
         val aCh = channels[-1]
         val pixels = IntArray(count)

@@ -1,0 +1,56 @@
+{
+  "projectName": "Modern Business Offer",
+  "canvasWidth": 1080,
+  "canvasHeight": 1080,
+  "background": {
+    "type": "gradient",
+    "startColor": -15790294,
+    "endColor": -14804342,
+    "gradType": "LINEAR",
+    "angleDegrees": 135.0
+  },
+  "layers": [
+    {
+      "type": "text",
+      "id": "tpl_biz_tag",
+      "name": "Offer Tag",
+      "x": 540.0,
+      "y": 300.0,
+      "width": 720.0,
+      "height": 120.0,
+      "text": "SPECIAL OFFER",
+      "fontSize": 46.0,
+      "color": -10453510,
+      "isBold": true,
+      "alignment": "CENTER"
+    },
+    {
+      "type": "text",
+      "id": "tpl_biz_head",
+      "name": "Headline",
+      "x": 540.0,
+      "y": 520.0,
+      "width": 880.0,
+      "height": 220.0,
+      "text": "GROW YOUR BRAND",
+      "fontSize": 96.0,
+      "color": -1,
+      "isBold": true,
+      "alignment": "CENTER"
+    },
+    {
+      "type": "text",
+      "id": "tpl_biz_cta",
+      "name": "WhatsApp CTA",
+      "x": 540.0,
+      "y": 760.0,
+      "width": 760.0,
+      "height": 110.0,
+      "text": "Contact +91 6238986403",
+      "fontSize": 38.0,
+      "color": -3419935,
+      "linkUrl": "https://wa.me/916238986403",
+      "alignment": "CENTER"
+    }
+  ]
+}

@@ -78,7 +78,9 @@ data class CanonicalDocument(
 data class ExportOptions(
     val dpi: Int = 300,
     val outlineText: Boolean = true,
-    val colorMode: String = "RGB"
+    val colorMode: String = "RGB",
+    val targetPdfBytes: Long? = null,
+    val showBleedCropMarks: Boolean = false
 )
 
 data class PreservedRawBlock(
