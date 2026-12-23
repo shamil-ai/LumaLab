@@ -11,7 +11,7 @@ BUILT_APK="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
 HISTORY_DIR="$HOME/lumalab_release_history"
 DOWNLOAD_DIR="/storage/emulated/0/Download"
 STAGE_DIR="$REPO_DIR/.release_tmp"
-mkdir -p "$STAGE_DIR"
+mkdir -p "$STAGE_DIR" "$HISTORY_DIR"
 export TMPDIR="$STAGE_DIR"
 NOTES_FILE="$STAGE_DIR/release_notes_${TAG}.md"
 
@@ -25,7 +25,11 @@ grep -q "6238986403" app/src/main/java/org/lumalab/app/ui/components/UpdateDialo
 echo "Invariants OK."
 
 echo "=== [2/9] Building Debug APK ==="
-gradle assembleDebug --console=plain
+if [ "${LUMALAB_SKIP_BUILD:-0}" = "1" ] && [ -s "$BUILT_APK" ]; then
+    echo "LUMALAB_SKIP_BUILD=1: Using existing up-to-date APK at $BUILT_APK"
+else
+    gradle assembleDebug --console=plain
+fi
 if [ ! -s "$BUILT_APK" ]; then
     echo "ERROR: Built APK not found at $BUILT_APK" >&2
     exit 1
@@ -41,36 +45,72 @@ NEW_SHORT12="${NEW_SHA:0:12}"
 echo "New APK: ${NEW_MB} MB (${NEW_BYTES} bytes) | SHA-256: ${NEW_SHA}"
 
 echo "=== [4/9] Generating Byte-Exact Smart Delta Patches ==="
-rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR" "$HISTORY_DIR"
-
-PATCH_JSON_LIST="$STAGE_DIR/patches_meta.jsonl"
-: > "$PATCH_JSON_LIST"
-PATCH_FILES=()
+MANIFEST_PATH="$STAGE_DIR/delta_manifest.json"
 PATCH_REPORT=""
 
-# Up to last 3 previous APKs newest-first
-GENERATED_COUNT=0
-while IFS= read -r OLD_APK; do
-    [ -f "$OLD_APK" ] || continue
-    OLD_SHA="$(sha256sum "$OLD_APK" | awk '{print $1}')"
-    if [ "$OLD_SHA" = "$NEW_SHA" ]; then
-        continue
-    fi
-    OLD_SHORT8="${OLD_SHA:0:8}"
-    OLD_BYTES="$(stat -c%s "$OLD_APK")"
-    OLD_MB="$(awk -v b="$OLD_BYTES" 'BEGIN { printf "%.1f", b / 1048576 }')"
-    PATCH_NAME="LumaLab-delta-${OLD_SHORT8}-to-${NEW_SHORT8}.lpatch"
-    PATCH_PATH="$STAGE_DIR/$PATCH_NAME"
-    echo "Generating patch from ${OLD_SHORT8}.apk (${OLD_MB} MB) -> ${NEW_SHORT8}..."
-    SUMMARY_JSON="$(python3 "$REPO_DIR/scripts/make_delta_patch.py" "$OLD_APK" "$BUILT_APK" "$PATCH_PATH")"
-    echo "$SUMMARY_JSON"
-    PATCH_SIZE="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['patch_size'])" "$SUMMARY_JSON")"
-    PATCH_SHA="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['patch_sha256'])" "$SUMMARY_JSON")"
-    SAVED_PCT="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['saved_percent'])" "$SUMMARY_JSON")"
-    PATCH_MB="$(awk -v b="$PATCH_SIZE" 'BEGIN { printf "%.2f", b / 1048576 }')"
+REUSE_READY=0
+if [ "${LUMALAB_REUSE_DELTA:-0}" = "1" ] && [ -s "$MANIFEST_PATH" ]; then
+    REUSE_READY="$(python3 - "$MANIFEST_PATH" "$NEW_SHA" "$STAGE_DIR" <<'PYEOF'
+import json, os, sys
+mpath, new_sha, sdir = sys.argv[1:]
+try:
+    m = json.load(open(mpath, "r", encoding="utf-8"))
+    if m.get("target_sha256") != new_sha:
+        print(0); sys.exit(0)
+    patches = m.get("patches", [])
+    if not patches:
+        print(0); sys.exit(0)
+    for p in patches:
+        if not os.path.isfile(os.path.join(sdir, p["patch_name"])):
+            print(0); sys.exit(0)
+    print(1)
+except Exception:
+    print(0)
+PYEOF
+)"
+fi
 
-    python3 - "$PATCH_JSON_LIST" "$OLD_SHA" "$OLD_SHORT8" "$PATCH_NAME" "$PATCH_SIZE" "$PATCH_SHA" "$SAVED_PCT" "$REPO" "$TAG" <<'PYEOF'
+if [ "$REUSE_READY" = "1" ]; then
+    echo "Reusing verified delta_manifest.json and .lpatch files for SHA ${NEW_SHORT8}..."
+    PATCH_REPORT="$(python3 - "$MANIFEST_PATH" "$NEW_MB" <<'PYEOF'
+import json, sys
+m = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+new_mb = sys.argv[2]
+for p in m.get("patches", []):
+    pmb = p["patch_size"] / 1048576.0
+    print(f"- {p['patch_name']}: {pmb:.2f} MB (saves {p['saved_percent']}% vs {new_mb} MB full APK, PASS byte-exact)")
+PYEOF
+)"
+else
+    find "$STAGE_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+    PATCH_JSON_LIST="$STAGE_DIR/patches_meta.jsonl"
+    : > "$PATCH_JSON_LIST"
+    PATCH_FILES=()
+
+    # Up to last 3 previous APKs newest-first
+    GENERATED_COUNT=0
+    while IFS= read -r OLD_APK; do
+        [ -f "$OLD_APK" ] || continue
+        OLD_SHA="$(sha256sum "$OLD_APK" | awk '{print $1}')"
+        if [ "$OLD_SHA" = "$NEW_SHA" ]; then
+            continue
+        fi
+        OLD_SHORT8="${OLD_SHA:0:8}"
+        OLD_BYTES="$(stat -c%s "$OLD_APK")"
+        OLD_MB="$(awk -v b="$OLD_BYTES" 'BEGIN { printf "%.1f", b / 1048576 }')"
+        PATCH_NAME="LumaLab-delta-${OLD_SHORT8}-to-${NEW_SHORT8}.lpatch"
+        PATCH_PATH="$STAGE_DIR/$PATCH_NAME"
+        echo "Generating patch from ${OLD_SHORT8}.apk (${OLD_MB} MB) -> ${NEW_SHORT8}..."
+        SUMMARY_JSON="$(python3 "$REPO_DIR/scripts/make_delta_patch.py" "$OLD_APK" "$BUILT_APK" "$PATCH_PATH")"
+        echo "$SUMMARY_JSON"
+        PATCH_SIZE="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['patch_size'])" "$SUMMARY_JSON")"
+        PATCH_SHA="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['patch_sha256'])" "$SUMMARY_JSON")"
+        SAVED_PCT="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['saved_percent'])" "$SUMMARY_JSON")"
+        PATCH_MB="$(awk -v b="$PATCH_SIZE" 'BEGIN { printf "%.2f", b / 1048576 }')"
+
+        python3 - "$PATCH_JSON_LIST" "$OLD_SHA" "$OLD_SHORT8" "$PATCH_NAME" "$PATCH_SIZE" "$PATCH_SHA" "$SAVED_PCT" "$REPO" "$TAG" <<'PYEOF'
 import json, sys
 out_path, old_sha, old_short, pname, psize, psha, saved, repo, tag = sys.argv[1:]
 entry = {
@@ -86,16 +126,15 @@ with open(out_path, "a", encoding="utf-8") as f:
     f.write(json.dumps(entry) + "\n")
 PYEOF
 
-    PATCH_FILES+=("$PATCH_PATH")
-    PATCH_REPORT+="- ${PATCH_NAME}: ${PATCH_MB} MB (saves ${SAVED_PCT}% vs ${NEW_MB} MB full APK, PASS byte-exact)\n"
-    GENERATED_COUNT=$((GENERATED_COUNT + 1))
-    if [ "$GENERATED_COUNT" -ge 3 ]; then
-        break
-    fi
-done < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null | head -n 5 || true)
+        PATCH_FILES+=("$PATCH_PATH")
+        PATCH_REPORT+="- ${PATCH_NAME}: ${PATCH_MB} MB (saves ${SAVED_PCT}% vs ${NEW_MB} MB full APK, PASS byte-exact)\n"
+        GENERATED_COUNT=$((GENERATED_COUNT + 1))
+        if [ "$GENERATED_COUNT" -ge 3 ]; then
+            break
+        fi
+    done < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null | head -n 5 || true)
 
-MANIFEST_PATH="$STAGE_DIR/delta_manifest.json"
-python3 - "$PATCH_JSON_LIST" "$MANIFEST_PATH" "$TAG" "$APK_NAME" "$NEW_SHA" "$NEW_BYTES" <<'PYEOF'
+    python3 - "$PATCH_JSON_LIST" "$MANIFEST_PATH" "$TAG" "$APK_NAME" "$NEW_SHA" "$NEW_BYTES" <<'PYEOF'
 import json, sys
 jsonl_path, out_path, tag, target_asset, target_sha, target_size = sys.argv[1:]
 patches = []
@@ -115,7 +154,8 @@ manifest = {
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(manifest, f, indent=2)
 PYEOF
-echo "Generated $GENERATED_COUNT smart delta patch(es) + delta_manifest.json"
+    echo "Generated $GENERATED_COUNT smart delta patch(es) + delta_manifest.json"
+fi
 
 echo "=== [5/9] Updating README.md & CHANGELOG Timestamp ==="
 python3 - "$REPO_DIR/README.md" "$IST_TIME" "$TAG" "$NEW_MB" "$NEW_SHORT12" <<'PYEOF'
@@ -172,9 +212,23 @@ else
 fi
 
 echo "=== [7/9] Publishing to GitHub Release (${REPO} -> ${TAG}) FIRST ==="
-GH_TOKEN="$(gh auth token)"
-REL_JSON="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}" || true)"
-REL_ID="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d.get('id',''))" "$REL_JSON" 2>/dev/null || true)"
+GH_TOKEN="$(gh auth token | tr -d '\r\n ')"
+if [ -z "$GH_TOKEN" ]; then
+    echo "ERROR: Empty GitHub auth token from 'gh auth token'" >&2
+    exit 1
+fi
+
+REL_JSON_FILE="$STAGE_DIR/release.json"
+REL_HTTP="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$REL_JSON_FILE" -w "%{http_code}" \
+    -H "Authorization: Bearer ${GH_TOKEN}" \
+    -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/${REPO}/releases/tags/${TAG}" || echo "000")"
+
+REL_ID=""
+if [ "$REL_HTTP" = "200" ]; then
+    REL_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8')).get('id',''))" "$REL_JSON_FILE" 2>/dev/null || true)"
+fi
+
 if [ -z "$REL_ID" ]; then
     CREATE_PAY="$STAGE_DIR/create_rel.json"
     CREATE_RESP="$STAGE_DIR/create_rel_resp.json"
@@ -185,27 +239,37 @@ with open(out, "w", encoding="utf-8") as f:
     json.dump({"tag_name": tag, "name": f"LumaLab {tag}", "body": f"Preparing {tag}...", "draft": False, "prerelease": False}, f)
 PYEOF
     CREATE_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$CREATE_RESP" -w "%{http_code}" \
-        -X POST -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
-        --data-binary "@${CREATE_PAY}" "https://api.github.com/repos/${REPO}/releases")"
+        -X POST \
+        -H "Authorization: Bearer ${GH_TOKEN}" \
+        -H "Accept: application/vnd.github+json" \
+        --data-binary "@${CREATE_PAY}" \
+        "https://api.github.com/repos/${REPO}/releases")"
     if [ "$CREATE_CODE" != "201" ]; then
         gh release create "$TAG" --repo "$REPO" --title "LumaLab ${TAG}" --notes "Preparing ${TAG}..." --draft=false
     fi
-    REL_JSON="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
-    REL_ID="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['id'])" "$REL_JSON")"
+    curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$REL_JSON_FILE" \
+        -H "Authorization: Bearer ${GH_TOKEN}" \
+        -H "Accept: application/vnd.github+json" \
+        "https://api.github.com/repos/${REPO}/releases/tags/${TAG}"
+    REL_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8'))['id'])" "$REL_JSON_FILE")"
 fi
 
-UPLOAD_BASE="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['upload_url'].split('{')[0])" "$REL_JSON")"
+UPLOAD_BASE="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8'))['upload_url'].split('{')[0])" "$REL_JSON_FILE")"
 
 # Remove stale target asset or leftover .uploading before atomic upload
-python3 - "$REL_JSON" "$APK_NAME" "${APK_NAME}.uploading" <<'PYEOF' | while read -r aid; do
+mapfile -t STALE_APK_IDS < <(python3 - "$REL_JSON_FILE" "$APK_NAME" "${APK_NAME}.uploading" <<'PYEOF'
 import json, sys
-d = json.loads(sys.argv[1])
+d = json.load(open(sys.argv[1], encoding="utf-8"))
 targets = set(sys.argv[2:])
 for a in d.get("assets", []):
     if a.get("name") in targets:
         print(a["id"])
 PYEOF
-    [ -n "$aid" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${aid}" >/dev/null
+)
+for aid in "${STALE_APK_IDS[@]}"; do
+    [ -n "$aid" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE \
+        -H "Authorization: Bearer ${GH_TOKEN}" \
+        "https://api.github.com/repos/${REPO}/releases/assets/${aid}" >/dev/null
 done
 
 echo "Uploading ${APK_NAME}.uploading atomically..."
@@ -226,7 +290,7 @@ if [ "$HTTP_CODE" != "201" ]; then
     exit 1
 fi
 
-UPLOADED_ASSET_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])" "$RESP_FILE")"
+UPLOADED_ASSET_ID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8'))['id'])" "$RESP_FILE")"
 PATCH_RESP="$STAGE_DIR/rename_resp.json"
 RENAME_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$PATCH_RESP" -w "%{http_code}" \
     -X PATCH \
@@ -234,25 +298,35 @@ RENAME_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-ti
     -H "Accept: application/vnd.github+json" \
     -d "{\"name\":\"${APK_NAME}\",\"label\":\"${APK_NAME}\"}" \
     "https://api.github.com/repos/${REPO}/releases/assets/${UPLOADED_ASSET_ID}")"
+echo "GitHub APK finalize rename HTTP status: $RENAME_CODE"
 if [ "$RENAME_CODE" != "200" ]; then
     echo "ERROR: Failed to finalize APK asset name (HTTP $RENAME_CODE)" >&2
     cat "$PATCH_RESP" >&2
     exit 1
 fi
 
-# Prune stale .lpatch files no longer referenced in delta_manifest.json
-REL_JSON_AFTER="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
-python3 - "$REL_JSON_AFTER" "$MANIFEST_PATH" <<'PYEOF' | while read -r stale_id; do
+# Refresh release JSON and prune stale .lpatch files no longer referenced in delta_manifest.json
+REL_AFTER_FILE="$STAGE_DIR/release_after.json"
+curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -o "$REL_AFTER_FILE" \
+    -H "Authorization: Bearer ${GH_TOKEN}" \
+    -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/${REPO}/releases/tags/${TAG}"
+
+mapfile -t STALE_LPATCH_IDS < <(python3 - "$REL_AFTER_FILE" "$MANIFEST_PATH" <<'PYEOF'
 import json, sys
-rel = json.loads(sys.argv[1])
-man = json.load(open(sys.argv[2]))
+rel = json.load(open(sys.argv[1], encoding="utf-8"))
+man = json.load(open(sys.argv[2], encoding="utf-8"))
 keep = {p["patch_name"] for p in man.get("patches", [])}
 for a in rel.get("assets", []):
     name = a.get("name", "")
     if name.endswith(".lpatch") and name not in keep:
         print(a["id"])
 PYEOF
-    [ -n "$stale_id" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${stale_id}" >/dev/null
+)
+for stale_id in "${STALE_LPATCH_IDS[@]}"; do
+    [ -n "$stale_id" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE \
+        -H "Authorization: Bearer ${GH_TOKEN}" \
+        "https://api.github.com/repos/${REPO}/releases/assets/${stale_id}" >/dev/null
 done
 
 CHECKSUMS_PATH="$STAGE_DIR/checksums.sha256"
@@ -266,7 +340,6 @@ done
 shopt -u nullglob
 
 # Upload checksums, manifest, and .lpatch files via curl -4 --http1.1 (avoiding gh upload timeouts on Termux)
-REL_JSON_CUR="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${TAG}")"
 for fpath in "${UPLOAD_LIST[@]}"; do
     fname="$(basename "$fpath")"
     case "$fname" in
@@ -274,15 +347,19 @@ for fpath in "${UPLOAD_LIST[@]}"; do
         *.sha256) ctype="text/plain" ;;
         *) ctype="application/octet-stream" ;;
     esac
-    python3 - "$REL_JSON_CUR" "$fname" <<'PYEOF' | while read -r old_aid; do
+    mapfile -t OLD_ASSET_IDS < <(python3 - "$REL_AFTER_FILE" "$fname" <<'PYEOF'
 import json, sys
-d = json.loads(sys.argv[1])
+d = json.load(open(sys.argv[1], encoding="utf-8"))
 target = sys.argv[2]
 for a in d.get("assets", []):
     if a.get("name") == target:
         print(a["id"])
 PYEOF
-        [ -n "$old_aid" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${REPO}/releases/assets/${old_aid}" >/dev/null
+)
+    for old_aid in "${OLD_ASSET_IDS[@]}"; do
+        [ -n "$old_aid" ] && curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 -sS -X DELETE \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${REPO}/releases/assets/${old_aid}" >/dev/null
     done
     echo "Uploading ${fname} via curl -4 --http1.1..."
     ASSET_RESP="$STAGE_DIR/upload_${fname}.json"
@@ -293,6 +370,7 @@ PYEOF
         -H "Content-Type: ${ctype}" \
         --data-binary "@${fpath}" \
         "${UPLOAD_BASE}?name=${fname}")"
+    echo "GitHub upload HTTP status for ${fname}: ${UP_CODE}"
     if [ "$UP_CODE" != "201" ]; then
         echo "ERROR: Upload failed for ${fname} (HTTP $UP_CODE):" >&2
         cat "$ASSET_RESP" >&2
