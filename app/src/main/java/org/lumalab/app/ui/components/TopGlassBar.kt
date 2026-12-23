@@ -68,6 +68,10 @@ fun TopGlassBar(
     onOpenStorageImporter: () -> Unit,
     onOpenAbout: () -> Unit,
     onCheckForUpdates: () -> Unit = {},
+    autoCheckUpdatesEnabled: Boolean = true,
+    isCheckingUpdates: Boolean = false,
+    updateCheckStatusText: String = "",
+    onToggleAutoCheckUpdates: () -> Unit = {},
     onExitApp: () -> Unit,
     onQuickCopy: () -> Unit,
     onCopyToClipboard: () -> Unit = {},
@@ -282,11 +286,11 @@ fun TopGlassBar(
 
             Box {
                 TopFlatIconBtn(R.drawable.pl_action_menu, "More", showMoreMenu, iconSize = 21) { showMoreMenu = true }
-                DropdownMenu(
+                    DropdownMenu(
                     expanded = showMoreMenu,
                     onDismissRequest = { showMoreMenu = false },
                     containerColor = Color(0xFF222222),
-                    modifier = Modifier.widthIn(min = 190.dp, max = 236.dp)
+                    modifier = Modifier.widthIn(min = 210.dp, max = 260.dp)
                 ) {
                     CompactOverflowRow("Use Image From Gallery", resId = R.drawable.pl_controls_gallery) {
                         showMoreMenu = false; onUseGalleryBg()
@@ -333,8 +337,22 @@ fun TopGlassBar(
                         showMoreMenu = false; onToggleAutoResetZoom()
                     }
                     FlatHDivider()
-                    CompactOverflowRow("Check for Updates", resId = R.drawable.pl_reset_24) {
+                    CompactOverflowRow(
+                        title = if (isCheckingUpdates) "Checking for Updates…" else "Check for Updates",
+                        subtitle = updateCheckStatusText.ifBlank { "v${org.lumalab.app.BuildConfig.VERSION_NAME}" },
+                        resId = R.drawable.pl_reset_24,
+                        tint = if (isCheckingUpdates) LumaColors.AccentBlue else Color.White
+                    ) {
                         showMoreMenu = false; onCheckForUpdates()
+                    }
+                    FlatHDivider()
+                    CompactOverflowRow(
+                        title = "Auto-Check Updates",
+                        vectorIcon = LumaLabIcons.Info,
+                        tint = if (autoCheckUpdatesEnabled) LumaColors.AccentBlue else Color.White,
+                        trailingCheck = autoCheckUpdatesEnabled
+                    ) {
+                        onToggleAutoCheckUpdates()
                     }
                     FlatHDivider()
                     CompactOverflowRow("About", vectorIcon = LumaLabIcons.Info) {
@@ -628,6 +646,7 @@ private fun FlatMenuRow(
 @Composable
 private fun CompactOverflowRow(
     title: String,
+    subtitle: String? = null,
     @DrawableRes resId: Int? = null,
     vectorIcon: ImageVector? = null,
     tint: Color = Color.White,
@@ -637,9 +656,9 @@ private fun CompactOverflowRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .heightIn(min = 42.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = if (subtitle != null) 5.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -647,15 +666,27 @@ private fun CompactOverflowRow(
             resId != null -> PixelLabIcon(resId, null, tint, Modifier.size(17.dp))
             vectorIcon != null -> Icon(vectorIcon, null, tint = tint, modifier = Modifier.size(17.dp))
         }
-        Text(
-            text = title,
-            color = tint,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Normal,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = tint,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = Color(0xFF94A3B8),
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         if (trailingCheck) {
             Icon(LumaLabIcons.Check, "Enabled", tint = Color(0xFF2680EB), modifier = Modifier.size(16.dp))
         }

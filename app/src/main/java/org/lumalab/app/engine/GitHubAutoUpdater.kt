@@ -96,10 +96,26 @@ object GitHubAutoUpdater {
     private const val KEY_PENDING_PKG_TIME = "pending_update_pkg_time"
     private const val KEY_INSTALLED_ASSET_ID = "installed_asset_id"
     private const val KEY_INSTALLED_ASSET_SIZE = "installed_asset_size"
+    private const val KEY_AUTO_CHECK_ENABLED = "auto_check_updates_enabled"
 
-    private const val SNOOZE_DURATION_MS = 6L * 60L * 60L * 1000L // 6 hours
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
+
+    fun isAutoCheckEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_AUTO_CHECK_ENABLED, true)
+    }
+
+    fun setAutoCheckEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_ENABLED, enabled).apply()
+    }
+
+    fun updateSessionKey(update: GitHubReleaseUpdate): String {
+        val sha = update.targetApkSha256.ifBlank { update.remoteSha256 }.trim().lowercase(Locale.US)
+        val tag = update.tagName.trim().lowercase(Locale.US)
+        return if (tag.isNotBlank() || sha.isNotBlank()) "${tag}|${sha}" else update.remoteKey
+    }
 
     fun isNetworkAvailable(context: Context): Boolean = runCatching {
         val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -118,16 +134,40 @@ object GitHubAutoUpdater {
 
     fun registerNetworkAvailableCallback(
         context: Context,
-        onConnected: () -> Unit
+        onConnected: () -> Unit,
+        onDisconnected: () -> Unit = {}
     ): ConnectivityManager.NetworkCallback? {
         return runCatching {
-            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+            val appCtx = context.applicationContext
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 .build()
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    onConnected()
+                    val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                    if (caps == null || (
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        )
+                    ) {
+                        onConnected()
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    ) {
+                        onConnected()
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (!isNetworkAvailable(appCtx)) {
+                        onDisconnected()
+                    }
                 }
             }
             cm.registerNetworkCallback(request, callback)
@@ -254,17 +294,6 @@ object GitHubAutoUpdater {
 
             if (!shouldPrompt) {
                 return@withContext UpdateCheckResult.UpToDate
-            }
-
-            if (!manualCheck) {
-                val snoozedKey = prefs.getString(KEY_SNOOZED_KEY, null)
-                val snoozedAt = prefs.getLong(KEY_SNOOZED_AT, 0L)
-                val elapsed = System.currentTimeMillis() - snoozedAt
-                if (snoozedKey == enrichedCandidate.remoteKey &&
-                    elapsed in 0L until SNOOZE_DURATION_MS
-                ) {
-                    return@withContext UpdateCheckResult.UpToDate
-                }
             }
 
             UpdateCheckResult.UpdateAvailable(enrichedCandidate)
@@ -549,6 +578,7 @@ object GitHubAutoUpdater {
         if (bestFromList != null) return bestFromList
 
         val fallbackUrls = listOf(
+            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.5",
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.4",
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.3",
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.2"
@@ -558,7 +588,38 @@ object GitHubAutoUpdater {
             val obj = runCatching { JSONObject(body) }.getOrNull() ?: continue
             parseReleaseWithApk(obj)?.let { return it }
         }
-        return null
+        return fetchNewestReleaseFromManifestFallback()
+    }
+
+    private fun fetchNewestReleaseFromManifestFallback(): GitHubReleaseUpdate? {
+        val manifestUrl = appendCacheBuster("https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/delta_manifest.json")
+        val jsonStr = fetchPlainText(manifestUrl) ?: return null
+        val manifest = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return null
+        val tag = manifest.optString("tag", "").trim()
+        val targetAsset = manifest.optString("target_asset", "").trim()
+        val targetSha = manifest.optString("target_sha256", "").trim()
+        val targetSize = manifest.optLong("target_size", 0L)
+        val vCode = manifest.optInt("version_code", 0)
+        if (tag.isBlank() || targetAsset.isBlank()) return null
+        val fullApkUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$tag/$targetAsset"
+        val tagManifestUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$tag/delta_manifest.json"
+        return GitHubReleaseUpdate(
+            releaseId = vCode.toLong(),
+            tagName = tag,
+            releaseTitle = "LumaLab $tag",
+            releaseNotes = "",
+            assetId = vCode.toLong(),
+            assetName = targetAsset,
+            assetSizeBytes = targetSize,
+            updatedAtIso = "",
+            updatedAtEpochMs = 0L,
+            remoteSha256 = targetSha,
+            downloadUrl = fullApkUrl,
+            fullApkUrl = fullApkUrl,
+            targetApkSha256 = targetSha,
+            deltaManifestUrl = tagManifestUrl,
+            remoteVersionCode = vCode
+        )
     }
 
     private fun parseReleaseWithApk(releaseObj: JSONObject): GitHubReleaseUpdate? {

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.5] - 2026-12-23
+
+### Added
+- **Live "Internet-On" Auto-Update Listener (`GitHubAutoUpdater.kt`, `MainActivity.kt`):** Registered a `ConnectivityManager.NetworkCallback` listening for `NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_VALIDATED` (`onAvailable`, `onCapabilitiesChanged`, `onLost`) to automatically run silent `Dispatchers.IO` update checks (`Cache-Control: no-cache` + `?t=...`) on launch with net ON, when turning Mobile Data / Wi-Fi ON while using the app, and on `ON_RESUME` after offline or > 30 minutes since the last check.
+- **Session-Aware `"Later"` & Update Controls (`TopGlassBar.kt`, `LumaDialogs.kt`, `MainActivity.kt`):** Respects `"Later"` per `tag`/`sha256` for the active session without re-nagging until next app launch or manual `"Check for Updates"` tap; added an **Auto-Check Updates** toggle (ON by default), live checking status, and installed version display in both the `⋮` overflow menu and About dialog alongside clickable `+91 6238986403` WhatsApp support.
+- **Multi-Baseline Delta History (`scripts/publish_lumalab_release.sh`):** Preserves up to the last 6 published APK baselines in `~/lumalab_release_history/` (including `v1.0.4`, `v1.0.3`, `v1.0.2`) and generates `.lpatch` deltas for all recent baselines, plus a `delta_manifest.json` release-download fallback when GitHub REST API is rate-limited.
+
 ## [v1.0.4] - 2026-12-23
 
 ### Added

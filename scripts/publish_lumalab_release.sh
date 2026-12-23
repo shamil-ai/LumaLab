@@ -93,7 +93,7 @@ else
     : > "$PATCH_JSON_LIST"
     PATCH_FILES=()
 
-    # Up to last 3 previous APKs newest-first
+    # Up to last 6 previous APKs newest-first so users on ANY recent version get a tiny .lpatch
     GENERATED_COUNT=0
     while IFS= read -r OLD_APK; do
         [ -f "$OLD_APK" ] || continue
@@ -133,10 +133,10 @@ PYEOF
         PATCH_FILES+=("$PATCH_PATH")
         PATCH_REPORT+="- ${PATCH_NAME}: ${PATCH_MB} MB (saves ${SAVED_PCT}% vs ${NEW_MB} MB full APK, PASS byte-exact)\n"
         GENERATED_COUNT=$((GENERATED_COUNT + 1))
-        if [ "$GENERATED_COUNT" -ge 3 ]; then
+        if [ "$GENERATED_COUNT" -ge 6 ]; then
             break
         fi
-    done < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null | head -n 5 || true)
+    done < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null | head -n 8 || true)
 
     python3 - "$PATCH_JSON_LIST" "$MANIFEST_PATH" "$TAG" "$APK_NAME" "$NEW_SHA" "$NEW_BYTES" "$GRADLE_VERSION_CODE" <<'PYEOF'
 import json, sys
@@ -188,7 +188,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 git add -A
 git reset -- '*.apk' '*.jks' '*.keystore' '*.lpatch' '.release_tmp' '.release_tmp/*' 2>/dev/null || true
 if ! git diff --cached --quiet; then
-    git commit -m "Release ${TAG}: Layer Drawer Folder Box, Persistent Tool Switch, Clickable PDF Links & Smart Updater"
+    git commit -m "Release ${TAG}: Live Internet-On Auto-Updater, Multi-Baseline Delta History & Guaranteed Updates"
 fi
 git tag -f "$TAG"
 git push origin "$BRANCH"
@@ -388,27 +388,27 @@ done
 cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
 ### മലയാളം
-- **ലെയർ ഡ്രോയർ ഫോൾഡർ / ഗ്രൂപ്പ് ബോക്സ് & എക്സ്പാൻഡബിൾ ട്രീ:** `Select (N)` ബാറിൽ പുതിയ **Folder** ബട്ടൺ (`Create New Folder` / `Add to Folder`), തിളക്കമുള്ള നീല ചെക്ക്‌ബോക്സുകൾ, യഥാർത്ഥ ഗ്രൂപ്പ് തമ്പ്‌നെയിലുകൾ, `▸`/`▾` ഫോൾഡർ എക്സ്പാൻഡ്, **Remove from Folder**.
-- **Canva-സ്റ്റൈൽ ലെയർ ഹൈപ്പർലിങ്ക് & ക്ലിക്കബിൾ PDF എക്സ്പോർട്ട് (`link`):** എല്ലാ ലെയറുകളിലും `https://`, `wa.me/`, `tel:`, `mailto:` ലിങ്കുകൾ — PDF-ൽ ടാപ്പ് ചെയ്താൽ നേരിട്ട് തുറക്കും.
-- **ലെയർ മാറുമ്പോൾ ടൂൾ തുടരുന്ന Persistent Active Tool** & **പ്ലേ സ്റ്റോർ സ്റ്റൈൽ `Update Now` / `Later` സ്മാർട്ട് അപ്‌ഡേറ്റർ (`~3–5 MB`, `+91 6238986403` WhatsApp സപ്പോർട്ട്)**.
+- **തത്സമയ Internet-On ഓട്ടോ-അപ്‌ഡേറ്റ് ലിസണർ (`ConnectivityManager.NetworkCallback`):** ഓഫ്‌ലൈനായി ആപ്പ് തുറന്ന് പിന്നീട് Wi-Fi / Mobile Data ഓൺ ആക്കുമ്പോഴും ആപ്പ് തുറക്കുമ്പോഴും (> 30 മിനിറ്റിന് ശേഷം തിരികെ വരുമ്പോഴും) അപ്‌ഡേറ്റ് തനിയെ പരിശോധിക്കും (`Update Now` / `Later`).
+- **മൾട്ടി-ബേസ്‌ലൈൻ സ്മാർട്ട് ഡെൽറ്റ അപ്‌ഡേറ്റുകൾ (`v1.0.2` – `v1.0.4`):** പഴയ എല്ലാ വേർഷനുകളിൽ നിന്നും ~3–5 MB `.lpatch` വഴി വേഗത്തിലുള്ള അപ്‌ഡേറ്റ് & SHA-256 പരിശോധന.
+- **ടോപ്പ് `⋮` മെനു & About ഡയലോഗ്:** `Check for Updates`, `Auto-Check Updates` ടോഗിൾ, ഇൻസ്റ്റാൾ ചെയ്ത വേർഷൻ വിവരം, `+91 6238986403` WhatsApp സപ്പോർട്ട്.
 
 <!-- LANG:EN -->
 ### English
-- **Layer Drawer Folder / Group Box & Expandable Tree (`LayerDrawer.kt` + `LumaViewModel.kt` + `CanvasRenderer.kt`):** Dedicated **Folder** button in `Select (N)` bar (Create New Folder or Add to existing Folder while keeping exact world positions), high-contrast blue multi-select checkboxes + `All`/`Clear`, crisp Folder Box rows with real composited group thumbnails, `▸`/`▾` expand/collapse browsing, and one-tap **Remove from Folder**.
-- **Persistent Active Tool on Layer Switch & Canva-Style Clickable PDF Links (`PdfLinkAnnotator.kt`):** Supported tool drawers stay open and re-bind when tapping another layer on canvas; attach `https://`, `wa.me/`, `tel:`, or `mailto:` links to any layer with real PDF `/Subtype /Link` annotations.
-- **Play Store-Style `Update Now (size)` / `Later` Smart Delta Updater & Direct WhatsApp Support (`+91 6238986403`):** ~3–5 MB `.lpatch` delta updates, SHA-256 verification, and 60fps zero-jump drag engine.
+- **Live "Internet-On" Auto-Update Listener (`GitHubAutoUpdater.kt` + `MainActivity.kt`):** Registers a `ConnectivityManager.NetworkCallback` (`NET_CAPABILITY_INTERNET` + `NET_CAPABILITY_VALIDATED`) that triggers silent `Dispatchers.IO` update checks (`Cache-Control: no-cache` + `?t=...`) on launch with net ON, when turning Mobile Data / Wi-Fi ON while using the app (`onAvailable` / `onCapabilitiesChanged`), and on `ON_RESUME` after offline or > 30 minutes.
+- **Session-Aware `"Later"` & Controls (`TopGlassBar.kt` + `LumaDialogs.kt`):** Respects `"Later"` per `tag`/`sha256` for the active session without nagging, adds **Auto-Check Updates** toggle (ON by default) + live status & installed version in the `⋮` menu and About dialog, and preserves clickable `+91 6238986403` WhatsApp support.
+- **Multi-Baseline Smart Delta History (`publish_lumalab_release.sh`):** Keeps the last 6 release baselines (`v1.0.4`, `v1.0.3`, `v1.0.2`, etc.) so users on any recent version get tiny ~3–5 MB `.lpatch` updates with SHA-256 verification and automatic full-APK fallback.
 
 <!-- LANG:AR -->
 ### العربية
-- **مجلدات الطبقات القابلة للتوسيع وصندوق الاختيار المتعدد (`LayerDrawer`):** زر **Folder** مخصص للإنشاء أو الإضافة إلى مجلد موجود، ومربعات تحديد زرقاء واضحة، ومعاينة حقيقية للمجموعة مع إزالة سريعة من المجلد.
-- **روابط الطبقات وتصدير PDF قابل للنقر + استمرار الأداة النشطة عند تبديل الطبقات.**
-- **محدّث `Update Now` / `Later` الذكي (~3–5 MB) ودعم WhatsApp المباشر (`+91 6238986403`).**
+- **مراقب التحديث التلقائي المباشر عند تشغيل الإنترنت (`NetworkCallback`):** يفحص التحديثات تلقائياً في الخلفية عند الفتح مع الإنترنت أو عند تشغيل الواي فاي / بيانات الهاتف أثناء الاستخدام أو عند العودة للتطبيق بعد عدم الاتصال أو مرور 30 دقيقة.
+- **التحكم بالتحديثات ودعم الواتساب:** خيار **Auto-Check Updates** في القائمة `⋮` ونافذة حول التطبيق مع احترام زر **Later** خلال الجلسة والدعم المباشر عبر واتساب (`+91 6238986403`).
+- **تحديثات دلتا ذكية متعددة الإصدارات (`~3–5 MB`):** تحافظ على آخر 6 إصدارات سابقة مع التحقق الكامل من SHA-256.
 
 <!-- LANG:HI -->
 ### हिन्दी
-- **लेयर ड्रॉअर फोल्डर / ग्रुप बॉक्स और एक्सपैंडेबल ट्री:** `Select (N)` बार में **Folder** बटन (नया फोल्डर बनाएँ या मौजूदा में जोड़ें), साफ़ नीले चेकबॉक्स, असली ग्रुप थंबनेल और `▸`/`▾` ब्राउज़िंग।
-- **कैनवास लेयर स्विच पर Persistent Active Tool और क्लिक करने योग्य PDF लिंक (`link`)।**
-- **`Update Now` / `Later` स्मार्ट डेल्टा अपडेटर (~3–5 MB) और डायरेक्ट WhatsApp सपोर्ट (`+91 6238986403`)।**
+- **लाइव "Internet-On" ऑटो-अपडेट लिसनर (`NetworkCallback`):** ऑफ़लाइन ऐप खोलकर बाद में Wi-Fi / Mobile Data ऑन करने पर, ऐप लॉन्च पर, और 30 मिनट बाद या ऑफ़लाइन से वापस आने पर (`ON_RESUME`) बैकग्राउंड में अपने आप अपडेट जाँचता है।
+- **कंट्रोल और WhatsApp सपोर्ट:** `⋮` मेन्यू और About डायलॉग में **Check for Updates**, **Auto-Check Updates** टॉगल, इंस्टॉल वर्ज़न और `+91 6238986403` WhatsApp सपोर्ट; सेशन में **Later** दबाने पर दोबारा परेशान नहीं करता।
+- **मल्टी-बेसलाइन स्मार्ट डेल्टा अपडेट (`~3–5 MB`):** पिछले 6 रिलीज़ बेसलाइन से छोटा `.lpatch` अपडेट और सटीक SHA-256 सत्यापन।
 
 ---
 **Release Info:** `__APK_NAME__` · `__NEW_MB__ MB` · Updated `__IST_TIME__` · SHA-256: `__NEW_SHORT12__…`
@@ -438,7 +438,7 @@ with open(notes_path, "r", encoding="utf-8") as f:
     body = f.read()
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump({
-        "name": f"LumaLab {tag} — Folder Box, Persistent Tool, Clickable PDF Links & Smart Updater",
+        "name": f"LumaLab {tag} — Live Internet-On Auto-Updater & Multi-Baseline Delta Updates",
         "body": body,
         "draft": False,
         "make_latest": "true"
@@ -450,7 +450,7 @@ EDIT_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-time
     "https://api.github.com/repos/${REPO}/releases/${REL_ID}")"
 if [ "$EDIT_CODE" != "200" ]; then
     gh release edit "$TAG" --repo "$REPO" \
-        --title "LumaLab ${TAG} — Folder Box, Persistent Tool, Clickable PDF Links & Smart Updater" \
+        --title "LumaLab ${TAG} — Live Internet-On Auto-Updater & Multi-Baseline Delta Updates" \
         --notes-file "$NOTES_FILE" \
         --latest --draft=false
 fi
@@ -461,11 +461,11 @@ cp -f "$BUILT_APK" "${DOWNLOAD_DIR}/LumaLab-debug.apk"
 cp -f "$CHECKSUMS_PATH" "${DOWNLOAD_DIR}/checksums.sha256"
 (cd "$DOWNLOAD_DIR" && sha256sum -c checksums.sha256)
 
-# Save new APK into ~/lumalab_release_history and keep newest 3
+# Save new APK into ~/lumalab_release_history and keep newest 6
 cp -f "$BUILT_APK" "${HISTORY_DIR}/${NEW_SHORT8}.apk"
 mapfile -t HIST_ALL < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null || true)
-if [ "${#HIST_ALL[@]}" -gt 3 ]; then
-    for oldf in "${HIST_ALL[@]:3}"; do
+if [ "${#HIST_ALL[@]}" -gt 6 ]; then
+    for oldf in "${HIST_ALL[@]:6}"; do
         rm -f "$oldf"
     done
 fi

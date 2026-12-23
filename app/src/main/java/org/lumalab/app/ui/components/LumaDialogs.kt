@@ -2732,6 +2732,10 @@ fun QuotesPickerDialog(
 @Composable
 fun AboutLumaLabDialog(
     onCheckForUpdates: (() -> Unit)? = null,
+    autoCheckUpdatesEnabled: Boolean = true,
+    isCheckingUpdates: Boolean = false,
+    updateCheckStatusText: String = "",
+    onToggleAutoCheckUpdates: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
@@ -2855,6 +2859,63 @@ fun AboutLumaLabDialog(
                     )
 
                     FlatHDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF141821))
+                            .border(1.dp, Color(0xFF263042), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Installed: v${org.lumalab.app.BuildConfig.VERSION_NAME} (Build ${org.lumalab.app.BuildConfig.VERSION_CODE})",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isCheckingUpdates) {
+                                    "Status: Checking for updates..."
+                                } else {
+                                    "Status: ${updateCheckStatusText.ifBlank { "Ready" }}"
+                                },
+                                color = if (isCheckingUpdates) Color(0xFF60A5FA) else LumaColors.TextMuted,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                        if (onToggleAutoCheckUpdates != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (autoCheckUpdatesEnabled) Color(0xFF1D4ED8).copy(alpha = 0.3f)
+                                        else Color(0xFF222630)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (autoCheckUpdatesEnabled) Color(0xFF2680EB) else Color(0xFF3A4154),
+                                        RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable { onToggleAutoCheckUpdates() }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = if (autoCheckUpdatesEnabled) "Auto-Check: ON" else "Auto-Check: OFF",
+                                    color = if (autoCheckUpdatesEnabled) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    FlatHDivider()
                     DeveloperUpdateContactCard()
                 }
                 FlatHDivider()
@@ -2864,18 +2925,23 @@ fun AboutLumaLabDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (onCheckForUpdates != null) {
-                        Text(
-                            text = "Check for Updates",
-                            color = Color(0xFF60A5FA),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                        Box(
                             modifier = Modifier
-                                .clickable {
-                                    onDismiss()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF1D4ED8).copy(alpha = if (isCheckingUpdates) 0.15f else 0.25f))
+                                .border(1.dp, Color(0xFF2680EB), RoundedCornerShape(6.dp))
+                                .clickable(enabled = !isCheckingUpdates) {
                                     onCheckForUpdates()
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                        ) {
+                            Text(
+                                text = if (isCheckingUpdates) "Checking…" else "Check for Updates",
+                                color = Color(0xFF93C5FD),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     } else {
                         Spacer(Modifier.width(1.dp))
                     }

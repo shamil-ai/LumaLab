@@ -463,35 +463,77 @@ fun LumaLabScreen(
     var downloadedApkFile by remember { mutableStateOf<java.io.File?>(null) }
     var pendingInstallPermission by remember { mutableStateOf(false) }
     var updateCheckInFlight by remember { mutableStateOf(false) }
-    var autoCheckedThisSession by remember { mutableStateOf(false) }
+    var autoCheckUpdatesEnabled by remember { mutableStateOf(GitHubAutoUpdater.isAutoCheckEnabled(context)) }
+    var updateCheckStatusText by remember {
+        mutableStateOf(
+            if (GitHubAutoUpdater.isNetworkAvailable(context)) {
+                "Ready • v${BuildConfig.VERSION_NAME}"
+            } else {
+                "Offline • v${BuildConfig.VERSION_NAME}"
+            }
+        )
+    }
+    var lastOnlineCheckEpochMs by remember { mutableStateOf(0L) }
+    var wasOfflineSinceLastCheck by remember { mutableStateOf(!GitHubAutoUpdater.isNetworkAvailable(context)) }
+    var dismissedSessionUpdateKeys by remember { mutableStateOf(emptySet<String>()) }
     var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+    val autoRecheckIntervalMs = 30L * 60L * 1000L
 
     // Back-press confirmation dialog states
     var showToolBackConfirm by remember { mutableStateOf(false) }
     var showExitEditorConfirm by remember { mutableStateOf(false) }
 
     fun runUpdateCheck(manual: Boolean) {
+        if (!manual && !autoCheckUpdatesEnabled) return
         if (updateCheckInFlight) return
+        if (!manual && showUpdateDialog) return
         updateCheckInFlight = true
+        updateCheckStatusText = "Checking for updates..."
         scope.launch {
             try {
                 when (val res = GitHubAutoUpdater.checkForUpdates(context, manualCheck = manual)) {
                     is UpdateCheckResult.UpdateAvailable -> {
-                        if (!manual) autoCheckedThisSession = true
-                        availableUpdate = res.update
-                        updateDialogMode = UpdateDialogMode.Prompt
-                        showUpdateDialog = true
+                        lastOnlineCheckEpochMs = System.currentTimeMillis()
+                        wasOfflineSinceLastCheck = false
+                        updateCheckStatusText = "Update available: ${res.update.tagName}"
+                        val sessionKey = GitHubAutoUpdater.updateSessionKey(res.update)
+                        if (manual || sessionKey !in dismissedSessionUpdateKeys) {
+                            availableUpdate = res.update
+                            updateDialogMode = UpdateDialogMode.Prompt
+                            showUpdateDialog = true
+                        }
                     }
                     UpdateCheckResult.UpToDate -> {
-                        if (!manual) autoCheckedThisSession = true
+                        lastOnlineCheckEpochMs = System.currentTimeMillis()
+                        wasOfflineSinceLastCheck = false
+                        updateCheckStatusText = "Up to date (v${BuildConfig.VERSION_NAME})"
                         if (manual) vm.showMessage("You're on the latest version (v${BuildConfig.VERSION_NAME})")
                     }
                     is UpdateCheckResult.Error -> {
+                        if (!GitHubAutoUpdater.isNetworkAvailable(context)) {
+                            wasOfflineSinceLastCheck = true
+                            updateCheckStatusText = "Offline • v${BuildConfig.VERSION_NAME}"
+                        } else {
+                            updateCheckStatusText = res.message
+                        }
                         if (manual) vm.showMessage(res.message)
                     }
                 }
             } finally {
                 updateCheckInFlight = false
+            }
+        }
+    }
+
+    fun toggleAutoCheckUpdates() {
+        val next = !autoCheckUpdatesEnabled
+        autoCheckUpdatesEnabled = next
+        GitHubAutoUpdater.setAutoCheckEnabled(context, next)
+        vm.showMessage(if (next) "Auto-Check Updates ON" else "Auto-Check Updates OFF")
+        if (next && GitHubAutoUpdater.isNetworkAvailable(context)) {
+            val now = System.currentTimeMillis()
+            if (wasOfflineSinceLastCheck || lastOnlineCheckEpochMs == 0L || (now - lastOnlineCheckEpochMs) > autoRecheckIntervalMs) {
+                runUpdateCheck(manual = false)
             }
         }
     }
@@ -536,20 +578,36 @@ fun LumaLabScreen(
 
     LaunchedEffect(Unit) {
         if (GitHubAutoUpdater.isNetworkAvailable(context)) {
-            runUpdateCheck(manual = false)
+            if (autoCheckUpdatesEnabled) {
+                runUpdateCheck(manual = false)
+            }
+        } else {
+            wasOfflineSinceLastCheck = true
+            updateCheckStatusText = "Offline • v${BuildConfig.VERSION_NAME}"
         }
     }
 
     DisposableEffect(context) {
-        val cb = GitHubAutoUpdater.registerNetworkAvailableCallback(context) {
-            if (!autoCheckedThisSession) {
+        val cb = GitHubAutoUpdater.registerNetworkAvailableCallback(
+            context = context,
+            onConnected = {
                 scope.launch(Dispatchers.Main) {
-                    if (!autoCheckedThisSession) {
+                    val now = System.currentTimeMillis()
+                    val stale = lastOnlineCheckEpochMs == 0L || (now - lastOnlineCheckEpochMs) > autoRecheckIntervalMs
+                    if (autoCheckUpdatesEnabled && (wasOfflineSinceLastCheck || stale)) {
                         runUpdateCheck(manual = false)
                     }
                 }
+            },
+            onDisconnected = {
+                scope.launch(Dispatchers.Main) {
+                    wasOfflineSinceLastCheck = true
+                    if (!updateCheckInFlight) {
+                        updateCheckStatusText = "Offline • v${BuildConfig.VERSION_NAME}"
+                    }
+                }
             }
-        }
+        )
         onDispose { GitHubAutoUpdater.unregisterNetworkCallback(context, cb) }
     }
 
@@ -567,6 +625,20 @@ fun LumaLabScreen(
                     pendingInstallPermission = false
                     showUpdateDialog = false
                     GitHubAutoUpdater.launchApkInstaller(context, apk)
+                } else {
+                    val netNow = GitHubAutoUpdater.isNetworkAvailable(context)
+                    if (!netNow) {
+                        wasOfflineSinceLastCheck = true
+                        if (!updateCheckInFlight) {
+                            updateCheckStatusText = "Offline • v${BuildConfig.VERSION_NAME}"
+                        }
+                    } else if (autoCheckUpdatesEnabled) {
+                        val now = System.currentTimeMillis()
+                        val stale = lastOnlineCheckEpochMs == 0L || (now - lastOnlineCheckEpochMs) > autoRecheckIntervalMs
+                        if (wasOfflineSinceLastCheck || stale) {
+                            runUpdateCheck(manual = false)
+                        }
+                    }
                 }
             }
         }
@@ -699,6 +771,10 @@ fun LumaLabScreen(
                         onOpenStorageImporter = { ensurePixelLabAccessThen { vm.setDialogFlags(showStorageImportDialog = true) } },
                         onOpenAbout = { vm.setDialogFlags(showAboutDialog = true) },
                         onCheckForUpdates = { runUpdateCheck(manual = true) },
+                        autoCheckUpdatesEnabled = autoCheckUpdatesEnabled,
+                        isCheckingUpdates = updateCheckInFlight,
+                        updateCheckStatusText = updateCheckStatusText,
+                        onToggleAutoCheckUpdates = { toggleAutoCheckUpdates() },
                         onExitApp = { showExitEditorConfirm = true },
                         onQuickCopy = { project.selectedLayerId?.let { vm.duplicateLayer(it) } },
                         onCopyToClipboard = { vm.copySelectedToClipboard() },
@@ -1436,6 +1512,10 @@ fun LumaLabScreen(
     if (ui.showAboutDialog) {
         AboutLumaLabDialog(
             onCheckForUpdates = { runUpdateCheck(manual = true) },
+            autoCheckUpdatesEnabled = autoCheckUpdatesEnabled,
+            isCheckingUpdates = updateCheckInFlight,
+            updateCheckStatusText = updateCheckStatusText,
+            onToggleAutoCheckUpdates = { toggleAutoCheckUpdates() },
             onDismiss = { vm.setDialogFlags(showAboutDialog = false) }
         )
     }
@@ -1481,7 +1561,7 @@ fun LumaLabScreen(
             mode = updateDialogMode,
             onUpdateNow = { startUpdateDownload(curUpdate) },
             onLater = {
-                autoCheckedThisSession = true
+                dismissedSessionUpdateKeys = dismissedSessionUpdateKeys + GitHubAutoUpdater.updateSessionKey(curUpdate)
                 showUpdateDialog = false
                 pendingInstallPermission = false
             },
