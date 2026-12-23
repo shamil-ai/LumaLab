@@ -129,7 +129,9 @@ fun SlideOutLayerDrawer(
     onSendToBack: (String) -> Unit,
     onMoveLayerOrder: (fromIndex: Int, toIndex: Int) -> Unit,
     onReorderLayerWithParent: (layerId: String, targetActualIndex: Int, newParentGroupId: String?) -> Unit = { _, _, _ -> },
+    onGroupLayers: (Set<String>) -> Unit = {},
     onMergeLayers: (Set<String>) -> Unit,
+    onEditInsideGroup: (String) -> Unit = {},
     onBatchDelete: (Set<String>) -> Unit,
     onBatchMove: (Set<String>, Float, Float, Boolean) -> Unit,
     onBatchScale: (Set<String>, Float, Boolean) -> Unit,
@@ -399,10 +401,14 @@ fun SlideOutLayerDrawer(
                             val canClip = actualIndex > 0 && layer !is GroupLayer
                             val effVisible = LayerGroupUtils.isEffectivelyVisible(layer, layerMap)
                             val effLocked = LayerGroupUtils.isEffectivelyLocked(layer, layerMap)
+                            val groupChildCount = if (layer is GroupLayer) {
+                                layers.count { it.parentGroupId == layer.id }
+                            } else 0
 
                             PixelLabLayerRow(
                                 layer = layer,
                                 depth = depth,
+                                groupChildCount = groupChildCount,
                                 availableGroups = allGroups,
                                 canClipToBelow = canClip,
                                 isSelected = isSelected,
@@ -418,6 +424,7 @@ fun SlideOutLayerDrawer(
                                 onSelect = { onSelectLayer(layer.id) },
                                 onToggleGroupExpanded = { onToggleGroupExpanded(layer.id) },
                                 onUngroup = { onUngroupLayer(layer.id) },
+                                onEditInsideGroup = { onEditInsideGroup(layer.id) },
                                 onRequestRename = {
                                     renameTargetLayer = layer
                                     renameLayerText = layer.name
@@ -674,35 +681,151 @@ fun SlideOutLayerDrawer(
     }
 
     if (showMergeConfirm) {
-        AlertDialog(
+        val selectedTargets = multiSelectedIds.filter { layerMap.containsKey(it) }.toSet()
+        Dialog(
             onDismissRequest = { showMergeConfirm = false },
-            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
-            containerColor = Color(0xFF1A1A1E),
-            title = { Text("Merge Layers", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Are you sure you want to merge the selected objects?",
-                    color = Color(0xFFD6DAE2)
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val toMerge = multiSelectedIds.filter { layerMap.containsKey(it) }.toSet()
-                    showMergeConfirm = false
-                    onExitMultiSelect()
-                    if (toMerge.size >= 2) {
-                        onMergeLayers(toMerge)
-                    }
-                }) {
-                    Text("Merge", color = LumaColors.AccentBlue, fontWeight = FontWeight.Bold)
+            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF14161D))
+                    .border(1.dp, Color(0xFF2D3342), RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Group or Merge Layers",
+                        color = Color.White,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${selectedTargets.size} layers selected",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showMergeConfirm = false }) {
-                    Text("Cancel", color = Color(0xFF94A3B8))
+
+                // Option Card 1 — Group (Editable)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF162B4D))
+                        .border(1.2.dp, LumaColors.AccentBlue, RoundedCornerShape(10.dp))
+                        .clickable {
+                            showMergeConfirm = false
+                            onExitMultiSelect()
+                            if (selectedTargets.size >= 2) {
+                                onGroupLayers(selectedTargets)
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x332680EB)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = LumaLabIcons.GroupWorkspaces,
+                            contentDescription = "Group",
+                            tint = Color(0xFF60A5FA),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Group (Editable)",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Move, scale & adjust together as one group. Can edit or ungroup anytime.",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                }
+
+                // Option Card 2 — Merge (Flatten)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1C1E26))
+                        .border(1.dp, Color(0xFF323644), RoundedCornerShape(10.dp))
+                        .clickable {
+                            showMergeConfirm = false
+                            onExitMultiSelect()
+                            if (selectedTargets.size >= 2) {
+                                onMergeLayers(selectedTargets)
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF282B36)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PixelLabIcon(
+                            resId = R.drawable.pl_layers_select_merge,
+                            contentDescription = "Merge",
+                            tint = Color(0xFFE2E8F0),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Merge (Flatten)",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Combine selected layers permanently into one image.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = { showMergeConfirm = false }) {
+                        Text("Cancel", color = Color(0xFF94A3B8), fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
-        )
+        }
     }
 
     renameTargetLayer?.let { target ->
@@ -786,6 +909,7 @@ fun SlideOutLayerDrawer(
 private fun PixelLabLayerRow(
     layer: CanvasLayer,
     depth: Int,
+    groupChildCount: Int,
     availableGroups: List<GroupLayer>,
     canClipToBelow: Boolean,
     isSelected: Boolean,
@@ -798,6 +922,7 @@ private fun PixelLabLayerRow(
     onSelect: () -> Unit,
     onToggleGroupExpanded: () -> Unit,
     onUngroup: () -> Unit,
+    onEditInsideGroup: () -> Unit,
     onRequestRename: () -> Unit,
     onMoveToGroup: (String?) -> Unit,
     onToggleVisibility: () -> Unit,
@@ -957,7 +1082,7 @@ private fun PixelLabLayerRow(
                     is GroupLayer -> {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -967,19 +1092,52 @@ private fun PixelLabLayerRow(
                                 modifier = Modifier.clickable { onToggleGroupExpanded() }.padding(2.dp)
                             )
                             Icon(
-                                imageVector = LumaLabIcons.FolderIcon,
+                                imageVector = LumaLabIcons.GroupWorkspaces,
                                 contentDescription = "Group",
-                                tint = Color(0xFFFBBF24),
-                                modifier = Modifier.size(16.dp)
+                                tint = Color(0xFF60A5FA),
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = layer.name,
                                 color = Color.White,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF162B4D))
+                                    .border(0.6.dp, Color(0xFF2680EB), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = "Group ($groupChildCount)",
+                                    color = Color(0xFF93C5FD),
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                            if (!multiSelectMode) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xFF252833))
+                                        .clickable { onUngroup() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = LumaLabIcons.UngroupWorkspaces,
+                                        contentDescription = "Ungroup",
+                                        tint = Color(0xFFFBBF24),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     is TextLayer -> {
@@ -1134,6 +1292,7 @@ private fun PixelLabLayerRow(
             onDismiss = { showContextMenu = false },
             onRequestRename = onRequestRename,
             onUngroup = onUngroup,
+            onEditInsideGroup = onEditInsideGroup,
             onMoveToGroup = onMoveToGroup,
             onDuplicate = onDuplicate,
             onOpenSize = onOpenSize,
@@ -1503,6 +1662,7 @@ private fun LayerContextMenu(
     onDismiss: () -> Unit,
     onRequestRename: () -> Unit,
     onUngroup: () -> Unit,
+    onEditInsideGroup: () -> Unit,
     onMoveToGroup: (String?) -> Unit,
     onDuplicate: () -> Unit,
     onOpenSize: () -> Unit,
@@ -1522,8 +1682,13 @@ private fun LayerContextMenu(
         }
         if (layer is GroupLayer) {
             DropdownMenuItem(
+                text = { Text("Edit Inside Group", color = Color(0xFF60A5FA), fontSize = 12.sp) },
+                leadingIcon = { Icon(LumaLabIcons.GroupWorkspaces, null, tint = Color(0xFF60A5FA), modifier = Modifier.size(16.dp)) },
+                onClick = { onDismiss(); onEditInsideGroup() }
+            )
+            DropdownMenuItem(
                 text = { Text("Ungroup", color = Color(0xFFFBBF24), fontSize = 12.sp) },
-                leadingIcon = { Icon(LumaLabIcons.FolderIcon, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(16.dp)) },
+                leadingIcon = { Icon(LumaLabIcons.UngroupWorkspaces, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(16.dp)) },
                 onClick = { onDismiss(); onUngroup() }
             )
         }

@@ -968,7 +968,9 @@ fun LumaLabScreen(
                         onSendToBack = { vm.sendToBack(it) },
                         onMoveLayerOrder = { from, to -> vm.moveLayerOrder(from, to) },
                         onReorderLayerWithParent = { lid, toIdx, pid -> vm.reorderLayerWithParent(lid, toIdx, pid) },
+                        onGroupLayers = { ids -> vm.groupSelectedLayers(ids) },
                         onMergeLayers = { ids -> vm.mergeLayers(ids) },
+                        onEditInsideGroup = { gid -> vm.selectChildInsideGroup(gid) },
                         onBatchDelete = { ids -> vm.batchDeleteLayers(ids) },
                         onBatchMove = { ids, dx, dy, rec -> vm.batchMoveLayers(ids, dx, dy, rec) },
                         onBatchScale = { ids, f, rec -> vm.batchScaleLayers(ids, f, rec) },
@@ -1174,6 +1176,9 @@ fun LumaLabScreen(
                             vm.refreshLibraries()
                             vm.setDialogFlags(showTextStylesDialog = true)
                         },
+                        onUngroupLayer = { gid -> vm.ungroupLayer(gid) },
+                        onEditInsideGroup = { gid -> vm.selectChildInsideGroup(gid) },
+                        onSelectParentGroup = { lid -> vm.selectParentGroup(lid) },
                         onSaveTextStyle = { vm.saveCurrentTextStyle() }
                     )
                 }
@@ -1207,12 +1212,15 @@ fun LumaLabScreen(
             userCustomFonts = ui.userCustomFonts,
             recentKeys = ui.recentFontKeys,
             selectedFontKey = selText?.fontKey ?: "system:sans-bold",
+            initialFontSpans = selText?.fontSpans ?: emptyList(),
             sampleText = selText?.text ?: "Sample Text",
             isScanningFonts = ui.isScanningFonts,
             scannedFontCount = ui.scannedFontCount,
             hasAllFilesAccess = ui.hasAllFilesAccessForFonts,
             onRescanFonts = { silent -> vm.rescanDeviceFonts(silent = silent) },
             onSelectFont = { key, s, e -> vm.applyFontSelection(key, s, e) },
+            onConfirmFonts = { baseKey, spans -> vm.applyMultiFontSelection(baseKey, spans) },
+            onFontUsed = { key -> vm.recordRecentFont(key) },
             onAddFontFile = { fontPicker.launch(arrayOf("*/*")) },
             onAddFontFolder = { fontFolderPicker.launch(null) },
             onDismiss = { vm.setDialogFlags(showFontDialog = false) }
@@ -1232,6 +1240,7 @@ fun LumaLabScreen(
             hasAllFilesAccess = ui.hasAllFilesAccessForFonts,
             onRescanFonts = { silent -> vm.rescanDeviceFonts(silent = silent) },
             onSelectFont = { key, _, _ -> vm.applyBezierPathFont(key) },
+            onFontUsed = { key -> vm.recordRecentFont(key) },
             onAddFontFile = { fontPicker.launch(arrayOf("*/*")) },
             onAddFontFolder = { fontFolderPicker.launch(null) },
             onDismiss = { vm.setDialogFlags(showBezierFontDialog = false) }

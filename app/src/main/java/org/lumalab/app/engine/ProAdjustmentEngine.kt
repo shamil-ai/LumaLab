@@ -337,6 +337,7 @@ object ProAdjustmentEngine {
         if (rules.isEmpty() || source.isRecycled || source.width <= 0 || source.height <= 0) return source
         val swSource = BitmapUtils.ensureSoftwareArgb8888(source)
         val out = swSource.copy(Bitmap.Config.ARGB_8888, true)
+        out.setHasAlpha(true)
         if (swSource !== source && !swSource.isRecycled) swSource.recycle()
         val w = out.width
         val h = out.height
@@ -353,11 +354,11 @@ object ProAdjustmentEngine {
         val maxCutSq = FloatArray(ruleCount)
         for (k in 0 until ruleCount) {
             val r = rules[k]
-            tr[k] = (r.color shr 16) and 0xFF
-            tg[k] = (r.color shr 8) and 0xFF
+            tr[k] = (r.color ushr 16) and 0xFF
+            tg[k] = (r.color ushr 8) and 0xFF
             tb[k] = r.color and 0xFF
-            val td = (r.tolerance.coerceIn(0f, 100f) / 100f) * 260f
-            val fd = if (r.smoothEdges > 0f) r.smoothEdges.coerceIn(0f, 10f) * 12f + 2f else 0f
+            val td = (r.tolerance.coerceIn(0f, 70f) / 70f) * 245f
+            val fd = r.smoothEdges.coerceIn(0f, 10f) * 14f
             threshD[k] = td
             featherD[k] = fd
             threshSq[k] = td * td

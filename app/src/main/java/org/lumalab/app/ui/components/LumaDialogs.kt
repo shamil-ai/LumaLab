@@ -300,12 +300,15 @@ fun FontPickerDialog(
     userCustomFonts: List<FontEntry>,
     recentKeys: List<String>,
     selectedFontKey: String,
+    initialFontSpans: List<TextFontSpan> = emptyList(),
     sampleText: String,
     isScanningFonts: Boolean = false,
     scannedFontCount: Int = 0,
     hasAllFilesAccess: Boolean = true,
     onRescanFonts: (silent: Boolean) -> Unit = {},
     onSelectFont: (fontKey: String, selStart: Int, selEnd: Int) -> Unit,
+    onConfirmFonts: ((baseFontKey: String, fontSpans: List<TextFontSpan>) -> Unit)? = null,
+    onFontUsed: ((fontKey: String) -> Unit)? = null,
     onAddFontFile: () -> Unit,
     onAddFontFolder: () -> Unit,
     onDismiss: () -> Unit
@@ -326,7 +329,14 @@ fun FontPickerDialog(
         fontFavPrefs.edit().putString("fav_font_keys", next.joinToString("|")).apply()
     }
     var query by remember { mutableStateOf("") }
+    var workingBaseFontKey by remember(selectedFontKey) { mutableStateOf(selectedFontKey) }
+    var workingSpans by remember(selectedFontKey, initialFontSpans) { mutableStateOf(initialFontSpans) }
     var highlightedKey by remember(selectedFontKey) { mutableStateOf(selectedFontKey) }
+    var localRecentKeys by remember(recentKeys) {
+        mutableStateOf(
+            (FontManager.getRecentFontKeys(context) + recentKeys).distinct()
+        )
+    }
 
     // Separate two-level category selections for FONTS (tab 0) and MY FONTS (tab 1)
     var fontsLang by remember { mutableStateOf("All") }
@@ -348,11 +358,29 @@ fun FontPickerDialog(
     var selStart by remember(previewStr) { mutableIntStateOf(0) }
     var selEnd by remember(previewStr) { mutableIntStateOf(textLen) }
 
-    val previewTypeface by produceState<Typeface?>(
-        initialValue = FontManager.getCachedBaseTypefaceOrNull(highlightedKey),
-        key1 = highlightedKey
+    val activePreviewKeys = remember(workingBaseFontKey, workingSpans, highlightedKey) {
+        buildList {
+            add(workingBaseFontKey)
+            add(highlightedKey)
+            workingSpans.forEach { add(it.fontKey) }
+        }.distinct()
+    }
+    val loadedTypefaces by produceState<Map<String, Typeface>>(
+        initialValue = buildMap {
+            for (k in activePreviewKeys) {
+                FontManager.getCachedBaseTypefaceOrNull(k)?.let { put(k, it) }
+            }
+        },
+        key1 = activePreviewKeys
     ) {
-        value = FontManager.loadTypefaceAsync(highlightedKey)
+        val next = HashMap<String, Typeface>(activePreviewKeys.size)
+        for (k in activePreviewKeys) {
+            next[k] = FontManager.getCachedBaseTypefaceOrNull(k) ?: FontManager.loadTypefaceAsync(k)
+        }
+        value = next
+    }
+    val loadedFontFamilies = remember(loadedTypefaces) {
+        loadedTypefaces.mapValues { (_, tf) -> FontFamily(tf) }
     }
 
     val allLookup = remember(bundledFonts, userCustomFonts) {
@@ -385,12 +413,12 @@ fun FontPickerDialog(
         }
     }
 
-    val activeTabBase = remember(bundledFonts, userCustomFonts, recentKeys, favoriteFontKeys, tabIndex, allLookup) {
+    val activeTabBase = remember(bundledFonts, userCustomFonts, localRecentKeys, favoriteFontKeys, tabIndex, allLookup) {
         val raw = when (tabIndex) {
             0 -> bundledFonts
             1 -> userCustomFonts
-            3 -> favoriteFontKeys.mapNotNull { allLookup[it] }
-            else -> recentKeys.mapNotNull { allLookup[it] }
+            3 -> favoriteFontKeys.mapNotNull { allLookup[it] ?: FontManager.buildFallbackEntryForKey(it) }
+            else -> localRecentKeys.mapNotNull { allLookup[it] ?: FontManager.buildFallbackEntryForKey(it) }
         }
         raw.distinctBy { it.key }
     }
@@ -493,13 +521,24 @@ fun FontPickerDialog(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    val basePreviewFamily = loadedFontFamilies[workingBaseFontKey] ?: FontFamily.Default
+                    val spanPreviewFamilies = remember(workingSpans, loadedFontFamilies) {
+                        workingSpans.mapNotNull { sp ->
+                            loadedFontFamilies[sp.fontKey]?.let { ff -> Triple(sp.start, sp.end, ff) }
+                        }
+                    }
                     CharacterAnchoredTextSelection(
                         text = previewStr,
                         startIndex = safeS,
                         endIndex = safeE,
                         fontSize = 20.sp,
-                        fontFamily = previewTypeface?.let { FontFamily(it) } ?: FontFamily.Default,
-                        onRangeChange = { s, e -> selStart = s; selEnd = e }
+                        fontFamily = basePreviewFamily,
+                        spanFontFamilies = spanPreviewFamilies,
+                        onRangeChange = { s, e ->
+                            selStart = s
+                            selEnd = e
+                            highlightedKey = TextFontSpanUtils.fontKeyAtIndex(workingBaseFontKey, workingSpans, s)
+                        }
                     )
 
                     if (isPartial) {
@@ -608,7 +647,18 @@ fun FontPickerDialog(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clickable { onSelectFont(highlightedKey, safeS, safeE) },
+                            .clickable {
+                                val keysToRecord = (listOf(workingBaseFontKey) + workingSpans.map { it.fontKey }).distinct()
+                                keysToRecord.forEach { k ->
+                                    FontManager.recordRecentFont(context, k)
+                                    onFontUsed?.invoke(k)
+                                }
+                                if (onConfirmFonts != null) {
+                                    onConfirmFonts(workingBaseFontKey, workingSpans)
+                                } else {
+                                    onSelectFont(highlightedKey, safeS, safeE)
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text("OK", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -865,7 +915,23 @@ fun FontPickerDialog(
                                 FontPickerRow(
                                     entry = item.entry,
                                     isSelected = item.entry.key == highlightedKey,
-                                    onHighlight = { highlightedKey = item.entry.key }
+                                    onHighlight = {
+                                        val tappedKey = item.entry.key
+                                        highlightedKey = tappedKey
+                                        val (nextBase, nextSpans) = TextFontSpanUtils.applyFontToRange(
+                                            baseFontKey = workingBaseFontKey,
+                                            existingSpans = workingSpans,
+                                            newFontKey = tappedKey,
+                                            selStart = safeS,
+                                            selEnd = safeE,
+                                            textLength = previewStr.length
+                                        )
+                                        workingBaseFontKey = nextBase
+                                        workingSpans = nextSpans
+                                        FontManager.recordRecentFont(context, tappedKey)
+                                        localRecentKeys = FontManager.getRecentFontKeys(context)
+                                        onFontUsed?.invoke(tappedKey)
+                                    }
                                 )
                             
                                     val isFontStarred = item.entry.key in favoriteFontSet

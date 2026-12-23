@@ -24,6 +24,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +42,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -202,10 +205,24 @@ fun BottomGlassDock(
     onResizeCanvas: (Int, Int) -> Unit = { _, _ -> },
     onOpenTextStylesBrowser: () -> Unit = {},
     onSaveTextStyle: () -> Unit = {},
+    onUngroupLayer: (String) -> Unit = {},
+    onEditInsideGroup: (String) -> Unit = {},
+    onSelectParentGroup: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val selectedLayer = project.selectedLayer
     val currentProject by rememberUpdatedState(project)
+
+    // Hoisted horizontal strip scroll states so opening/closing ANY tool NEVER resets toolbar scroll position!
+    val presetsStripState = rememberScrollState()
+    val textStripState = rememberScrollState()
+    val elementsUnselectedStripState = rememberScrollState()
+    val imageStripState = rememberScrollState()
+    val shapeStripState = rememberScrollState()
+    val otherElementStripState = rememberScrollState()
+    val groupStripState = rememberScrollState()
+    val bgStripState = rememberScrollState()
+    val fxStripState = rememberScrollState()
 
     val renderEyedropperBitmap: () -> Bitmap? = remember {
         {
@@ -509,6 +526,7 @@ fun BottomGlassDock(
                 ) {
                     when (ui.activeTab) {
                         BottomTab.PRESETS -> PresetsTabStrip(
+                            scrollState = presetsStripState,
                             currentWidth = project.canvasWidth,
                             currentHeight = project.canvasHeight,
                             onResizeCanvas = onResizeCanvas,
@@ -516,18 +534,25 @@ fun BottomGlassDock(
                             onStartDefaultProject = onStartDefaultProject
                         )
                         BottomTab.TEXT -> TextToolsStrip(
+                            scrollState = textStripState,
                             selectedText = selectedLayer as? TextLayer,
                             activeTool = ui.activeTool,
                             onAddText = onAddText,
                             onEditText = onEditText,
                             onToggleTool = onToggleTool,
                             onOpenMask = { onOpenMaskMode(false) },
+                            onSelectParentGroup = onSelectParentGroup,
                             onDuplicate = onDuplicateSelected,
                             onDelete = onDeleteSelected,
                             onToFront = onToFrontSelected,
                             onToBack = onToBackSelected
                         )
                         BottomTab.ELEMENTS -> ElementToolsStrip(
+                            unselectedScrollState = elementsUnselectedStripState,
+                            imageScrollState = imageStripState,
+                            shapeScrollState = shapeStripState,
+                            otherScrollState = otherElementStripState,
+                            groupScrollState = groupStripState,
                             selectedLayer = selectedLayer,
                             activeTool = ui.activeTool,
                             activeVectorizeMode = ui.vectorizeMode,
@@ -544,12 +569,16 @@ fun BottomGlassDock(
                             onOpenEraseEditor = onOpenEraseEditor,
                             onOpenModernErase = onOpenModernErase,
                             onOpenMask = { onOpenMaskMode(false) },
+                            onUngroupLayer = onUngroupLayer,
+                            onEditInsideGroup = onEditInsideGroup,
+                            onSelectParentGroup = onSelectParentGroup,
                             onDuplicate = onDuplicateSelected,
                             onDelete = onDeleteSelected,
                             onToFront = onToFrontSelected,
                             onToBack = onToBackSelected
                         )
                         BottomTab.BACKGROUND -> BackgroundToolsStrip(
+                            scrollState = bgStripState,
                             activeTool = ui.activeTool,
                             hasBgImage = project.background is CanvasBackground.Image,
                             onToggleTool = onToggleTool,
@@ -561,6 +590,7 @@ fun BottomGlassDock(
                             onPickCamera = onPickBgFromCamera
                         )
                         BottomTab.EFFECTS -> EffectsToolsStrip(
+                            scrollState = fxStripState,
                             activeTool = ui.activeTool,
                             effects = project.globalEffects,
                             onToggleTool = onToggleTool,
@@ -1548,6 +1578,7 @@ private val CleanAspectRatioPresets = listOf(
 
 @Composable
 private fun PresetsTabStrip(
+    scrollState: ScrollState,
     currentWidth: Int,
     currentHeight: Int,
     onResizeCanvas: (Int, Int) -> Unit,
@@ -1558,7 +1589,7 @@ private fun PresetsTabStrip(
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1656,12 +1687,14 @@ private fun PresetsTabStrip(
 
 @Composable
 private fun TextToolsStrip(
+    scrollState: ScrollState,
     selectedText: TextLayer?,
     activeTool: ToolKey,
     onAddText: () -> Unit,
     onEditText: (String) -> Unit,
     onToggleTool: (ToolKey) -> Unit,
     onOpenMask: () -> Unit,
+    onSelectParentGroup: (String) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToFront: () -> Unit,
@@ -1670,7 +1703,7 @@ private fun TextToolsStrip(
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
             .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1678,6 +1711,11 @@ private fun TextToolsStrip(
         if (selectedText == null) {
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         } else {
+            if (selectedText.parentGroupId != null) {
+                ToolStripVectorButton("parent grp", LumaLabIcons.GroupWorkspaces, false) {
+                    onSelectParentGroup(selectedText.id)
+                }
+            }
             ToolStripButton("styles", R.drawable.pl_controls_text_styles, activeTool == ToolKey.TEXT_STYLES) { onToggleTool(ToolKey.TEXT_STYLES) }
             ToolStripButton("edit", R.drawable.pl_controls_edit) { onEditText(selectedText.id) }
             ToolStripButton("delete", R.drawable.pl_controls_delete, onClick = onDelete)
@@ -1724,6 +1762,11 @@ private fun TextToolsStrip(
  */
 @Composable
 private fun ElementToolsStrip(
+    unselectedScrollState: ScrollState,
+    imageScrollState: ScrollState,
+    shapeScrollState: ScrollState,
+    otherScrollState: ScrollState,
+    groupScrollState: ScrollState,
     selectedLayer: CanvasLayer?,
     activeTool: ToolKey,
     activeVectorizeMode: VectorizeMode,
@@ -1740,24 +1783,47 @@ private fun ElementToolsStrip(
     onOpenEraseEditor: () -> Unit,
     onOpenModernErase: () -> Unit,
     onOpenMask: () -> Unit,
+    onUngroupLayer: (String) -> Unit,
+    onEditInsideGroup: (String) -> Unit,
+    onSelectParentGroup: (String) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToFront: () -> Unit,
     onToBack: () -> Unit
 ) {
+    val isGroupSelected = selectedLayer is GroupLayer
     val isElementSelected = selectedLayer is ImageLayer || selectedLayer is ShapeLayer ||
         selectedLayer is DrawingLayer || selectedLayer is BezierLayer || selectedLayer is ArrowLayer ||
         selectedLayer is VectorLayer
+    val activeScrollState = when (selectedLayer) {
+        is GroupLayer -> groupScrollState
+        is ImageLayer -> imageScrollState
+        is ShapeLayer -> shapeScrollState
+        is DrawingLayer, is BezierLayer, is ArrowLayer, is VectorLayer -> otherScrollState
+        else -> unselectedScrollState
+    }
 
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(activeScrollState)
             .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (!isElementSelected) {
+        if (isGroupSelected && selectedLayer is GroupLayer) {
+            ToolStripVectorButton("ungroup", LumaLabIcons.UngroupWorkspaces, false) { onUngroupLayer(selectedLayer.id) }
+            ToolStripVectorButton("edit inside", LumaLabIcons.GroupWorkspaces, false) { onEditInsideGroup(selectedLayer.id) }
+            ToolStripButton("delete", R.drawable.pl_controls_delete, onClick = onDelete)
+            ToolStripButton("copy", R.drawable.pl_controls_copy, onClick = onDuplicate)
+            ToolStripButton("to front", R.drawable.pl_controls_object_front, onClick = onToFront)
+            ToolStripButton("to back", R.drawable.pl_controls_object_back, onClick = onToBack)
+            ToolStripButton("position", R.drawable.pl_controls_position, activeTool == ToolKey.LAYER_POSITION) { onToggleTool(ToolKey.LAYER_POSITION) }
+            ToolStripButton("rel pos", R.drawable.pl_controls_relative_position, activeTool == ToolKey.LAYER_RELATIVE_POS) { onToggleTool(ToolKey.LAYER_RELATIVE_POS) }
+            ToolStripButton("rel size", R.drawable.pl_controls_relative_size, activeTool == ToolKey.LAYER_SIZE) { onToggleTool(ToolKey.LAYER_SIZE) }
+            ToolStripButton("opacity", R.drawable.pl_controls_opacity, activeTool == ToolKey.LAYER_OPACITY) { onToggleTool(ToolKey.LAYER_OPACITY) }
+            ToolStripButton("rotate", R.drawable.pl_controls_rotate, activeTool == ToolKey.LAYER_ROTATE) { onToggleTool(ToolKey.LAYER_ROTATE) }
+        } else if (!isElementSelected) {
             // Exact Tab 3 unselected order: stickers, import, draw, shapes, bezier, arrow
             ElementTileButton(
                 label = "stickers",
@@ -1796,6 +1862,11 @@ private fun ElementToolsStrip(
                 onClick = onOpenArrowCreator
             )
         } else {
+            if (selectedLayer != null && selectedLayer.parentGroupId != null) {
+                ToolStripVectorButton("parent grp", LumaLabIcons.GroupWorkspaces, false) {
+                    onSelectParentGroup(selectedLayer.id)
+                }
+            }
             when (selectedLayer) {
                 is ImageLayer -> ToolStripButton("reselect", R.drawable.pl_controls_reselect, onClick = onReselectImage)
                 is ShapeLayer -> ToolStripButton("edit", R.drawable.pl_controls_edit, activeTool == ToolKey.SHAPE_PICKER) { onToggleTool(ToolKey.SHAPE_PICKER) }
@@ -1901,6 +1972,7 @@ private fun ElementToolsStrip(
 
 @Composable
 private fun BackgroundToolsStrip(
+    scrollState: ScrollState,
     activeTool: ToolKey,
     hasBgImage: Boolean,
     onToggleTool: (ToolKey) -> Unit,
@@ -1914,7 +1986,7 @@ private fun BackgroundToolsStrip(
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
             .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1939,6 +2011,7 @@ private fun BackgroundToolsStrip(
  */
 @Composable
 private fun EffectsToolsStrip(
+    scrollState: ScrollState,
     activeTool: ToolKey,
     effects: GlobalEffects,
     onToggleTool: (ToolKey) -> Unit,
@@ -1948,7 +2021,7 @@ private fun EffectsToolsStrip(
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
             .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -4045,13 +4118,14 @@ private fun EraseColorDrawerContent(
     onOpenCanvasLoupe: (Int) -> Unit,
     onUpdateImage: (Boolean, (ImageLayer) -> ImageLayer) -> Unit
 ) {
-    val rules = layer.eraseColorRules.ifEmpty { listOf(EraseColorRule()) }
+    val rules = layer.eraseColorRules.ifEmpty {
+        listOf(EraseColorRule(color = 0xFFFFFFFF.toInt(), tolerance = 10f, smoothEdges = 0f))
+    }
     var activeIdx by remember(layer.id) { mutableIntStateOf(0) }
     val safeIdx = activeIdx.coerceIn(0, rules.lastIndex)
     val activeRule = rules[safeIdx]
 
     var showColorDialog by remember { mutableStateOf(false) }
-    var showEyedropper by remember { mutableStateOf(false) }
 
     fun updateRule(fn: (EraseColorRule) -> EraseColorRule) {
         val next = rules.toMutableList()
@@ -4059,97 +4133,185 @@ private fun EraseColorDrawerContent(
         onUpdateImage(false) { it.copy(eraseColorEnabled = true, eraseColorRules = next) }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        PixelLabToggleRow("Enabled", layer.eraseColorEnabled) { en ->
-            onUpdateImage(false) { it.copy(eraseColorEnabled = en, eraseColorRules = rules) }
-        }
+    val plBlue = Color(0xFF2680EB)
+    val swatchOpaque = Color((0xFF shl 24) or (activeRule.color and 0x00FFFFFF))
 
-        // Exact PixelLab Erase Color Row: [ + ] [ < ] ( 1 ) [ Color ] [ Eyedropper ] [ > ] [ - ]
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Row 1 — PixelLab Enable Toggle (centered clean row: "Enabled :" + Material Switch)
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            EraseCtrlBox(LumaLabIcons.Add, "Add Rule") {
-                val next = rules + EraseColorRule()
-                activeIdx = next.lastIndex
-                onUpdateImage(false) { it.copy(eraseColorEnabled = true, eraseColorRules = next) }
-            }
-            EraseCtrlBox(LumaLabIcons.ChevronLeft, "Previous Rule") {
-                if (safeIdx > 0) activeIdx = safeIdx - 1
-            }
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF2680EB)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("${safeIdx + 1}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-            }
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(activeRule.color))
-                    .border(1.5.dp, Color.White, RoundedCornerShape(4.dp))
-                    .clickable { showColorDialog = true }
+            Text(
+                text = "Enabled :",
+                color = Color(0xFFCBD5E1),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
             )
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF162B4D))
-                    .border(1.dp, Color(0xFF2680EB), RoundedCornerShape(6.dp))
-                    .clickable { onOpenCanvasLoupe(safeIdx) },
-                contentAlignment = Alignment.Center
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = layer.eraseColorEnabled,
+                onCheckedChange = { en ->
+                    val initRules = if (en && layer.eraseColorRules.isEmpty()) {
+                        listOf(EraseColorRule(color = 0xFFFFFFFF.toInt(), tolerance = 10f, smoothEdges = 0f))
+                    } else {
+                        rules
+                    }
+                    onUpdateImage(false) { it.copy(eraseColorEnabled = en, eraseColorRules = initRules) }
+                },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = plBlue,
+                    uncheckedThumbColor = Color(0xFF94A3B8),
+                    uncheckedTrackColor = Color(0xFF262A34),
+                    uncheckedBorderColor = Color(0xFF3F4554)
+                )
+            )
+        }
+
+        if (layer.eraseColorEnabled) {
+            // Row 2 — PixelLab Multi-Rule Color Bar: [ + ] [ < ] ( 1 ) [ Pipette ] [ Color Swatch ] [ > ] [ - ]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                PixelLabIcon(R.drawable.ic_pipette, "Pick Color", Color.White, Modifier.size(18.dp))
-            }
-            EraseCtrlBox(LumaLabIcons.ChevronRight, "Next Rule") {
-                if (safeIdx < rules.lastIndex) activeIdx = safeIdx + 1
-            }
-            EraseCtrlBox(LumaLabIcons.Minus, "Remove Rule") {
-                if (rules.size > 1) {
-                    val next = rules.toMutableList().apply { removeAt(safeIdx) }
-                    activeIdx = safeIdx.coerceIn(0, next.lastIndex)
-                    onUpdateImage(false) { it.copy(eraseColorRules = next) }
-                } else {
-                    onUpdateImage(false) { it.copy(eraseColorEnabled = false, eraseColorRules = listOf(EraseColorRule())) }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF14161D))
+                        .border(1.dp, Color(0xFF2B303C), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // [ + ] Add rule
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(plBlue)
+                            .clickable {
+                                val next = rules + EraseColorRule(color = 0xFFFFFFFF.toInt(), tolerance = 10f, smoothEdges = 0f)
+                                activeIdx = next.lastIndex
+                                onUpdateImage(false) { it.copy(eraseColorEnabled = true, eraseColorRules = next) }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(LumaLabIcons.Add, "Add Rule", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+
+                    // [ < ] Previous rule
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1B2B44))
+                            .alpha(if (safeIdx > 0) 1f else 0.35f)
+                            .clickable(enabled = safeIdx > 0) { activeIdx = safeIdx - 1 },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(LumaLabIcons.ChevronLeft, "Previous Rule", tint = plBlue, modifier = Modifier.size(16.dp))
+                    }
+
+                    // ( 1 ) Crisp white circular badge
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${safeIdx + 1}",
+                            color = Color(0xFF0F172A),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    // [ Pipette ] On-canvas magnifying loupe
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(plBlue)
+                            .clickable { onOpenCanvasLoupe(safeIdx) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PixelLabIcon(R.drawable.ic_pipette, "Pick Color", Color.White, Modifier.size(17.dp))
+                    }
+
+                    // [ Color Swatch Circle ] Opens Color Picker wheel/hex dialog
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(swatchOpaque)
+                            .border(1.8.dp, Color.White, CircleShape)
+                            .clickable { showColorDialog = true }
+                    )
+
+                    // [ > ] Next rule
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1B2B44))
+                            .alpha(if (safeIdx < rules.lastIndex) 1f else 0.35f)
+                            .clickable(enabled = safeIdx < rules.lastIndex) { activeIdx = safeIdx + 1 },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(LumaLabIcons.ChevronRight, "Next Rule", tint = plBlue, modifier = Modifier.size(16.dp))
+                    }
+
+                    // [ - ] Remove rule (if > 1 rule exists)
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(plBlue)
+                            .alpha(if (rules.size > 1) 1f else 0.38f)
+                            .clickable(enabled = rules.size > 1) {
+                                val next = rules.toMutableList().apply { removeAt(safeIdx) }
+                                activeIdx = safeIdx.coerceIn(0, next.lastIndex)
+                                onUpdateImage(false) { it.copy(eraseColorRules = next) }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(LumaLabIcons.Minus, "Remove Rule", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
-        }
 
-        // Quick 1-Tap Erase Color Presets (White, Black, Green, Blue, Red)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf(
-                0xFFFFFFFF.toInt(),
-                0xFF000000.toInt(),
-                0xFF00C853.toInt(),
-                0xFF2962FF.toInt(),
-                0xFFD50000.toInt()
-            ).forEach { col ->
-                val sel = activeRule.color == col
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(Color(col))
-                        .border(if (sel) 2.dp else 1.dp, if (sel) Color(0xFF38BDF8) else Color(0xFF555555), CircleShape)
-                        .clickable { updateRule { it.copy(color = col) } }
-                )
+            // Row 3 — Tolerance Slider (PixelLab 0..70 scale)
+            PixelLabSlider(
+                label = "tolerance",
+                value = activeRule.tolerance.coerceIn(0f, 70f),
+                valueRange = 0f..70f,
+                displayValue = "${activeRule.tolerance.roundToInt()}",
+                nudgeStep = 1f,
+                resetValue = 10f,
+                allowUnboundedInput = false
+            ) { t ->
+                updateRule { it.copy(tolerance = t.coerceIn(0f, 70f)) }
             }
-        }
 
-        PixelLabSlider("tolerance", activeRule.tolerance.coerceIn(0f, 100f), 0f..100f, "${activeRule.tolerance.roundToInt()}%", nudgeStep = 1f, resetValue = 15f) { t ->
-            updateRule { it.copy(tolerance = t) }
-        }
-        PixelLabSlider("smooth edges", activeRule.smoothEdges.coerceIn(0f, 10f), 0f..10f, "${activeRule.smoothEdges.roundToInt()}", nudgeStep = 1f, resetValue = 1f) { s ->
-            updateRule { it.copy(smoothEdges = s) }
+            // Row 4 — Smooth Edges Slider (PixelLab 0..10 scale)
+            PixelLabSlider(
+                label = "smooth edges",
+                value = activeRule.smoothEdges.coerceIn(0f, 10f),
+                valueRange = 0f..10f,
+                displayValue = "${activeRule.smoothEdges.roundToInt()}",
+                nudgeStep = 1f,
+                resetValue = 0f,
+                allowUnboundedInput = false
+            ) { s ->
+                updateRule { it.copy(smoothEdges = s.coerceIn(0f, 10f)) }
+            }
         }
     }
 
@@ -4160,26 +4322,11 @@ private fun EraseColorDrawerContent(
             onRequestEyedropperSources = buildEyedropperSources,
             onDismiss = { showColorDialog = false },
             onConfirm = { picked ->
-                updateRule { it.copy(color = picked) }
+                val solid = (0xFF shl 24) or (picked and 0x00FFFFFF)
+                updateRule { it.copy(color = solid) }
                 showColorDialog = false
             }
         )
-    }
-
-    if (showEyedropper) {
-        val sources = remember(layer.imagePath) { buildEyedropperSources() }
-        if (sources.isNotEmpty()) {
-            CanvasEyedropperDialog(
-                sources = sources,
-                onDismiss = { showEyedropper = false },
-                onPickColor = { picked ->
-                    updateRule { it.copy(color = picked) }
-                    showEyedropper = false
-                }
-            )
-        } else {
-            showEyedropper = false
-        }
     }
 }
 

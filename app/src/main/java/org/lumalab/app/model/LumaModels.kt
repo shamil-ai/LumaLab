@@ -615,6 +615,83 @@ data class TextFontSpan(
     val fontKey: String
 )
 
+object TextFontSpanUtils {
+    fun applyFontToRange(
+        baseFontKey: String,
+        existingSpans: List<TextFontSpan>,
+        newFontKey: String,
+        selStart: Int,
+        selEnd: Int,
+        textLength: Int
+    ): Pair<String, List<TextFontSpan>> {
+        val len = textLength.coerceAtLeast(0)
+        val s = minOf(selStart, selEnd).coerceIn(0, len)
+        val e = maxOf(selStart, selEnd).coerceIn(0, len)
+        if (len == 0 || (s == 0 && e >= len)) {
+            return newFontKey to emptyList()
+        }
+        if (s >= e) {
+            return baseFontKey to normalizeSpans(existingSpans, baseFontKey, len)
+        }
+        val result = ArrayList<TextFontSpan>(existingSpans.size + 2)
+        for (sp in existingSpans) {
+            val a = sp.start.coerceIn(0, len)
+            val b = sp.end.coerceIn(0, len)
+            if (a >= b) continue
+            when {
+                b <= s || a >= e -> result.add(TextFontSpan(a, b, sp.fontKey))
+                a < s && b > e -> {
+                    result.add(TextFontSpan(a, s, sp.fontKey))
+                    result.add(TextFontSpan(e, b, sp.fontKey))
+                }
+                a < s && b > s -> result.add(TextFontSpan(a, s, sp.fontKey))
+                a >= s && a < e && b > e -> result.add(TextFontSpan(e, b, sp.fontKey))
+            }
+        }
+        if (newFontKey != baseFontKey && newFontKey.isNotBlank()) {
+            result.add(TextFontSpan(s, e, newFontKey))
+        }
+        return baseFontKey to normalizeSpans(result, baseFontKey, len)
+    }
+
+    fun normalizeSpans(
+        spans: List<TextFontSpan>,
+        baseFontKey: String,
+        textLength: Int
+    ): List<TextFontSpan> {
+        val len = textLength.coerceAtLeast(0)
+        if (len == 0 || spans.isEmpty()) return emptyList()
+        val sorted = spans
+            .mapNotNull { sp ->
+                val a = sp.start.coerceIn(0, len)
+                val b = sp.end.coerceIn(0, len)
+                if (a < b && sp.fontKey != baseFontKey && sp.fontKey.isNotBlank()) {
+                    TextFontSpan(a, b, sp.fontKey)
+                } else null
+            }
+            .sortedWith(compareBy<TextFontSpan> { it.start }.thenBy { it.end })
+        if (sorted.isEmpty()) return emptyList()
+        val merged = ArrayList<TextFontSpan>(sorted.size)
+        for (cur in sorted) {
+            val last = merged.lastOrNull()
+            if (last != null && last.fontKey == cur.fontKey && last.end >= cur.start) {
+                merged[merged.lastIndex] = last.copy(end = maxOf(last.end, cur.end))
+            } else {
+                merged.add(cur)
+            }
+        }
+        return merged
+    }
+
+    fun fontKeyAtIndex(
+        baseFontKey: String,
+        spans: List<TextFontSpan>,
+        index: Int
+    ): String {
+        return spans.firstOrNull { index in it.start until it.end }?.fontKey ?: baseFontKey
+    }
+}
+
 @Immutable
 data class EraseColorRule(
     val color: Int = 0xFFFFFFFF.toInt(),

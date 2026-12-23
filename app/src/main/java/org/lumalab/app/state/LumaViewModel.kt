@@ -297,6 +297,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private var hasUserEditedSession: Boolean = false
 
     init {
+        _ui.update { it.copy(recentFontKeys = runCatching { FontManager.getRecentFontKeys(getApplication()) }.getOrDefault(emptyList())) }
         viewModelScope.launch {
             MyProjectsRepository.projectsFlow.collect { cached ->
                 if (cached.isNotEmpty() || _ui.value.savedProjects.isEmpty()) {
@@ -872,6 +873,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             val next = !s.isGridEditMode
             s.copy(
                 isGridEditMode = next,
+                selectedGuide = if (next) s.selectedGuide else null,
                 showGuidePositionDialog = if (next) s.showGuidePositionDialog else false
             )
         }
@@ -2138,20 +2140,47 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            val updatedLayers = state.layers.map { l ->
+                if (l.id == id && !l.isLocked) {
+                    l.withTransform(
+                        x = x ?: l.x,
+                        y = y ?: l.y,
+                        scaleX = (scaleX ?: l.scaleX).coerceAtLeast(0.02f),
+                        scaleY = (scaleY ?: l.scaleY).coerceAtLeast(0.02f),
+                        rotation = rotation ?: l.rotation
+                    )
+                } else l
+            }
             state.copy(
-                layers = state.layers.map { l ->
-                    if (l.id == id && !l.isLocked) {
-                        l.withTransform(
-                            x = x ?: l.x,
-                            y = y ?: l.y,
-                            scaleX = (scaleX ?: l.scaleX).coerceAtLeast(0.02f),
-                            scaleY = (scaleY ?: l.scaleY).coerceAtLeast(0.02f),
-                            rotation = rotation ?: l.rotation
-                        )
-                    } else l
-                }
+                layers = if (target.parentGroupId != null) recomputeAncestorGroupBounds(updatedLayers, target.parentGroupId) else updatedLayers
             )
         }
+    }
+
+    private fun recomputeAncestorGroupBounds(layers: List<CanvasLayer>, startGroupId: String?): List<CanvasLayer> {
+        var curLayers = layers
+        var curGid = startGroupId
+        val visited = HashSet<String>()
+        while (curGid != null && visited.add(curGid)) {
+            val grp = curLayers.firstOrNull { it.id == curGid } as? GroupLayer ?: break
+            val descIds = LayerGroupUtils.collectDescendantIds(grp.id, curLayers)
+            val members = curLayers.filter { it.id in descIds && it !is GroupLayer }
+            if (members.isNotEmpty()) {
+                val aabb = CanvasRenderer.computeGroupWorldAabb(grp, curLayers)
+                val updatedGrp = grp.copy(
+                    x = aabb.centerX(),
+                    y = aabb.centerY(),
+                    width = aabb.width().coerceAtLeast(16f),
+                    height = aabb.height().coerceAtLeast(16f),
+                    scaleX = 1f,
+                    scaleY = 1f,
+                    rotation = 0f
+                )
+                curLayers = curLayers.map { if (it.id == grp.id) updatedGrp else it }
+            }
+            curGid = grp.parentGroupId
+        }
+        return curLayers
     }
 
     fun updateSelectedLayer(recordHistory: Boolean = true, updater: (CanvasLayer) -> CanvasLayer) {
@@ -2213,19 +2242,43 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun recordRecentFont(fontKey: String) {
+        if (fontKey.isBlank()) return
+        val ctx = getApplication<Application>()
+        FontManager.recordRecentFont(ctx, fontKey)
+        _ui.update { it.copy(recentFontKeys = FontManager.getRecentFontKeys(ctx)) }
+    }
+
+    fun applyMultiFontSelection(baseFontKey: String, fontSpans: List<TextFontSpan>) {
+        val ctx = getApplication<Application>()
+        FontManager.recordRecentFont(ctx, baseFontKey)
+        fontSpans.map { it.fontKey }.distinct().forEach { FontManager.recordRecentFont(ctx, it) }
+        updateSelectedText(true) { t ->
+            val len = t.text.length
+            val normalized = TextFontSpanUtils.normalizeSpans(fontSpans, baseFontKey, len)
+            t.copy(fontKey = baseFontKey, fontSpans = normalized)
+        }
+        _ui.update {
+            it.copy(
+                recentFontKeys = FontManager.getRecentFontKeys(ctx),
+                showFontDialog = false
+            )
+        }
+    }
+
     fun applyFontSelection(fontKey: String, selStart: Int = 0, selEnd: Int = Int.MAX_VALUE) {
         val ctx = getApplication<Application>()
         FontManager.recordRecentFont(ctx, fontKey)
         updateSelectedText(true) { t ->
-            val len = t.text.length
-            val safeS = selStart.coerceIn(0, len)
-            val safeE = selEnd.coerceIn(0, len)
-            if (len == 0 || (safeS == 0 && safeE >= len)) {
-                t.copy(fontKey = fontKey, fontSpans = emptyList())
-            } else {
-                val filtered = t.fontSpans.filterNot { it.start == safeS && it.end == safeE }
-                t.copy(fontSpans = filtered + TextFontSpan(safeS, safeE, fontKey))
-            }
+            val (nextBase, nextSpans) = TextFontSpanUtils.applyFontToRange(
+                baseFontKey = t.fontKey,
+                existingSpans = t.fontSpans,
+                newFontKey = fontKey,
+                selStart = selStart,
+                selEnd = selEnd,
+                textLength = t.text.length
+            )
+            t.copy(fontKey = nextBase, fontSpans = nextSpans)
         }
         _ui.update {
             it.copy(
@@ -2236,46 +2289,77 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun duplicateLayer(layerId: String) {
-        val target = _project.value.layers.firstOrNull { it.id == layerId } ?: return
+        val stateSnap = _project.value
+        val target = stateSnap.layers.firstOrNull { it.id == layerId } ?: return
         val ctx = getApplication<Application>()
-        var copy = target.duplicateLayer().withCommon(isClippedToBelow = false)
         val suffix = java.util.UUID.randomUUID().toString().take(8)
-        copy = when (copy) {
-            is ImageLayer -> {
-                val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
-                val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
-                copy.copy(
-                    rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
-                    psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
-                )
+        fun cloneWithMasks(src: CanvasLayer, newId: String, newName: String, dx: Float, dy: Float, newParentId: String?): CanvasLayer {
+            var copy = src.duplicateLayer(newId).withCommon(name = newName, isClippedToBelow = false)
+                .withTransform(x = src.x + dx, y = src.y + dy, scaleX = src.scaleX, scaleY = src.scaleY, rotation = src.rotation)
+                .withParentGroup(newParentId)
+            copy = when (copy) {
+                is ImageLayer -> {
+                    val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
+                    val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
+                    copy.copy(
+                        rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
+                        psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
+                    )
+                }
+                is TextLayer -> {
+                    val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
+                    val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
+                    copy.copy(
+                        rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
+                        psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
+                    )
+                }
+                is ShapeLayer -> {
+                    val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
+                    val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
+                    copy.copy(
+                        rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
+                        psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
+                    )
+                }
+                is VectorLayer -> {
+                    val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
+                    copy.copy(rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath))
+                }
+                else -> copy
             }
-            is TextLayer -> {
-                val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
-                val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
-                copy.copy(
-                    rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
-                    psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
-                )
-            }
-            is ShapeLayer -> {
-                val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
-                val bPath = MaskRenderer.cloneMaskFileSync(ctx, copy.psFilter.brushMaskPath, "lfilter_${copy.id}_$suffix.png")
-                copy.copy(
-                    rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath),
-                    psFilter = copy.psFilter.copy(brushMaskPath = bPath ?: copy.psFilter.brushMaskPath)
-                )
-            }
-            is VectorLayer -> {
-                val rPath = MaskRenderer.cloneMaskFileSync(ctx, copy.rasterMask.maskPath, "rmask_${copy.id}_$suffix.png")
-                copy.copy(rasterMask = copy.rasterMask.copy(maskPath = rPath ?: copy.rasterMask.maskPath))
-            }
-            else -> copy
+            return copy
         }
+
+        if (target is GroupLayer) {
+            val descIds = LayerGroupUtils.collectDescendantIds(target.id, stateSnap.layers)
+            val blockIds = descIds + target.id
+            val block = stateSnap.layers.filter { it.id in blockIds }
+            val idMap = block.associate { it.id to java.util.UUID.randomUUID().toString() }
+            val clonedBlock = block.map { src ->
+                val newId = idMap[src.id] ?: java.util.UUID.randomUUID().toString()
+                val mappedParent = if (src.id == target.id) target.parentGroupId else (idMap[src.parentGroupId] ?: target.parentGroupId)
+                val nextName = if (src.id == target.id) "${src.name} Copy" else src.name
+                cloneWithMasks(src, newId, nextName, 24f, 24f, mappedParent)
+            }
+            val newRootId = idMap[target.id] ?: clonedBlock.lastOrNull()?.id
+            commitProjectChange { state ->
+                val lastIdx = state.layers.indexOfLast { it.id in blockIds }.coerceAtLeast(0)
+                val next = state.layers.toMutableList()
+                next.addAll((lastIdx + 1).coerceAtMost(next.size), clonedBlock)
+                state.copy(layers = next, selectedLayerId = newRootId ?: state.selectedLayerId)
+            }
+            return
+        }
+
+        val newId = java.util.UUID.randomUUID().toString()
+        val copy = cloneWithMasks(target, newId, "${target.name} Copy", 32f, 32f, target.parentGroupId)
         commitProjectChange { state ->
             val idx = state.layers.indexOfFirst { it.id == layerId }
             val next = state.layers.toMutableList()
             next.add((idx + 1).coerceAtMost(next.size), copy)
-            state.copy(layers = next, selectedLayerId = copy.id)
+            val finalLayers = if (target.parentGroupId != null) recomputeAncestorGroupBounds(next, target.parentGroupId) else next
+            state.copy(layers = finalLayers, selectedLayerId = copy.id)
         }
     }
 
@@ -2345,12 +2429,42 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val cw = state.canvasWidth.toFloat()
             val ch = state.canvasHeight.toFloat()
-            val cx = if (selectedTargets.isNotEmpty()) selectedTargets.map { it.x }.average().toFloat() else cw / 2f
-            val cy = if (selectedTargets.isNotEmpty()) selectedTargets.map { it.y }.average().toFloat() else ch / 2f
+            val expandedIds = LinkedHashSet<String>(layerIds)
+            for (l in selectedTargets) {
+                if (l is GroupLayer) {
+                    expandedIds.addAll(LayerGroupUtils.collectDescendantIds(l.id, state.layers))
+                }
+            }
+            val nonGroupMembers = state.layers.filter { it.id in expandedIds && it !is GroupLayer }
+            var cx = cw / 2f
+            var cy = ch / 2f
+            var gw = 100f
+            var gh = 100f
+            if (nonGroupMembers.isNotEmpty()) {
+                var minX = Float.POSITIVE_INFINITY
+                var minY = Float.POSITIVE_INFINITY
+                var maxX = Float.NEGATIVE_INFINITY
+                var maxY = Float.NEGATIVE_INFINITY
+                for (m in nonGroupMembers) {
+                    val b = CanvasRenderer.computeWorldTightAabb(m)
+                    minX = minOf(minX, b.left)
+                    minY = minOf(minY, b.top)
+                    maxX = maxOf(maxX, b.right)
+                    maxY = maxOf(maxY, b.bottom)
+                }
+                if (minX.isFinite() && minY.isFinite() && maxX.isFinite() && maxY.isFinite()) {
+                    cx = (minX + maxX) * 0.5f
+                    cy = (minY + maxY) * 0.5f
+                    gw = (maxX - minX).coerceAtLeast(16f)
+                    gh = (maxY - minY).coerceAtLeast(16f)
+                }
+            }
             val group = GroupLayer(
                 name = "Group $groupNum",
                 x = cx,
                 y = cy,
+                width = gw,
+                height = gh,
                 parentGroupId = commonParent,
                 isExpanded = true
             )
@@ -2358,14 +2472,68 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 val next = state.layers + group
                 state.copy(layers = next, selectedLayerId = group.id)
             } else {
-                val maxIdx = state.layers.indexOfLast { it.id in layerIds }.coerceAtLeast(0)
+                val maxIdx = state.layers.indexOfLast { it.id in expandedIds }.coerceAtLeast(0)
                 val updated = state.layers.map { l ->
-                    if (l.id in layerIds) l.withParentGroup(group.id) else l
+                    if (l.id in layerIds && (l.parentGroupId == null || l.parentGroupId !in layerIds)) {
+                        l.withParentGroup(group.id)
+                    } else l
                 }.toMutableList()
                 updated.add((maxIdx + 1).coerceAtMost(updated.size), group)
                 state.copy(layers = updated, selectedLayerId = group.id)
             }
         }
+    }
+
+    fun groupSelectedLayers(layerIds: Set<String>) {
+        val validIds = _project.value.layers.filter { it.id in layerIds }.map { it.id }.toSet()
+        if (validIds.size < 2) {
+            showMessage("Select at least 2 layers to group")
+            return
+        }
+        createGroup(validIds)
+        _ui.update {
+            it.copy(
+                multiSelectedIds = emptySet(),
+                isMultiSelectMode = false,
+                isBatchMenuExpanded = false,
+                activeTab = BottomTab.ELEMENTS,
+                activeTool = ToolKey.NONE,
+                isMaskEditMode = false,
+                snackbarMessage = "Grouped ${validIds.size} layers"
+            )
+        }
+    }
+
+    fun selectChildInsideGroup(groupId: String) {
+        val state = _project.value
+        val children = state.layers.filter { it.parentGroupId == groupId }
+        val target = children.lastOrNull { it.isVisible && !it.isLocked }
+            ?: children.lastOrNull()
+        if (target == null) {
+            showMessage("Group has no layers inside")
+            return
+        }
+        _project.update { s ->
+            s.copy(
+                layers = s.layers.map { l -> if (l is GroupLayer && l.id == groupId && !l.isExpanded) l.copy(isExpanded = true) else l },
+                selectedLayerId = target.id
+            )
+        }
+        val nextTab = if (target is TextLayer) BottomTab.TEXT else BottomTab.ELEMENTS
+        _ui.update {
+            it.copy(
+                activeTab = nextTab,
+                activeTool = ToolKey.NONE,
+                isMaskEditMode = false,
+                snackbarMessage = "Editing inside group (${target.name})"
+            )
+        }
+    }
+
+    fun selectParentGroup(layerId: String) {
+        val layer = _project.value.layers.firstOrNull { it.id == layerId } ?: return
+        val pid = layer.parentGroupId ?: return
+        selectLayer(pid)
     }
 
     fun toggleGroupExpanded(groupId: String) {
@@ -2381,11 +2549,24 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun ungroupLayer(groupId: String) {
         commitProjectChange { state ->
             val grp = state.layers.firstOrNull { it.id == groupId } as? GroupLayer ?: return@commitProjectChange state
+            var firstRestoredId: String? = null
             val next = state.layers.filterNot { it.id == groupId }.map { l ->
-                if (l.parentGroupId == groupId) l.withParentGroup(grp.parentGroupId) else l
+                if (l.parentGroupId == groupId) {
+                    firstRestoredId = l.id
+                    val bakedOp = (l.opacity * grp.opacity).coerceIn(0f, 1f)
+                    l.withParentGroup(grp.parentGroupId).withCommon(opacity = bakedOp)
+                } else l
             }
-            val nextSel = if (state.selectedLayerId == groupId) next.lastOrNull()?.id else state.selectedLayerId
+            val nextSel = if (state.selectedLayerId == groupId) (firstRestoredId ?: next.lastOrNull()?.id) else state.selectedLayerId
             state.copy(layers = next, selectedLayerId = nextSel)
+        }
+        val sel = _project.value.selectedLayer
+        _ui.update {
+            it.copy(
+                activeTab = if (sel is TextLayer) BottomTab.TEXT else BottomTab.ELEMENTS,
+                activeTool = ToolKey.NONE,
+                snackbarMessage = "Group ungrouped"
+            )
         }
     }
 
@@ -2424,15 +2605,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun moveLayerToGroup(layerId: String, targetGroupId: String?) {
         if (layerId == targetGroupId) return
         commitProjectChange { state ->
+            val oldParentId = state.layers.firstOrNull { it.id == layerId }?.parentGroupId
             if (targetGroupId != null) {
                 val descendants = LayerGroupUtils.collectDescendantIds(layerId, state.layers)
                 if (targetGroupId in descendants) return@commitProjectChange state
             }
-            state.copy(
-                layers = state.layers.map { l ->
-                    if (l.id == layerId) l.withParentGroup(targetGroupId) else l
-                }
-            )
+            var updated = state.layers.map { l ->
+                if (l.id == layerId) l.withParentGroup(targetGroupId) else l
+            }
+            if (oldParentId != null) updated = recomputeAncestorGroupBounds(updated, oldParentId)
+            if (targetGroupId != null) updated = recomputeAncestorGroupBounds(updated, targetGroupId)
+            state.copy(layers = updated)
         }
     }
 
@@ -2462,11 +2645,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyEraseLoupeColor(ruleIndex: Int, pickedColor: Int) {
+        val recHist = (_ui.value.activeTool == ToolKey.NONE)
+        val opaqueColor = (0xFF shl 24) or (pickedColor and 0x00FFFFFF)
         _ui.update { it.copy(isEraseLoupeActive = false) }
-        updateSelectedImage(recordHistory = true) { img ->
+        updateSelectedImage(recordHistory = recHist) { img ->
             val rules = img.eraseColorRules.ifEmpty { listOf(EraseColorRule()) }.toMutableList()
             val idx = ruleIndex.coerceIn(0, rules.lastIndex)
-            rules[idx] = rules[idx].copy(color = pickedColor)
+            rules[idx] = rules[idx].copy(color = opaqueColor)
             img.copy(eraseColorEnabled = true, eraseColorRules = rules)
         }
     }
@@ -3052,7 +3237,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun bringToFront(layerId: String) {
         commitProjectChange { state ->
             val target = state.layers.firstOrNull { it.id == layerId } ?: return@commitProjectChange state
-            val next = (state.layers.filterNot { it.id == layerId } + target).mapIndexed { idx, l ->
+            val movingSet = if (target is GroupLayer) {
+                LayerGroupUtils.collectDescendantIds(layerId, state.layers) + layerId
+            } else setOf(layerId)
+            val movingBlock = state.layers.filter { it.id in movingSet }
+            val next = (state.layers.filterNot { it.id in movingSet } + movingBlock).mapIndexed { idx, l ->
                 if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l
             }
             state.copy(layers = next)
@@ -3062,7 +3251,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun sendToBack(layerId: String) {
         commitProjectChange { state ->
             val target = state.layers.firstOrNull { it.id == layerId } ?: return@commitProjectChange state
-            val next = (listOf(target.withCommon(isClippedToBelow = false)) + state.layers.filterNot { it.id == layerId })
+            val movingSet = if (target is GroupLayer) {
+                LayerGroupUtils.collectDescendantIds(layerId, state.layers) + layerId
+            } else setOf(layerId)
+            val movingBlock = state.layers.filter { it.id in movingSet }.mapIndexed { idx, l ->
+                if (idx == 0) l.withCommon(isClippedToBelow = false) else l
+            }
+            val next = (movingBlock + state.layers.filterNot { it.id in movingSet })
                 .mapIndexed { idx, l ->
                     if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l
                 }
@@ -4628,7 +4823,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val cw = _project.value.canvasWidth.toFloat()
         val ch = _project.value.canvasHeight.toFloat()
         val layer = _project.value.selectedLayer ?: return
-        val selAabb = CanvasRenderer.computeWorldTightAabb(layer)
+        val selAabb = if (layer is GroupLayer) {
+            CanvasRenderer.computeGroupWorldAabb(layer, _project.value.layers)
+        } else {
+            CanvasRenderer.computeWorldTightAabb(layer)
+        }
         val selOffX = selAabb.centerX() - layer.x
         val selOffY = selAabb.centerY() - layer.y
         val halfW = selAabb.width() / 2f

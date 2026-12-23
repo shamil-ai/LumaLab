@@ -1602,4 +1602,23 @@ object LumaLabIcons {
         PhotoshopFilterType.OFFSET_FILTER -> FltOffset
         PhotoshopFilterType.MATERIAL_3D -> FltStyle3d
     }
+
+    val GroupWorkspaces: ImageVector by lazy {
+        icon("GroupWorkspaces") {
+            // Clean Workspaces / grouped squares icon
+            circleOutline(6.5f, 16.5f, 3.2f)
+            circleOutline(17.5f, 16.5f, 3.2f)
+            circleOutline(12f, 7.5f, 3.2f)
+        }
+    }
+
+    val UngroupWorkspaces: ImageVector by lazy {
+        icon("UngroupWorkspaces") {
+            // Two separated squares + diagonal break arrow
+            moveTo(3.5f, 3.5f); lineTo(11f, 3.5f); lineTo(11f, 11f); lineTo(3.5f, 11f); close()
+            moveTo(13f, 13f); lineTo(20.5f, 13f); lineTo(20.5f, 20.5f); lineTo(13f, 20.5f); close()
+            moveTo(14.5f, 5f); lineTo(19f, 5f); lineTo(19f, 9.5f)
+            moveTo(9.5f, 19f); lineTo(5f, 19f); lineTo(5f, 14.5f)
+        }
+    }
 }

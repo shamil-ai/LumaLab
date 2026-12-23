@@ -133,6 +133,151 @@ object CanvasRenderer {
         if (activeIdx < 0) return null
         val activeLayer = state.layers[activeIdx]
         if (!activeLayer.isVisible) return null
+
+        val w = state.canvasWidth.toFloat().coerceAtLeast(1f)
+        val h = state.canvasHeight.toFloat().coerceAtLeast(1f)
+        val maxSide = maxOf(w, h)
+        val scale = (maxDim.toFloat() / maxSide).coerceAtMost(1f)
+        val cw = (w * scale).roundToInt().coerceIn(32, maxDim)
+        val ch = (h * scale).roundToInt().coerceIn(32, maxDim)
+        val sx = cw / w
+        val sy = ch / h
+
+        if (activeLayer is GroupLayer) {
+            val byId = state.layers.associateBy { it.id }
+            val movingSet = LayerGroupUtils.collectDescendantIds(activeLayer.id, state.layers) + activeLayer.id
+            val visibleMembers = state.layers.filter {
+                it.id in movingSet && it !is GroupLayer && LayerGroupUtils.isEffectivelyVisible(it, byId)
+            }
+            if (visibleMembers.isEmpty()) return null
+            if (visibleMembers.any { it.blendMode != LayerBlendMode.NORMAL || psFilterOf(it)?.isGlassLiquid() == true }) {
+                return null
+            }
+            val firstIdx = state.layers.indexOfFirst { it.id in movingSet }
+            val lastIdx = state.layers.indexOfLast { it.id in movingSet }
+            if (firstIdx < 0 || lastIdx < firstIdx) return null
+            if ((firstIdx..lastIdx).any { state.layers[it].id !in movingSet }) return null
+            if (state.layers.getOrNull(firstIdx)?.isClippedToBelow == true) return null
+            if (state.layers.getOrNull(lastIdx + 1)?.isClippedToBelow == true) return null
+            val belowLayers = state.layers.subList(0, firstIdx)
+            val aboveLayers = state.layers.subList(lastIdx + 1, state.layers.size)
+            if (aboveLayers.any { it.isVisible && (it.blendMode != LayerBlendMode.NORMAL || psFilterOf(it)?.isGlassLiquid() == true) }) {
+                return null
+            }
+
+            val prevLayers = activeProjectLayers.get()
+            activeProjectLayers.set(state.layers)
+            try {
+                val belowBmp = BitmapUtils.safeCreateBitmap(cw, ch)
+                val belowState = state.copy(layers = belowLayers)
+                val belowCanvas = Canvas(belowBmp)
+                belowCanvas.save()
+                belowCanvas.scale(sx, sy)
+                renderBaseComposition(belowCanvas, belowState, maxDim, synchronous = false)
+                belowCanvas.restore()
+
+                val aboveBmp = BitmapUtils.safeCreateBitmap(cw, ch)
+                if (aboveLayers.any { it.isVisible }) {
+                    val aboveCanvas = Canvas(aboveBmp)
+                    aboveCanvas.save()
+                    aboveCanvas.scale(sx, sy)
+                    val aboveGroups = groupLayersForClipping(aboveLayers)
+                    for (group in aboveGroups) {
+                        if (!group.base.isVisible) continue
+                        val visClipped = group.clipped.filter { it.isVisible }
+                        if (visClipped.isEmpty()) {
+                            drawLayerWithBlend(aboveCanvas, group.base, w, h, maxDim, synchronous = false)
+                        } else {
+                            drawClippingGroupOnCanvas(aboveCanvas, group.base, visClipped, w, h, maxDim, synchronous = false)
+                        }
+                    }
+                    aboveCanvas.restore()
+                }
+
+                val rad = -Math.toRadians(activeLayer.rotation.toDouble())
+                val cs = cos(rad).toFloat()
+                val sn = sin(rad).toFloat()
+                var halfW = activeLayer.width.coerceAtLeast(32f) * abs(activeLayer.scaleX).coerceAtLeast(0.05f) * 0.5f
+                var halfH = activeLayer.height.coerceAtLeast(32f) * abs(activeLayer.scaleY).coerceAtLeast(0.05f) * 0.5f
+                var maxShadowPad = 180f
+                for (m in visibleMembers) {
+                    val corners = computeWorldTightCorners(m)
+                    for (c in corners) {
+                        val dx = c.x - activeLayer.x
+                        val dy = c.y - activeLayer.y
+                        val lx = dx * cs - dy * sn
+                        val ly = dx * sn + dy * cs
+                        halfW = maxOf(halfW, abs(lx))
+                        halfH = maxOf(halfH, abs(ly))
+                    }
+                    val psM = psFilterOf(m)
+                    val fPad = if (psM != null && psM.isActive()) maxOf(psM.param1 * 1.6f, psM.param2 * 1.2f, 64f) else 0f
+                    maxShadowPad = maxOf(
+                        maxShadowPad,
+                        m.shadow.blurRadius * 2.5f + abs(m.shadow.offsetX) + abs(m.shadow.offsetY) + m.stroke.width * 2.5f + fPad + 96f
+                    )
+                }
+                val pad = maxShadowPad.coerceAtMost(480f)
+                val totalW = halfW * 2f + pad * 2f
+                val totalH = halfH * 2f + pad * 2f
+                val actScale = (maxDim.toFloat() / maxOf(totalW, totalH).coerceAtLeast(1f)).coerceAtMost(1f)
+                val aw = (totalW * actScale).roundToInt().coerceIn(32, maxDim)
+                val ah = (totalH * actScale).roundToInt().coerceIn(32, maxDim)
+                val activeBmp = BitmapUtils.safeCreateBitmap(aw, ah)
+                val activeCanvas = Canvas(activeBmp)
+                activeCanvas.translate(aw / 2f, ah / 2f)
+                activeCanvas.scale(aw / totalW, ah / totalH)
+                activeCanvas.rotate(-activeLayer.rotation)
+                activeCanvas.translate(-activeLayer.x, -activeLayer.y)
+                val resolvedMembers = visibleMembers.map { m ->
+                    m.withCommon(isVisible = true, opacity = LayerGroupUtils.effectiveOpacity(m, byId))
+                }
+                val memberClipGroups = ArrayList<LayerClipGroup>()
+                var mi = 0
+                while (mi < resolvedMembers.size) {
+                    val base = resolvedMembers[mi]
+                    val clipped = ArrayList<CanvasLayer>()
+                    var mj = mi + 1
+                    while (mj < resolvedMembers.size && resolvedMembers[mj].isClippedToBelow) {
+                        clipped.add(resolvedMembers[mj])
+                        mj++
+                    }
+                    memberClipGroups.add(LayerClipGroup(base, clipped))
+                    mi = mj
+                }
+                for (mg in memberClipGroups) {
+                    if (mg.clipped.isEmpty()) {
+                        drawLayer(activeCanvas, mg.base, maxDim, synchronous = true)
+                    } else {
+                        drawClippingGroupOnCanvas(activeCanvas, mg.base, mg.clipped, w, h, maxDim, synchronous = true)
+                    }
+                }
+                val baseSX = if (abs(activeLayer.scaleX) < 0.05f) 1f else activeLayer.scaleX
+                val baseSY = if (abs(activeLayer.scaleY) < 0.05f) 1f else activeLayer.scaleY
+                return ThreeTierDragCache(
+                    layerId = activeLayerId,
+                    baseScaleX = baseSX,
+                    baseScaleY = baseSY,
+                    belowBitmap = belowBmp,
+                    aboveBitmap = aboveBmp,
+                    activeBitmap = activeBmp,
+                    activeLocalRect = RectF(-totalW / 2f, -totalH / 2f, totalW / 2f, totalH / 2f),
+                    activeBlendMode = LayerBlendMode.NORMAL,
+                    canvasWidth = state.canvasWidth,
+                    canvasHeight = state.canvasHeight,
+                    isGlassLiquid = false,
+                    glassConfig = null,
+                    liveBackdropSmall = null,
+                    liveShapeSmall = null,
+                    liveOutSmall = null,
+                    belowShader = null,
+                    contentKey = contentKey
+                )
+            } finally {
+                activeProjectLayers.set(prevLayers)
+            }
+        }
+
         // Clipping-group layers or layers clipped-to-below stay on normal path for exact alpha masking
         val nextClipped = state.layers.getOrNull(activeIdx + 1)?.isClippedToBelow == true
         if (activeLayer.isClippedToBelow || nextClipped) return null
@@ -144,15 +289,6 @@ object CanvasRenderer {
         if (psCfgCheck?.isGlassLiquid() == true && adjustmentsOf(activeLayer)?.isIdentity() == false) {
             return null
         }
-
-        val w = state.canvasWidth.toFloat().coerceAtLeast(1f)
-        val h = state.canvasHeight.toFloat().coerceAtLeast(1f)
-        val maxSide = maxOf(w, h)
-        val scale = (maxDim.toFloat() / maxSide).coerceAtMost(1f)
-        val cw = (w * scale).roundToInt().coerceIn(32, maxDim)
-        val ch = (h * scale).roundToInt().coerceIn(32, maxDim)
-        val sx = cw / w
-        val sy = ch / h
 
         val belowLayers = state.layers.subList(0, activeIdx)
 
@@ -1633,13 +1769,7 @@ object CanvasRenderer {
                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
                     )
                 }
-                for (fp in layer.fontSpans) {
-                    val s = fp.start.coerceIn(0, len)
-                    val e = fp.end.coerceIn(0, len)
-                    if (s >= e) continue
-                    val tf = FontManager.resolveTypeface(fp.fontKey, layer.isBold, layer.isItalic)
-                    spannable.setSpan(CustomTypefaceSpan(tf), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
+                applyTextFontSpans(spannable, layer)
                 applyPhysicalParagraphAlignSpans(spannable, layer.alignment)
                 val layoutAlign = resolveStaticLayoutAlignment(spannable, layer.alignment)
                 val tempLayout = StaticLayout.Builder.obtain(spannable, 0, len, AndroidTextPaint(fillPaint), availW)
@@ -1769,6 +1899,28 @@ object CanvasRenderer {
             layer.y + lx * sinA + ly * cosA
         )
         return listOf(mapPt(l, t), mapPt(r, t), mapPt(r, b), mapPt(l, b))
+    }
+
+    fun computeGroupWorldAabb(group: GroupLayer, layers: List<CanvasLayer>): RectF {
+        val descIds = LayerGroupUtils.collectDescendantIds(group.id, layers)
+        val members = layers.filter { it.id in descIds && it !is GroupLayer }
+        if (members.isEmpty()) return computeWorldTightAabb(group)
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (m in members) {
+            val b = computeWorldTightAabb(m)
+            minX = minOf(minX, b.left)
+            minY = minOf(minY, b.top)
+            maxX = maxOf(maxX, b.right)
+            maxY = maxOf(maxY, b.bottom)
+        }
+        return if (minX.isFinite() && minY.isFinite() && maxX.isFinite() && maxY.isFinite()) {
+            RectF(minX, minY, maxX, maxY)
+        } else {
+            computeWorldTightAabb(group)
+        }
     }
 
     fun computeWorldTightAabb(layer: CanvasLayer): RectF {
@@ -2492,7 +2644,40 @@ object CanvasRenderer {
                 }
             }
         }
-        return SpannableString.valueOf(sb)
+        val ss = SpannableString.valueOf(sb)
+        applyTextFontSpans(ss, layer)
+        return ss
+    }
+
+    private fun applyTextFontSpans(spannable: android.text.Spannable, layer: TextLayer) {
+        if (layer.fontSpans.isEmpty()) return
+        val len = spannable.length
+        if (len <= 0) return
+        val prefixShift = if (layer.listStyle == TextListStyle.NONE) {
+            0
+        } else {
+            val rawWithPrefix = applyListStylePrefix(layer.text.ifEmpty { " " }, layer.listStyle)
+            (rawWithPrefix.length - layer.text.length).coerceAtLeast(0)
+        }
+        for (fp in layer.fontSpans) {
+            val s = (fp.start + prefixShift).coerceIn(0, len)
+            val e = (fp.end + prefixShift).coerceIn(0, len)
+            if (s >= e) continue
+            val tf = FontManager.resolveTypeface(fp.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
+            spannable.setSpan(
+                CustomTypefaceSpan(
+                    tf = tf,
+                    isBold = layer.isBold,
+                    isItalic = layer.isItalic,
+                    fontWeight = layer.fontWeight,
+                    fauxBold = layer.fauxBold,
+                    fauxItalic = layer.fauxItalic
+                ),
+                s,
+                e,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
     }
 
     fun measureTextLayerHeight(layer: TextLayer): Float {
@@ -2843,7 +3028,10 @@ object CanvasRenderer {
             alignment == TextAlignMode.JUSTIFY_RIGHT ||
             alignment == TextAlignMode.JUSTIFY_ALL
         val hasComplexWordSpacing = abs(extraComplexWordSpacing) > 0.5f && isComplexUnicodeScript(sourceText)
-        if (!isAnyJustify && !hasComplexWordSpacing) {
+        val spanned = sourceText as? Spanned
+        val hasStyleSpans = spanned != null &&
+            spanned.getSpans(0, spanned.length, android.text.style.CharacterStyle::class.java).isNotEmpty()
+        if ((!isAnyJustify && !hasComplexWordSpacing) || (hasStyleSpans && !hasComplexWordSpacing)) {
             layout.draw(canvas)
             return
         }
@@ -3158,13 +3346,7 @@ object CanvasRenderer {
                 }
             }
         }
-        for (fp in layer.fontSpans) {
-            val s = fp.start.coerceIn(0, len)
-            val e = fp.end.coerceIn(0, len)
-            if (s >= e) continue
-            val tf = FontManager.resolveTypeface(fp.fontKey, layer.isBold, layer.isItalic)
-            spannable.setSpan(CustomTypefaceSpan(tf), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
+        // Font spans are already applied in buildFormattedText(layer) before tempLayout & fillLayout!
 
         if (layer.shadow.enabled) {
             fillPaint.setShadowLayer(
@@ -3253,7 +3435,10 @@ object CanvasRenderer {
                     color = computeLayer3DColor(cfg3d, autoColor)
                 }
             }
-            val extSpan = SpannableString(rawText).also { applyPhysicalParagraphAlignSpans(it, layer.alignment, layer.textDirection) }
+            val extSpan = SpannableString(rawText).also {
+                applyTextFontSpans(it, layer)
+                applyPhysicalParagraphAlignSpans(it, layer.alignment, layer.textDirection)
+            }
             val extLayout = buildStatic(extPaint, extSpan)
             val extComplexWs = if (isComplexUnicodeScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
             val obRad = Math.toRadians(cfg3d.obliqueAngle.toDouble())
@@ -3330,7 +3515,18 @@ object CanvasRenderer {
                     TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> Paint.Align.RIGHT
                 }
             }
-            drawTextInnerShadow(canvas, layer, lines, innerPaint, innerAnchorX, firstBaseline, lineHeight * vScale, hw, hh)
+            drawTextInnerShadow(
+                canvas, layer, lines, innerPaint, innerAnchorX, firstBaseline, lineHeight * vScale, hw, hh,
+                spannable = if (layer.fontSpans.isNotEmpty()) spannable else null,
+                boxLeft = boxLeft,
+                contentTopY = contentTopY,
+                vScale = vScale,
+                availW = availW,
+                layoutAlign = layoutAlign,
+                effLeading = effLeading,
+                dirHeuristic = dirHeuristic,
+                hyphFreq = hyphFreq
+            )
         }
 
         if (layer.reflectionEnabled && layer.reflectionOpacity > 0.01f) {
@@ -3640,10 +3836,25 @@ object CanvasRenderer {
     }
 
 
-    private class CustomTypefaceSpan(private val tf: Typeface) : CharacterStyle(), UpdateAppearance {
-        override fun updateDrawState(tp: AndroidTextPaint) {
+    private class CustomTypefaceSpan(
+        private val tf: Typeface,
+        private val isBold: Boolean = false,
+        private val isItalic: Boolean = false,
+        private val fontWeight: Int = 400,
+        private val fauxBold: Boolean = false,
+        private val fauxItalic: Boolean = false
+    ) : android.text.style.MetricAffectingSpan() {
+        private fun apply(tp: AndroidTextPaint) {
             tp.typeface = tf
+            val needsWeightFakeBold = fontWeight >= 600 &&
+                !tf.isBold &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || tf.weight < 550)
+            tp.isFakeBoldText = fauxBold || (isBold && !tf.isBold) || needsWeightFakeBold
+            tp.textSkewX = if (fauxItalic || (isItalic && !tf.isItalic)) -0.25f else 0f
         }
+
+        override fun updateMeasureState(tp: AndroidTextPaint) = apply(tp)
+        override fun updateDrawState(tp: AndroidTextPaint) = apply(tp)
     }
 
 
@@ -3656,7 +3867,16 @@ object CanvasRenderer {
         firstBaseline: Float,
         lineHeight: Float,
         hw: Float,
-        hh: Float
+        hh: Float,
+        spannable: SpannableString? = null,
+        boxLeft: Float = 0f,
+        contentTopY: Float = 0f,
+        vScale: Float = 1f,
+        availW: Int = 100,
+        layoutAlign: Layout.Alignment = Layout.Alignment.ALIGN_CENTER,
+        effLeading: Float = 1.15f,
+        dirHeuristic: android.text.TextDirectionHeuristic = TextDirectionHeuristics.FIRSTSTRONG_LTR,
+        hyphFreq: Int = Layout.HYPHENATION_FREQUENCY_NONE
     ) {
         val margin = maxOf(40f, layer.innerShadow.blurRadius.finiteOr(0f) * 2f + maxOf(abs(layer.innerShadow.offsetX.finiteOr(0f)), abs(layer.innerShadow.offsetY.finiteOr(0f))))
         val sc = canvas.saveLayer(-hw - margin, -hh - margin, hw + margin, hh + margin, null)
@@ -3665,9 +3885,6 @@ object CanvasRenderer {
             clearShadowLayer()
             color = layer.innerShadow.color
             style = Paint.Style.FILL
-        }
-        lines.forEachIndexed { idx, line ->
-            canvas.drawText(line, anchorX, firstBaseline + idx * lineHeight, fillShadowPaint)
         }
         val cutoutPaint = TextPaint(basePaint).apply {
             shader = null
@@ -3679,11 +3896,6 @@ object CanvasRenderer {
                 maskFilter = BlurMaskFilter((layer.innerShadow.blurRadius * 0.65f).coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
             }
         }
-        val ox = layer.innerShadow.offsetX.finiteOr(0f)
-        val oy = layer.innerShadow.offsetY.finiteOr(0f)
-        lines.forEachIndexed { idx, line ->
-            canvas.drawText(line, anchorX + ox, firstBaseline + idx * lineHeight + oy, cutoutPaint)
-        }
         val clipMaskPaint = TextPaint(basePaint).apply {
             shader = null
             clearShadowLayer()
@@ -3691,8 +3903,36 @@ object CanvasRenderer {
             style = Paint.Style.FILL
             xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
         }
-        lines.forEachIndexed { idx, line ->
-            canvas.drawText(line, anchorX, firstBaseline + idx * lineHeight, clipMaskPaint)
+        val ox = layer.innerShadow.offsetX.finiteOr(0f)
+        val oy = layer.innerShadow.offsetY.finiteOr(0f)
+        if (spannable != null && availW > 0) {
+            fun drawSpanned(paint: TextPaint, dx: Float, dy: Float) {
+                val sl = StaticLayout.Builder.obtain(spannable, 0, spannable.length, AndroidTextPaint(paint).apply { textAlign = Paint.Align.LEFT }, availW)
+                    .setAlignment(layoutAlign)
+                    .setLineSpacing(0f, effLeading)
+                    .setTextDirection(dirHeuristic)
+                    .setIncludePad(true)
+                    .setHyphenationFrequency(hyphFreq)
+                    .build()
+                canvas.save()
+                canvas.translate(boxLeft + dx, contentTopY + dy)
+                canvas.scale(1f, vScale)
+                sl.draw(canvas)
+                canvas.restore()
+            }
+            drawSpanned(fillShadowPaint, 0f, 0f)
+            drawSpanned(cutoutPaint, ox, oy)
+            drawSpanned(clipMaskPaint, 0f, 0f)
+        } else {
+            lines.forEachIndexed { idx, line ->
+                canvas.drawText(line, anchorX, firstBaseline + idx * lineHeight, fillShadowPaint)
+            }
+            lines.forEachIndexed { idx, line ->
+                canvas.drawText(line, anchorX + ox, firstBaseline + idx * lineHeight + oy, cutoutPaint)
+            }
+            lines.forEachIndexed { idx, line ->
+                canvas.drawText(line, anchorX, firstBaseline + idx * lineHeight, clipMaskPaint)
+            }
         }
         canvas.restoreToCount(sc)
     }

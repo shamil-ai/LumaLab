@@ -2237,13 +2237,31 @@ object ProjectSerializer {
             put("textTextColor", JSONObject().put("interval1", JSONObject().put("textsIntervalsStart", 0).put("textsIntervalsEnd", textLen).put("textsIntervalsColor", layer.color)))
             put("textTextFillType", if (layer.gradient != null) 2 else 1)
             layer.gradient?.let { put("textTextGradientV2", toPlabGradientV2(it)) }
-            val fontRef = when {
-                layer.fontKey.startsWith(FontManager.ASSET_FONT_PREFIX) -> layer.fontKey.removePrefix(FontManager.ASSET_FONT_PREFIX)
-                layer.fontKey.startsWith("file:") && resDir != null -> copyResourceForPlab(layer.fontKey, resDir, presetFolderName) ?: ""
+            fun resolveFontRef(fk: String): String = when {
+                fk.startsWith(FontManager.ASSET_FONT_PREFIX) -> fk.removePrefix(FontManager.ASSET_FONT_PREFIX)
+                fk.startsWith("file:") && resDir != null -> copyResourceForPlab(fk, resDir, presetFolderName) ?: ""
                 else -> ""
             }
+            val fontIntervals = JSONObject()
+            var fontIntervalIdx = 1
+            val fontRef = resolveFontRef(layer.fontKey)
             if (fontRef.isNotBlank()) {
-                put("textTextFont", JSONObject().put("interval1", JSONObject().put("textsIntervalsStart", 0).put("textsIntervalsEnd", textLen).put("textsIntervalsFont", fontRef)))
+                fontIntervals.put("interval${fontIntervalIdx++}", JSONObject().put("textsIntervalsStart", 0).put("textsIntervalsEnd", textLen).put("textsIntervalsFont", fontRef))
+            }
+            for (fp in layer.fontSpans) {
+                val spRef = resolveFontRef(fp.fontKey)
+                if (spRef.isNotBlank()) {
+                    fontIntervals.put(
+                        "interval${fontIntervalIdx++}",
+                        JSONObject()
+                            .put("textsIntervalsStart", fp.start.coerceIn(0, textLen))
+                            .put("textsIntervalsEnd", fp.end.coerceIn(0, textLen))
+                            .put("textsIntervalsFont", spRef)
+                    )
+                }
+            }
+            if (fontIntervals.length() > 0) {
+                put("textTextFont", fontIntervals)
             }
             if (!layer.texturePath.isNullOrBlank() && resDir != null) {
                 val texRef = copyResourceForPlab(layer.texturePath, resDir, presetFolderName) ?: layer.texturePath

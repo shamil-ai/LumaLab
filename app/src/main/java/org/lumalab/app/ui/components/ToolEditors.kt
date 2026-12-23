@@ -808,6 +808,7 @@ fun CharacterAnchoredTextSelection(
     endIndex: Int,
     fontSize: TextUnit = 18.sp,
     fontFamily: FontFamily = FontFamily.Default,
+    spanFontFamilies: List<Triple<Int, Int, FontFamily>> = emptyList(),
     onRangeChange: (Int, Int) -> Unit
 ) {
     val displayStr = remember(text) { text.replace('\n', ' ').ifEmpty { " " } }
@@ -819,25 +820,40 @@ fun CharacterAnchoredTextSelection(
     val density = LocalDensity.current
     var boxWidthPx by remember { mutableFloatStateOf(1f) }
 
-    val resolvedStyle = remember(fontSize, fontFamily, boxWidthPx, displayStr) {
+    val baseMeasureAnnotated = remember(displayStr, spanFontFamilies) {
+        buildAnnotatedString {
+            append(displayStr)
+            for ((s0, e0, ff) in spanFontFamilies) {
+                val cs = s0.coerceIn(0, displayStr.length)
+                val ce = e0.coerceIn(0, displayStr.length)
+                if (cs < ce) {
+                    addStyle(SpanStyle(fontFamily = ff), cs, ce)
+                }
+            }
+        }
+    }
+
+    val resolvedStyle = remember(fontSize, fontFamily, boxWidthPx, baseMeasureAnnotated) {
         val baseStyle = TextStyle(
             fontSize = fontSize,
             fontWeight = FontWeight.Medium,
-            fontFamily = fontFamily
+            fontFamily = fontFamily,
+            lineHeight = (fontSize.value * 1.45f).sp
         )
-        val probe = textMeasurer.measure(AnnotatedString(displayStr), style = baseStyle, maxLines = 1, softWrap = false)
+        val probe = textMeasurer.measure(baseMeasureAnnotated, style = baseStyle, maxLines = 1, softWrap = false)
         val maxAllowed = (boxWidthPx - with(density) { 28.dp.toPx() }).coerceAtLeast(48f)
         if (probe.size.width > maxAllowed && probe.size.width > 0) {
             val scale = (maxAllowed / probe.size.width.toFloat()).coerceIn(0.45f, 1f)
-            baseStyle.copy(fontSize = (fontSize.value * scale).sp)
+            val scaledSp = (fontSize.value * scale)
+            baseStyle.copy(fontSize = scaledSp.sp, lineHeight = (scaledSp * 1.45f).sp)
         } else {
             baseStyle
         }
     }
 
-    val layoutResult = remember(displayStr, resolvedStyle) {
+    val layoutResult = remember(baseMeasureAnnotated, resolvedStyle) {
         textMeasurer.measure(
-            text = AnnotatedString(displayStr),
+            text = baseMeasureAnnotated,
             style = resolvedStyle,
             maxLines = 1,
             softWrap = false
@@ -851,19 +867,21 @@ fun CharacterAnchoredTextSelection(
     val sX = textLeft + sLocalX
     val eX = textLeft + eLocalX
 
-    val annotatedSel = remember(displayStr, safeS, safeE) {
+    val annotatedSel = remember(displayStr, safeS, safeE, spanFontFamilies) {
         buildAnnotatedString {
+            append(displayStr)
             if (safeS > 0) {
-                withStyle(SpanStyle(color = Color(0xFF999999))) {
-                    append(displayStr.substring(0, safeS))
-                }
+                addStyle(SpanStyle(color = Color(0xFF999999)), 0, safeS)
             }
-            withStyle(SpanStyle(color = Color.White, background = Color(0x80B4D8FF))) {
-                append(displayStr.substring(safeS, safeE))
-            }
+            addStyle(SpanStyle(color = Color.White, background = Color(0x80B4D8FF)), safeS, safeE)
             if (safeE < displayStr.length) {
-                withStyle(SpanStyle(color = Color(0xFF999999))) {
-                    append(displayStr.substring(safeE))
+                addStyle(SpanStyle(color = Color(0xFF999999)), safeE, displayStr.length)
+            }
+            for ((s0, e0, ff) in spanFontFamilies) {
+                val cs = s0.coerceIn(0, displayStr.length)
+                val ce = e0.coerceIn(0, displayStr.length)
+                if (cs < ce) {
+                    addStyle(SpanStyle(fontFamily = ff), cs, ce)
                 }
             }
         }
@@ -887,7 +905,8 @@ fun CharacterAnchoredTextSelection(
             style = resolvedStyle,
             maxLines = 1,
             softWrap = false,
-            textAlign = TextAlign.Center
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(vertical = 6.dp)
         )
 
         Canvas(

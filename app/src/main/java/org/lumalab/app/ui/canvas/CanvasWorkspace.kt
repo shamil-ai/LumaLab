@@ -1314,7 +1314,8 @@ fun CanvasWorkspace(
                     // 2. Check existing Ruler Guides & Layer hit
                     if (mode == ActiveHandle.NONE && !(currentGridOn && currentGridEditMode)) {
                         val minHitCanvas = (minTouchTargetPx / curTotalScale().coerceAtLeast(0.05f)).coerceAtLeast(44f)
-                        val hit = CanvasRenderer.hitTestLayer(proj.layers, downCanvas.x, downCanvas.y, minHitCanvas)
+                        val rawHit = CanvasRenderer.hitTestLayer(proj.layers, downCanvas.x, downCanvas.y, minHitCanvas)
+                        val hit = resolveCanvasHitWithGroup(proj.layers, rawHit, selected)
 
                         fun tryHitExistingRulerGuide(): Boolean {
                             if (!currentRulerOn) return false
@@ -2681,10 +2682,14 @@ fun CanvasWorkspace(
                         liveRotation = effLiveRotation
                     )
                 } else if (activeLiveId != null) {
-                    val renderProject = project.copy(
-                        layers = project.layers.map { l ->
-                            if (l.id == activeLiveId) l.withTransform(effLiveX, effLiveY, effLiveScaleX, effLiveScaleY, effLiveRotation) else l
-                        }
+                    val renderProject = transformLiveProjectForGroupOrLayer(
+                        project = project,
+                        liveId = activeLiveId,
+                        liveX = effLiveX,
+                        liveY = effLiveY,
+                        liveScaleX = effLiveScaleX,
+                        liveScaleY = effLiveScaleY,
+                        liveRotation = effLiveRotation
                     )
                     CanvasRenderer.renderProject(
                         canvas = native,
@@ -2740,89 +2745,116 @@ fun CanvasWorkspace(
                 style = Stroke(width = 1.dp.toPx())
             )
 
-            // 4. PixelLab Grid Guides, Ruler Guides & Bright Red Magnet Snap Lines
+            // 4. PixelLab Ultra-Thin Shadowed Grid Guides, Ruler Guides & Thin Red Magnet Snap Lines
             if (isGridEnabled) {
+                val normalShadowStroke = 1.6.dp.toPx()
+                val normalCoreStroke = 0.85.dp.toPx()
+                val selShadowStroke = 1.85.dp.toPx()
+                val selCoreStroke = 1.25.dp.toPx()
+                val snapShadowStroke = 1.8.dp.toPx()
+                val snapCoreStroke = 1.2.dp.toPx()
+                val normalShadowColor = Color.Black.copy(alpha = 0.35f)
+                val selShadowColor = Color.Black.copy(alpha = 0.40f)
+                val normalCoreColor = Color.White.copy(alpha = 0.92f)
+
                 gridConfig.horizontalGuides.forEachIndexed { idx, frac ->
                     val gy = artboardOrigin.y + frac * artboardScreenH
-                    val isSel = selectedGuide == SelectedGuide.Horizontal(idx)
+                    val isSel = isGridEditMode && selectedGuide == SelectedGuide.Horizontal(idx)
                     val isSnapped = gridConfig.isMagnetSnapEnabled && snapHorizontalPos?.let { abs(it - frac * project.canvasHeight) < 0.75f } == true
-                    drawLine(
-                        color = when {
-                            isSnapped -> Color(0xFFEF4444)
-                            isSel -> Color(0xFFFACC15)
-                            else -> Color(0x99FFFFFF)
-                        },
-                        start = Offset(artboardOrigin.x, gy),
-                        end = Offset(artboardOrigin.x + artboardScreenW, gy),
-                        strokeWidth = when {
-                            isSnapped || isSel -> 2.8.dp.toPx()
-                            else -> 1.1.dp.toPx()
+                    val start = Offset(artboardOrigin.x, gy)
+                    val end = Offset(artboardOrigin.x + artboardScreenW, gy)
+                    when {
+                        isSnapped -> {
+                            drawLine(Color.Black.copy(alpha = 0.30f), start, end, snapShadowStroke)
+                            drawLine(Color(0xFFEF4444), start, end, snapCoreStroke)
                         }
-                    )
+                        isSel -> {
+                            drawLine(selShadowColor, start, end, selShadowStroke)
+                            drawLine(Color(0xFFFACC15), start, end, selCoreStroke)
+                        }
+                        else -> {
+                            drawLine(normalShadowColor, start, end, normalShadowStroke)
+                            drawLine(normalCoreColor, start, end, normalCoreStroke)
+                        }
+                    }
                 }
                 gridConfig.verticalGuides.forEachIndexed { idx, frac ->
                     val gx = artboardOrigin.x + frac * artboardScreenW
-                    val isSel = selectedGuide == SelectedGuide.Vertical(idx)
+                    val isSel = isGridEditMode && selectedGuide == SelectedGuide.Vertical(idx)
                     val isSnapped = gridConfig.isMagnetSnapEnabled && snapVerticalPos?.let { abs(it - frac * project.canvasWidth) < 0.75f } == true
-                    drawLine(
-                        color = when {
-                            isSnapped -> Color(0xFFEF4444)
-                            isSel -> Color(0xFFFACC15)
-                            else -> Color(0x99FFFFFF)
-                        },
-                        start = Offset(gx, artboardOrigin.y),
-                        end = Offset(gx, artboardOrigin.y + artboardScreenH),
-                        strokeWidth = when {
-                            isSnapped || isSel -> 2.8.dp.toPx()
-                            else -> 1.1.dp.toPx()
+                    val start = Offset(gx, artboardOrigin.y)
+                    val end = Offset(gx, artboardOrigin.y + artboardScreenH)
+                    when {
+                        isSnapped -> {
+                            drawLine(Color.Black.copy(alpha = 0.30f), start, end, snapShadowStroke)
+                            drawLine(Color(0xFFEF4444), start, end, snapCoreStroke)
                         }
-                    )
+                        isSel -> {
+                            drawLine(selShadowColor, start, end, selShadowStroke)
+                            drawLine(Color(0xFFFACC15), start, end, selCoreStroke)
+                        }
+                        else -> {
+                            drawLine(normalShadowColor, start, end, normalShadowStroke)
+                            drawLine(normalCoreColor, start, end, normalCoreStroke)
+                        }
+                    }
                 }
             }
 
             if (isRulerEnabled) {
+                val rulerShadowStroke = 1.5.dp.toPx()
+                val rulerCoreStroke = 0.85.dp.toPx()
+                val rulerDeleteStroke = 1.2.dp.toPx()
+                val rulerShadowColor = Color.Black.copy(alpha = 0.30f)
+
                 rulerHorizontalGuides.forEachIndexed { idx, frac ->
                     val gy = artboardOrigin.y + frac * artboardScreenH
                     val isDeleting = draggedRulerDeleteCue && draggedRulerGuide?.let { it.first && it.second == idx } == true
                     val isSel = selectedRulerGuide == SelectedRulerGuide.Horizontal(idx)
                     val isSnapped = gridConfig.isMagnetSnapEnabled && snapHorizontalPos?.let { abs(it - frac * project.canvasHeight) < 0.75f } == true
-                    drawLine(
-                        color = when {
-                            isDeleting || isSnapped -> Color(0xFFEF4444)
-                            isSel -> Color(0xFF38BDF8)
-                            else -> Color(0xFF06B6D4)
-                        },
-                        start = Offset(0f, gy),
-                        end = Offset(size.width, gy),
-                        strokeWidth = if (isDeleting || isSel || isSnapped) 2.5.dp.toPx() else 1.4.dp.toPx()
-                    )
+                    val start = Offset(0f, gy)
+                    val end = Offset(size.width, gy)
+                    if (isDeleting || isSnapped) {
+                        drawLine(rulerShadowColor, start, end, 1.8.dp.toPx())
+                        drawLine(Color(0xFFEF4444), start, end, rulerDeleteStroke)
+                    } else {
+                        drawLine(rulerShadowColor, start, end, rulerShadowStroke)
+                        drawLine(if (isSel) Color(0xFF38BDF8) else Color(0xFFE2E8F0), start, end, rulerCoreStroke)
+                    }
                 }
                 rulerVerticalGuides.forEachIndexed { idx, frac ->
                     val gx = artboardOrigin.x + frac * artboardScreenW
                     val isDeleting = draggedRulerDeleteCue && draggedRulerGuide?.let { !it.first && it.second == idx } == true
                     val isSel = selectedRulerGuide == SelectedRulerGuide.Vertical(idx)
                     val isSnapped = gridConfig.isMagnetSnapEnabled && snapVerticalPos?.let { abs(it - frac * project.canvasWidth) < 0.75f } == true
-                    drawLine(
-                        color = when {
-                            isDeleting || isSnapped -> Color(0xFFEF4444)
-                            isSel -> Color(0xFF38BDF8)
-                            else -> Color(0xFF06B6D4)
-                        },
-                        start = Offset(gx, 0f),
-                        end = Offset(gx, size.height),
-                        strokeWidth = if (isDeleting || isSel || isSnapped) 2.5.dp.toPx() else 1.4.dp.toPx()
-                    )
+                    val start = Offset(gx, 0f)
+                    val end = Offset(gx, size.height)
+                    if (isDeleting || isSnapped) {
+                        drawLine(rulerShadowColor, start, end, 1.8.dp.toPx())
+                        drawLine(Color(0xFFEF4444), start, end, rulerDeleteStroke)
+                    } else {
+                        drawLine(rulerShadowColor, start, end, rulerShadowStroke)
+                        drawLine(if (isSel) Color(0xFF38BDF8) else Color(0xFFE2E8F0), start, end, rulerCoreStroke)
+                    }
                 }
             }
 
             if (gridConfig.isMagnetSnapEnabled) {
+                val snapShadowStroke = 1.8.dp.toPx()
+                val snapCoreStroke = 1.2.dp.toPx()
                 snapVerticalPos?.let { vx ->
                     val sx = artboardOrigin.x + vx * totalScale
-                    drawLine(Color(0xFFEF4444), Offset(sx, artboardOrigin.y), Offset(sx, artboardOrigin.y + artboardScreenH), 2.6.dp.toPx())
+                    val start = Offset(sx, artboardOrigin.y)
+                    val end = Offset(sx, artboardOrigin.y + artboardScreenH)
+                    drawLine(Color.Black.copy(alpha = 0.30f), start, end, snapShadowStroke)
+                    drawLine(Color(0xFFEF4444), start, end, snapCoreStroke)
                 }
                 snapHorizontalPos?.let { hy ->
                     val sy = artboardOrigin.y + hy * totalScale
-                    drawLine(Color(0xFFEF4444), Offset(artboardOrigin.x, sy), Offset(artboardOrigin.x + artboardScreenW, sy), 2.6.dp.toPx())
+                    val start = Offset(artboardOrigin.x, sy)
+                    val end = Offset(artboardOrigin.x + artboardScreenW, sy)
+                    drawLine(Color.Black.copy(alpha = 0.30f), start, end, snapShadowStroke)
+                    drawLine(Color(0xFFEF4444), start, end, snapCoreStroke)
                 }
             }
 
@@ -3988,6 +4020,81 @@ private fun cycleBezierNodeMode(nodes: List<BezierNode>, idx: Int, isClosed: Boo
     return old.copy(c1x = old.x, c1y = old.y, c2x = old.x, c2y = old.y, isSmooth = false)
 }
 
+private fun resolveCanvasHitWithGroup(
+    layers: List<CanvasLayer>,
+    hit: CanvasLayer?,
+    selected: CanvasLayer?
+): CanvasLayer? {
+    if (hit == null || hit.parentGroupId == null) return hit
+    val byId = layers.associateBy { it.id }
+    val hitAncestors = ArrayList<GroupLayer>(4)
+    var curPid = hit.parentGroupId
+    val visited = HashSet<String>()
+    while (curPid != null && visited.add(curPid)) {
+        val parent = byId[curPid] as? GroupLayer ?: break
+        hitAncestors.add(parent)
+        curPid = parent.parentGroupId
+    }
+    if (hitAncestors.isEmpty()) return hit
+    if (selected != null && (selected.id == hit.id || (selected !is GroupLayer && selected.parentGroupId != null && selected.parentGroupId == hit.parentGroupId))) {
+        return hit
+    }
+    if (selected != null) {
+        val idxInChain = hitAncestors.indexOfFirst { it.id == selected.parentGroupId }
+        if (idxInChain >= 0) {
+            return if (idxInChain == 0) hit else hitAncestors[idxInChain - 1]
+        }
+    }
+    return hitAncestors.last()
+}
+
+private fun transformLiveProjectForGroupOrLayer(
+    project: ProjectState,
+    liveId: String,
+    liveX: Float,
+    liveY: Float,
+    liveScaleX: Float,
+    liveScaleY: Float,
+    liveRotation: Float
+): ProjectState {
+    val target = project.layers.firstOrNull { it.id == liveId } ?: return project
+    if (target !is GroupLayer) {
+        return project.copy(
+            layers = project.layers.map { l ->
+                if (l.id == liveId) l.withTransform(liveX, liveY, liveScaleX, liveScaleY, liveRotation) else l
+            }
+        )
+    }
+    val rsx = if (abs(target.scaleX) > 0.001f) liveScaleX / target.scaleX else 1f
+    val rsy = if (abs(target.scaleY) > 0.001f) liveScaleY / target.scaleY else 1f
+    val dRot = liveRotation - target.rotation
+    val rad = Math.toRadians(dRot.toDouble())
+    val cs = cos(rad).toFloat()
+    val sn = sin(rad).toFloat()
+    val descendants = LayerGroupUtils.collectDescendantIds(target.id, project.layers)
+    return project.copy(
+        layers = project.layers.map { l ->
+            when {
+                l.id == target.id -> l.withTransform(liveX, liveY, liveScaleX, liveScaleY, liveRotation)
+                l.id in descendants -> {
+                    val relX = (l.x - target.x) * rsx
+                    val relY = (l.y - target.y) * rsy
+                    val rotX = relX * cs - relY * sn
+                    val rotY = relX * sn + relY * cs
+                    l.withTransform(
+                        x = liveX + rotX,
+                        y = liveY + rotY,
+                        scaleX = (l.scaleX * rsx).coerceAtLeast(0.02f),
+                        scaleY = (l.scaleY * rsy).coerceAtLeast(0.02f),
+                        rotation = l.rotation + dRot
+                    )
+                }
+                else -> l
+            }
+        }
+    )
+}
+
 @Composable
 private fun OnCanvasEraseLoupeOverlay(
     project: ProjectState,
@@ -4023,10 +4130,12 @@ private fun OnCanvasEraseLoupeOverlay(
                 val bmp = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
                 val c = android.graphics.Canvas(bmp)
                 c.scale(bw.toFloat() / project.canvasWidth.coerceAtLeast(1), bh.toFloat() / project.canvasHeight.coerceAtLeast(1))
-                // Render selected layer without eraseColorEnabled (or full project) so user can pick erased/original colors accurately
+                // Render selected layer un-erased (and omit layers above it) so user can pick color 1, 2, 3 accurately
                 val cleanProj = if (selectedImg != null) {
+                    val selIdx = project.layers.indexOfFirst { it.id == selectedImg.id }
+                    val upToLayers = if (selIdx >= 0) project.layers.take(selIdx + 1) else project.layers
                     project.copy(
-                        layers = project.layers.map { l ->
+                        layers = upToLayers.map { l ->
                             if (l.id == selectedImg.id && l is ImageLayer) l.copy(eraseColorEnabled = false) else l
                         }
                     )

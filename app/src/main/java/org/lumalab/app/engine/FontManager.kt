@@ -676,18 +676,48 @@ object FontManager {
 
     fun getRecentFontKeys(context: Context): List<String> {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_RECENT, "") ?: ""
-        return raw.split('|').filter { it.isNotBlank() }
+        return raw.split('|').filter { it.isNotBlank() }.distinct()
     }
 
     fun recordRecentFont(context: Context, fontKey: String) {
+        if (fontKey.isBlank()) return
         val current = getRecentFontKeys(context).toMutableList()
         current.remove(fontKey)
         current.add(0, fontKey)
-        val trimmed = current.take(30)
+        val trimmed = current.take(40)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_RECENT, trimmed.joinToString("|"))
             .apply()
+    }
+
+    fun buildFallbackEntryForKey(fontKey: String): FontEntry? {
+        if (fontKey.isBlank()) return null
+        builtInFonts.firstOrNull { it.key == fontKey }?.let { return it }
+        return when {
+            fontKey.startsWith("file:") -> {
+                val path = fontKey.removePrefix("file:")
+                val f = File(path)
+                if (!f.exists() || !f.isFile) return null
+                FontEntry(
+                    key = fontKey,
+                    displayName = resolveFontDisplayName(fontKey),
+                    isCustom = true,
+                    folderGroup = f.parentFile?.name ?: "My Fonts",
+                    formatLabel = f.extension.uppercase(),
+                    folderSubtitle = f.parentFile?.name ?: ""
+                )
+            }
+            fontKey.startsWith(ASSET_FONT_PREFIX) -> {
+                FontEntry(
+                    key = fontKey,
+                    displayName = resolveFontDisplayName(fontKey),
+                    isCustom = false,
+                    folderGroup = "Bundled"
+                )
+            }
+            else -> null
+        }
     }
 
     fun importFontFromUri(context: Context, uri: Uri): FontEntry? {
