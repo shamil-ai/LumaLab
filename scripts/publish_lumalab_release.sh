@@ -4,7 +4,11 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
 
-TAG="${LUMALAB_TAG:-v1.0.2}"
+GRADLE_VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$REPO_DIR/app/build.gradle.kts" | head -n1)"
+GRADLE_VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$REPO_DIR/app/build.gradle.kts" | head -n1)"
+GRADLE_VERSION_NAME="${GRADLE_VERSION_NAME:-1.0.3}"
+GRADLE_VERSION_CODE="${GRADLE_VERSION_CODE:-3}"
+TAG="${LUMALAB_TAG:-v${GRADLE_VERSION_NAME}}"
 REPO="shamil-ai/LumaLab"
 APK_NAME="LumaLab-${TAG}.apk"
 BUILT_APK="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
@@ -134,9 +138,9 @@ PYEOF
         fi
     done < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null | head -n 5 || true)
 
-    python3 - "$PATCH_JSON_LIST" "$MANIFEST_PATH" "$TAG" "$APK_NAME" "$NEW_SHA" "$NEW_BYTES" <<'PYEOF'
+    python3 - "$PATCH_JSON_LIST" "$MANIFEST_PATH" "$TAG" "$APK_NAME" "$NEW_SHA" "$NEW_BYTES" "$GRADLE_VERSION_CODE" <<'PYEOF'
 import json, sys
-jsonl_path, out_path, tag, target_asset, target_sha, target_size = sys.argv[1:]
+jsonl_path, out_path, tag, target_asset, target_sha, target_size, vcode = sys.argv[1:]
 patches = []
 with open(jsonl_path, "r", encoding="utf-8") as f:
     for line in f:
@@ -146,6 +150,7 @@ with open(jsonl_path, "r", encoding="utf-8") as f:
 manifest = {
     "schema": 1,
     "tag": tag,
+    "version_code": int(vcode),
     "target_asset": target_asset,
     "target_sha256": target_sha,
     "target_size": int(target_size),
@@ -183,7 +188,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 git add -A
 git reset -- '*.apk' '*.jks' '*.keystore' '*.lpatch' '.release_tmp' '.release_tmp/*' 2>/dev/null || true
 if ! git diff --cached --quiet; then
-    git commit -m "Release ${TAG}: 12-Button Dual Align, 8K Export, Top-Bar Copy/Paste, Multilingual Updater & Smart Delta Patch"
+    git commit -m "Release ${TAG}: Play Store Smart Auto-Updater, 60fps Zero-Lag Drag Engine & Stability Fixes"
 fi
 git tag -f "$TAG"
 git push origin "$BRANCH"
@@ -381,33 +386,29 @@ done
 cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
 ### മലയാളം
-- **സ്മാർട്ട് ഡെൽറ്റാ അപ്‌ഡേറ്റ് (`LPD1`):** ചെറിയ അപ്‌ഡേറ്റുകൾക്കായി മുഴുവൻ APK-ക്ക് പകരം മാറിയ ഭാഗങ്ങൾ മാത്രം ഡൗൺലോഡ് ചെയ്യുന്നു (75–95% വരെ ഡാറ്റ ലാഭം; ആവശ്യമെങ്കിൽ പൂർണ്ണ APK ഫാൾബാക്ക്).
-- **12-ബട്ടൺ ഡ്യുവൽ ബാച്ച് അലൈൻ (`Rel Pos`):** തിരഞ്ഞെടുത്ത ലെയറുകൾ പരസ്പരം അലൈൻ ചെയ്യാൻ **Align Elements** മുകളിലും, പേജിലേക്ക് അലൈൻ ചെയ്യാൻ **Align to Page** താഴെയുമായി ഒരൊറ്റ സ്ക്രോൾ പാനലിൽ.
-- **8K പ്രോ എക്സ്പോർട്ട്:** 2K, 4K, Ultra 4x, 6K, 8K UHD വരെ പ്രൊപ്പോഷണൽ എക്സ്പോർട്ട് — ആകൃതി വളയാതെ, CMYK PDF/TIFF പിന്തുണയോടെ.
-- **ടോപ്പ്-ബാർ Copy & Paste:** ഏത് പേജിലേക്കും പ്രൊജക്റ്റിലേക്കും ലെയറുകൾ കോപ്പി/പേസ്റ്റ് ചെയ്യാം (ലൈവ് കൗണ്ട് ബാഡ്ജോടെ).
-- **ബഹുഭാഷാ അപ്‌ഡേറ്റ് ഡയലോഗ് & ഷേപ്പ്/ബ്ലെൻഡിംഗ്/ഇറേസ് ഫിക്സുകൾ:** Shape 4-side ഹാൻഡിലുകൾ, Layer Adjust + 3D Materials പൈപ്പ്‌ലൈൻ, കൃത്യമായ ബ്ലെൻഡിംഗ്, തത്സമയ Erase Color ലൂപ്പ്.
+- **പ്ലേ സ്റ്റോർ സ്റ്റൈൽ സ്മാർട്ട് ഡെൽറ്റാ അപ്‌ഡേറ്റർ (`LPD1`):** പുതിയ പതിപ്പ് വരുമ്പോൾ ആപ്പ് തുറക്കുമ്പോൾ തന്നെ ഓട്ടോമാറ്റിക് അപ്‌ഡേറ്റ് സന്ദേശം ലഭിക്കും — `v1.0.2`-ൽ നിന്ന് വെറും ~3–5 MB മാത്രം ഡൗൺലോഡ് ചെയ്ത് (`DeltaApkPatcher`) SHA-256 പരിശോധിച്ച് അപ്‌ഡേറ്റ് ചെയ്യാം.
+- **60fps സീറോ-ജംപ് ഡ്രാഗ് & പെർഫോമൻസ് എഞ്ചിൻ:** ലെയറുകൾ നീക്കുമ്പോൾ ചാടുന്നതും വിറയ്ക്കുന്നതും ഒഴിവാക്കി, സ്മൂത്ത് ഹിസ്റ്റെറിസിസ് മാഗ്നറ്റ് സ്നാപ്പും Zero-Recomposition ലൈവ് ക്യാൻവാസും ചേർത്തു.
+- **ടോപ്പ്-ലെഫ്റ്റ് ആങ്കേർഡ് റീസൈസിംഗ് (PixelLab-Exact):** എല്ലാ ലെയറുകളുടെയും വലിപ്പം കൂട്ടുമ്പോഴും കുറയ്ക്കുമ്പോഴും മുകളിൽ-ഇടത് മൂല അനങ്ങാതെ നിൽക്കും.
+- **12-ബട്ടൺ ഡ്യുവൽ അലൈൻ, 8K എക്സ്പോർട്ട്, കോപ്പി/പേസ്റ്റ് & ഇറേസ് കളർ:** മൾട്ടി-ഫോണ്ട് സ്പാൻസ്, Group/Merge ഡയലോഗ്, Blank Page on `+`, Drag Reorder, അൾട്രാ-തിൻ ഗ്രിഡ്/റൂളർ ഗൈഡുകൾ.
 
 <!-- LANG:EN -->
 ### English
-- **Smart Delta Patch Updates (`LPD1`):** Downloads only changed MBs instead of the full APK (up to 75–95% data saved) with automatic full-APK fallback if needed.
-- **12-Button Dual Batch Alignment (`Rel Pos`):** Canva-style **Align Elements (Selection)** on top + PixelLab **Align to Page (Canvas)** below in a clean scrollable dock with single-tap Undo.
-- **Proportional 8K Export Engine:** Exact aspect-ratio presets (`2K`, `4K`, `Ultra 4x`, `6K`, `8K UHD`) with Aspect Ratio Lock and OOM-safe rendering across PNG, JPEG, WEBP, PDF, CMYK PDF/TIFF, PSD/PSB, EPS, AI, and SVG.
-- **Top-Bar Cross-Project Copy & Paste:** Copy 1 or multiple layers directly from the top bar or 3×3 Batch Grid and Paste cleanly into any page, blank canvas, or saved project.
-- **PixelLab Parity & Stability:** 4-side Shape edge resize handles, strict outside-canvas tool lock, Filter/3D Materials + Layer Adjust + Blending compositing fixes, and live Erase Color loupe.
+- **Play Store-Style Smart Delta Auto-Updater (`GitHubAutoUpdater` + `DeltaApkPatcher`):** Triple-check update detection (`versionCode`, semantic tag, and `delta_manifest.json` SHA-256 with CDN cache-busting), automatic 3-attempt download retry, inline unknown-sources install permission resume, and ~3–5 MB incremental `.lpatch` updates from `v1.0.2` (with automatic full-APK fallback).
+- **60fps Zero-Jump Drag & Rendering Engine:** Locked drag baseline, hysteresis magnet snap (zero guide oscillation), zero-recomposition `StateFlow` live transform draw loop, `StaticLayout` LRU caching, and debounced background page thumbnails.
+- **Top-Left Anchored Resizing & Stability Fixes:** PixelLab-exact top-left anchoring across all layer types and Batch `Rel Size`, signed flip-scale preservation, span clamping on text edit, and `Erase Color` loupe zoom positioning fix.
+- **Full PixelLab Parity Studio:** 12-button Dual Rel Pos, 8K Proportional Export, Top-Bar Copy/Paste, Partial Multi-Font Spans, Group vs Merge, Blank Page on `+`, Drag Page Reorder, and 71 3D Materials.
 
 <!-- LANG:AR -->
 ### العربية
-- **تحديثات ذكية جزئية (`LPD1`):** تحميل الأجزاء المتغيرة فقط بدلاً من التطبيق بالكامل (توفير 75–95% من البيانات) مع الرجوع التلقائي للنسخة الكاملة عند الحاجة.
-- **محاذاة مزدوجة من 12 زراً:** محاذاة العناصر فيما بينها (**Align Elements**) في الأعلى ومحاذاة الصفحة (**Align to Page**) في الأسفل مع زر تراجع فوري.
-- **تصدير احترافي حتى 8K:** الحفاظ التام على نسبة الأبعاد عبر `2K` و`4K` و`Ultra 4x` و`6K` و`8K UHD` ودعم CMYK PDF/TIFF.
-- **نسخ ولصق متعدد الطبقات من الشريط العلوي:** انسخ الطبقات مع الخطوط والتأثيرات والصور والصقها في أي صفحة أو مشروع آخر.
+- **محدّث ذكي تلقائي بأسلوب Play Store (`LPD1`):** فحص ثلاثي للإصدارات مع كسر ذاكرة التخزين المؤقت، وتنزيل التحديثات الجزئية (~3–5 MB من `v1.0.2`) مع التحقق من SHA-256 والرجوع التلقائي للنسخة الكاملة.
+- **محرك سحب وعرض 60fps بدون قفز أو تقطيع:** ثبات تام للطبقة أثناء السحب مع محاذاة مغناطيسية سلسة (`Hysteresis Snap`) ومنع إعادة التركيب غير الضرورية للواجهة.
+- **تغيير الحجم المثبّت من الزاوية العلوية اليسرى:** ثبات كامل للزاوية العلوية اليسرى لجميع الطبقات مع الحفاظ على الانعكاس (`Flip`) ودعم التصدير حتى 8K ونسخ/لصق الطبقات.
 
 <!-- LANG:HI -->
 ### हिन्दी
-- **स्मार्ट डेल्टा पैच अपडेट (`LPD1`):** छोटे बदलावों के लिए पूरा APK डाउनलोड करने के बजाय केवल बदले हुए हिस्से डाउनलोड होते हैं (75–95% डेटा की बचत)।
-- **12-बटन डुअल बैच अलाइन (`Rel Pos`):** ऊपर Canva-स्टाइल **Align Elements** और नीचे **Align to Page** स्क्रॉल करने योग्य पैनल में, Undo सपोर्ट के साथ।
-- **8K प्रो एक्सपोर्ट:** `2K`, `4K`, `Ultra 4x`, `6K`, और `8K UHD` तक बिना आकार बिगड़े एक्सपोर्ट और CMYK PDF/TIFF सपोर्ट।
-- **टॉप-बार कॉपी और पेस्ट:** एक या अनेक लेयर्स को किसी भी पेज या दूसरे प्रोजेक्ट में आसानी से कॉपी-पेस्ट करें।
+- **Play Store-स्टाइल स्मार्ट डेल्टा ऑटो-अपडेटर (`LPD1`):** ट्रिपल-चेक अपडेट डिटेक्शन, ऑटो-रिट्राय डाउनलोड और `v1.0.2` से केवल ~3–5 MB स्मार्ट पैच अपडेट (SHA-256 वेरिफिकेशन और ऑटो-इंस्टॉल परमिशन रेज़्यूमे के साथ)।
+- **60fps ज़ीरो-जंप ड्रैग और रेंडर इंजन:** स्मूथ हिस्टैरिसीस मैग्नेट स्नैप, ज़ीरो-रीकंपोज़िशन लाइव ड्रैग और तेज़ `StaticLayout` कैशिंग।
+- **टॉप-लेफ्ट एंकर्ड रीसाइज़िंग और स्थिरता सुधार:** सभी लेयर्स में टॉप-लेफ्ट लॉक, मल्टी-फॉन्ट स्पैन क्लैम्पिंग, 8K एक्सपोर्ट, ग्रुप/मर्ज और 12-बटन डुअल अलाइन।
 
 ---
 **Release Info:** `__APK_NAME__` · `__NEW_MB__ MB` · Updated `__IST_TIME__` · SHA-256: `__NEW_SHORT12__…`
@@ -437,7 +438,7 @@ with open(notes_path, "r", encoding="utf-8") as f:
     body = f.read()
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump({
-        "name": f"LumaLab {tag} — Smart Delta Patch, 8K Export, Dual Align & Top-Bar Copy/Paste",
+        "name": f"LumaLab {tag} — Play Store Smart Auto-Updater, 60fps Zero-Lag Drag & Stability",
         "body": body,
         "draft": False,
         "make_latest": "true"
@@ -449,7 +450,7 @@ EDIT_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-time
     "https://api.github.com/repos/${REPO}/releases/${REL_ID}")"
 if [ "$EDIT_CODE" != "200" ]; then
     gh release edit "$TAG" --repo "$REPO" \
-        --title "LumaLab ${TAG} — Smart Delta Patch, 8K Export, Dual Align & Top-Bar Copy/Paste" \
+        --title "LumaLab ${TAG} — Play Store Smart Auto-Updater, 60fps Zero-Lag Drag & Stability" \
         --notes-file "$NOTES_FILE" \
         --latest --draft=false
 fi

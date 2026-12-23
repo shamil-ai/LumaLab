@@ -1599,7 +1599,22 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 layers = state.layers.map { l ->
                     when {
                         l.id == layerId && l is TextLayer -> {
-                            val temp = l.copy(text = clean, name = clean.lineSequence().firstOrNull()?.take(18) ?: l.name)
+                            val clampedFontSpans = l.fontSpans.mapNotNull { sp ->
+                                val s = sp.start.coerceIn(0, clean.length)
+                                val e = sp.end.coerceIn(0, clean.length)
+                                if (s < e) sp.copy(start = s, end = e) else null
+                            }
+                            val clampedColorSpans = l.colorSpans.mapNotNull { sp ->
+                                val s = sp.start.coerceIn(0, clean.length)
+                                val e = sp.end.coerceIn(0, clean.length)
+                                if (s < e) sp.copy(start = s, end = e) else null
+                            }
+                            val temp = l.copy(
+                                text = clean,
+                                name = clean.lineSequence().firstOrNull()?.take(18) ?: l.name,
+                                fontSpans = clampedFontSpans,
+                                colorSpans = clampedColorSpans
+                            )
                             val unwrappedW = CanvasRenderer.measureMinUnwrappedTextWidth(temp)
                             val maxBoxW = (state.canvasWidth * 0.90f).coerceAtLeast(320f)
                             val sized = temp.copy(width = unwrappedW.coerceIn(80f, maxBoxW))
@@ -2418,16 +2433,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteLayer(layerId: String) {
+        var deletedIds: Set<String> = emptySet()
         commitProjectChange { state ->
             val toDelete = if (state.layers.firstOrNull { it.id == layerId } is GroupLayer) {
                 LayerGroupUtils.collectDescendantIds(layerId, state.layers) + layerId
             } else {
                 setOf(layerId)
             }
+            deletedIds = toDelete
             val filtered = state.layers.filterNot { it.id in toDelete }
                 .mapIndexed { idx, l -> if (idx == 0 && l.isClippedToBelow) l.withCommon(isClippedToBelow = false) else l }
             val nextSelected = if (state.selectedLayerId in toDelete) filtered.lastOrNull()?.id else state.selectedLayerId
             state.copy(layers = filtered, selectedLayerId = nextSelected)
+        }
+        if (deletedIds.isNotEmpty() && _ui.value.multiSelectedIds.any { it in deletedIds }) {
+            _ui.update { it.copy(multiSelectedIds = it.multiSelectedIds - deletedIds) }
         }
     }
 
@@ -2568,7 +2588,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 if (l.parentGroupId == groupId) {
                     firstRestoredId = l.id
                     val bakedOp = (l.opacity * grp.opacity).coerceIn(0f, 1f)
-                    l.withParentGroup(grp.parentGroupId).withCommon(opacity = bakedOp)
+                    l.withParentGroup(grp.parentGroupId).withCommon(
+                        opacity = bakedOp,
+                        isVisible = l.isVisible && grp.isVisible,
+                        isLocked = l.isLocked || grp.isLocked
+                    )
                 } else l
             }
             val nextSel = if (state.selectedLayerId == groupId) (firstRestoredId ?: next.lastOrNull()?.id) else state.selectedLayerId

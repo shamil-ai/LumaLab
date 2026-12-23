@@ -266,7 +266,8 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
         }
     }
 
-    if (ui.pendingSvgShareIntent != null && ui.svgSavedLabel != null) {
+    val shareIntent = ui.pendingSvgShareIntent
+    if (shareIntent != null && ui.svgSavedLabel != null) {
         LaunchedEffect(ui.svgSavedLabel) {
             delay(6000)
             vm.dismissSvgShareBanner()
@@ -296,11 +297,8 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
                     .clickable {
-                        val intent = ui.pendingSvgShareIntent
                         vm.dismissSvgShareBanner()
-                        if (intent != null) {
-                            context.startActivity(Intent.createChooser(intent, "Share Vector .SVG"))
-                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Vector .SVG"))
                     }
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
@@ -370,7 +368,6 @@ fun LumaLabScreen(
 ) {
     val project by vm.project.collectAsState()
     val ui by vm.ui.collectAsState()
-    val liveTransform by vm.liveTransform.collectAsState()
     val clipboardSummary by vm.clipboardSummary.collectAsState()
     val canUndoBatchAlign by vm.canUndoBatchAlign.collectAsState()
     val context = LocalContext.current
@@ -856,7 +853,7 @@ fun LumaLabScreen(
                         isEraseLoupeActive = ui.isEraseLoupeActive,
                         onConfirmEraseLoupe = { picked -> vm.applyEraseLoupeColor(ui.eraseLoupeRuleIndex, picked) },
                         onCancelEraseLoupe = { vm.closeEraseColorLoupe() },
-                        liveTransform = liveTransform,
+                        liveTransformFlow = vm.liveTransform,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -1046,7 +1043,7 @@ fun LumaLabScreen(
                         onUpdateTransform = { x, y, sx, sy, rot, rec ->
                             vm.updateSelectedLayerTransform(x, y, sx, sy, rot, rec)
                         },
-                        liveTransform = liveTransform,
+                        liveTransformFlow = vm.liveTransform,
                         onUpdateLiveTransform = { id, x, y, sx, sy, rot, fs ->
                             vm.updateLiveTransform(id, x, y, sx, sy, rot, fs)
                         },
@@ -1736,12 +1733,19 @@ private fun MultiPageRail(
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "pageCardScale"
                     )
+                    val thumbKey = remember(p.id, p.canvasWidth, p.canvasHeight, p.background, p.layers, p.globalEffects) {
+                        listOf(p.id, p.canvasWidth, p.canvasHeight, p.background, p.layers, p.globalEffects)
+                    }
+                    val renderedThumbKeyMap = remember(project.projectId) { mutableMapOf<String, Any>() }
                     val renderThumbState by produceState<android.graphics.Bitmap?>(
                         initialValue = thumbCache[p.id],
-                        key1 = p.id,
-                        key2 = p.canvasWidth,
-                        key3 = listOf(p.canvasHeight, p.background, p.layers, p.globalEffects)
+                        key1 = thumbKey
                     ) {
+                        if (thumbCache[p.id] != null && renderedThumbKeyMap[p.id] == thumbKey) {
+                            value = thumbCache[p.id]
+                            return@produceState
+                        }
+                        delay(380)
                         val rendered = withContext(Dispatchers.Default) {
                             runCatching {
                                 val pageProj = project.copy(
@@ -1754,10 +1758,11 @@ private fun MultiPageRail(
                                     pages = currentPages,
                                     currentPageIndex = idx
                                 )
-                                CanvasRenderer.renderProjectThumbnail(pageProj, 96)
+                                CanvasRenderer.renderProjectThumbnail(pageProj, 144)
                             }.getOrNull()
                         }
                         if (rendered != null) {
+                            renderedThumbKeyMap[p.id] = thumbKey
                             thumbCache[p.id] = rendered
                             value = rendered
                         }

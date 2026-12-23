@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.3] - 2026-12-23
+
+### Added
+- **Play Store-Style Smart Delta Auto-Updater (`GitHubAutoUpdater.kt`, `DeltaApkPatcher.kt`, `UpdateDialog.kt`):** Bumped `versionCode = 3` and `versionName = "1.0.3"`, added triple-check update detection (`versionCode`, semantic tag, and `delta_manifest.json` `target_sha256` with CDN cache-busting `?t=...` + `no-cache` headers), automatic 3-attempt download retry, inline `Smart Update: X MB (Y% data saved)` badge, SHA-256 integrity status, and automatic unknown-sources permission resume.
+
+### Fixed
+- **Zero-Jump Layer Drag & Hysteresis Magnet Snap (`CanvasWorkspace.kt`):** Captured immutable `moveOriginScreen` when drag slop clears (eliminating first-frame jumps) and added `9.dp` snap-in / `13.dp` snap-out hysteresis so guide snapping never vibrates or sticks.
+- **Zero-Recomposition Live Scrubbing (`MainActivity.kt`, `BottomGlassDock.kt`, `CanvasWorkspace.kt`):** Isolated `vm.liveTransform` `StateFlow` collection away from `LumaLabScreen` root and read live transform state strictly inside `Canvas` draw/effects so drags and slider scrubs no longer trigger full-screen recompositions.
+- **Compiler Warnings & Edge-Case Bugs:** Resolved `MainActivity.kt` smart-cast warning (`Condition is always 'true'`), pruned `fontSpans`/`colorSpans` when shortening text in `LumaViewModel.updateTextContent`, preserved group visibility/lock flags in `ungroupLayer`, cleaned `multiSelectedIds` on `deleteLayer`, and fixed `OnCanvasEraseLoupeOverlay` initial positioning when `viewportSize` initializes.
+
+### Improved
+- **60fps Canvas Render Pipeline (`CanvasRenderer.kt`, `MainActivity.kt`):** Added `textLayoutCache` (`StaticLayout` LRU cache), reused scratch `Paint`/`RectF` objects in `drawTextLayerDirect` and `drawLayerWithBlend`, and debounced `MultiPageRail` background thumbnail rendering (`380ms`) with content-key skip.
+
 ## [v1.0.2] - 2026-12-23
 
 ### Added

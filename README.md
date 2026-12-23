@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `23 Dec 2026, 10:58 AM IST` | **Version:** `v1.0.2` | **APK Size:** `164.5 MB` | **SHA-256:** `f12ed6347fd8…`
+> **Last Updated:** `23 Dec 2026, 11:48 AM IST` | **Version:** `v1.0.3` | **APK Size:** `163.6 MB` | **SHA-256:** `1494a259a92a…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -38,7 +38,7 @@
 </div>
 
 > [!TIP]
-> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.2.apk` and verify it against `checksums.sha256`.
+> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.3.apk` and verify it against `checksums.sha256`.
 
 ---
 
@@ -55,8 +55,9 @@ Most mobile design apps lock pro-grade typography, vector paths, and layered exp
 <a name="features"></a>
 ## Key Features & Latest Fixes
 
+- **Play Store-Style Smart Delta Auto-Updater (`GitHubAutoUpdater.kt` + `DeltaApkPatcher.kt` + `delta_manifest.json`):** Triple-check update detection (`versionCode`, semantic tag, and `delta_manifest.json` SHA-256 with CDN cache-busting), automatic 3-attempt download retry, inline unknown-sources install permission resume, and Play Store-style incremental `LPD1` `.lpatch` updates (~3–5 MB from `v1.0.2` instead of full ~165 MB APK) with SHA-256 verification and automatic full-APK fallback.
+- **60fps Zero-Jump Drag & Rendering Engine (`CanvasWorkspace.kt` + `CanvasRenderer.kt`):** Locked drag baseline (eliminates initial slop jumps), smooth hysteresis magnet snap (zero guide jitter), `StateFlow`-isolated zero-recomposition live drag & slider scrubbing, `StaticLayout` LRU caching, visual-only `LruCache` bitmap reuse, `saveLayer` bypass on opaque `Normal` layers, and debounced background page thumbnails.
 - **Top-Left Anchored Resizing (PixelLab-Exact):** Fixed top-left corner anchoring across all layers (`TextLayer`, `ImageLayer`, `ShapeLayer`, stickers, `ArrowLayer`, `BezierLayer`, `DrawingLayer`, `VectorLayer`, and `GroupLayer`), signed flip-scale preservation (`scaleX < 0` / `scaleY < 0`), zero-drift `TEXT_SIZE` (`size`) and `LAYER_SIZE` (`Rel Size`) sliders, opposite-corner/edge anchoring on canvas handles, and baseline-locked Multi-Select Batch `Rel Size` (`batchScaleToFactor`).
-- **Smart Delta Patch Auto-Updater (`DeltaApkPatcher.kt` + `delta_manifest.json`):** Play Store-style `LPD1` ZIP-aware incremental `.lpatch` updates downloading only changed MBs (~4–19 MB instead of the full ~165 MB APK), with SHA-256 verification and automatic full-APK fallback.
 - **Multilingual In-App Update Dialog (`UpdateDialog.kt`):** Supports **English, Malayalam, Arabic (RTL), and Hindi** release notes with language selector pills and clickable developer support actions (`+91 6238986403` — WhatsApp, Telegram, Call).
 - **12-Button Dual Batch Alignment (`Rel Pos`):** Vertically scrollable panel combining top 6 Canva-style **Align Elements (Selection)** buttons with bottom 6 PixelLab-style **Align to Page (Canvas)** buttons under clear subheadings, plus single-tap Undo.
 - **Multi-Page Manager:** Adding a page via `+` always creates a truly blank white page (separate from Duplicate Page), with smooth long-press drag-and-drop page reordering and stable `pageId`-keyed thumbnails.
@@ -139,32 +140,32 @@ flowchart TD
 ## Getting Started & Download
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.2%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/LumaLab-v1.0.3.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.3%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 Release Assets (`v1.0.2`)
+### 📦 Release Assets (`v1.0.3`)
 
 | Asset | Size | Direct Download |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.2.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/LumaLab-v1.0.2.apk) |
-| ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta Patches) | ~4–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 📋 **`delta_manifest.json`** (Patch Manifest) | ~2 KB | [⬇️ Download Manifest](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/delta_manifest.json) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Download Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.2/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ Download ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.2.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ Download TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.2.tar.gz) |
+| 📱 **`LumaLab-v1.0.3.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/LumaLab-v1.0.3.apk) |
+| ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta Patches) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
+| 📋 **`delta_manifest.json`** (Patch Manifest) | ~2 KB | [⬇️ Download Manifest](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/delta_manifest.json) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Download Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ Download ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.3.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ Download TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.3.tar.gz) |
 
 > **Auto-Update:** Existing `v1.0.x` installs automatically check [GitHub Releases](https://github.com/shamil-ai/LumaLab/releases/latest) via `UpdateDialog.kt`, verify SHA-256, and apply `LPD1` Smart Delta `.lpatch` updates when available (with automatic full-APK fallback).  
 > **Need a new feature or update?** Contact developer support on **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403)).
 
 1. Open the [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) section on GitHub.
-2. Download **`LumaLab-v1.0.2.apk`** (and optionally `checksums.sha256` to verify integrity).
+2. Download **`LumaLab-v1.0.3.apk`** (and optionally `checksums.sha256` to verify integrity).
 3. Verify the checksum (optional):
    ```bash
    sha256sum -c checksums.sha256
    ```
-4. Install `LumaLab-v1.0.2.apk` on your Android (`arm64-v8a`) device.
+4. Install `LumaLab-v1.0.3.apk` on your Android (`arm64-v8a`) device.
 5. *(Optional)* Grant **All Files Access** inside the app when prompted to browse existing `.plp`, `.psd`, `.ai`, `.svg` projects and custom fonts under `LumaLab/`.
 
 ---
@@ -178,7 +179,7 @@ flowchart TD
 | **Offline OCR (`tessdata`)** | Trained language data for offline text recognition | ~11 MB |
 | **3D, Stickers & Pro Overlays** | 2048px frames, dividers, flares, halftones, light leaks, 3D materials, text styles & thumbnails | ~30 MB |
 | **Studio Backgrounds & Presets** | Lossless dithered studio backdrops & starter `.lb` templates | ~5 MB |
-| **Total Debug APK / Installed** | Packaged `LumaLab-v1.0.2.apk` / Extracted on-device footprint | **~165 MB APK / ~210 MB installed** |
+| **Total Debug APK / Installed** | Packaged `LumaLab-v1.0.3.apk` / Extracted on-device footprint | **~165 MB APK / ~210 MB installed** |
 
 ---
 

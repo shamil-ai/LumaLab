@@ -34,7 +34,7 @@
 </div>
 
 > [!TIP]
-> **انسٹال کرنے کے لیے تیار ہیں؟** `LumaLab-v1.0.1.apk` ڈاؤن لوڈ کرنے اور `checksums.sha256` سے تصدیق کرنے کے لیے براہِ راست [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) پر جائیں۔
+> **انسٹال کرنے کے لیے تیار ہیں؟** `LumaLab-v1.0.3.apk` ڈاؤن لوڈ کرنے اور `checksums.sha256` سے تصدیق کرنے کے لیے براہِ راست [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) پر جائیں۔
 
 ---
 
@@ -53,6 +53,7 @@
 <a name="features"></a>
 ## اہم خصوصیات
 
+- **Play Store اسٹائل اسمارٹ ڈیلٹا آٹو اپڈیٹر اور 60fps انجن (`v1.0.3`):** ان ایپ اسمارٹ `.lpatch` اپ ڈیٹس (~3–5 MB)، زیرو جمپ ڈریگ اور ہسٹیریسس میگنیٹ اسنیپ، ٹاپ لیفٹ اینکرڈ ری سائزنگ، 12 بٹن ڈوئل الائن، 8K پرو ایکسپورٹ، ٹاپ بار کاپی/پیسٹ، ملٹی فونٹ اسپینز، گروپ/مرج اور `+` پر خالی صفحہ۔
 - **ملٹی فارمیٹ پروجیکٹ براؤزر:** فارمیٹ فلٹر ٹیبز اور تیز رفتار `RGB_565` تھمب نیل کیشنگ کے ساتھ `.lb`، `.plp`، `.psd`، `.psb`، `.ai`، `.eps` اور `.svg` فائلوں کو سپورٹ کرنے والا یکجا ورک اسپیس براؤزر۔
 - **شیپ ایڈیٹر اور 3 اسٹیٹ بیزیئر پین ٹول:** آزاد فل/اسٹروک اوپیسٹی، کھوکھلی شکلیں (hollow shapes)، گریڈیئنٹس، بلر/گلو والا پیرامیٹرک شیپ ایڈیٹر، اور ایک انٹرایکٹو بیزیئر پین ٹول جو Convert Point ٹیپ یا Direct Select ڈبل ٹیپ کے ذریعے **3 اسٹیٹ نوڈ سائیکل** (**شارپ کارنر ← ہموار متوازن کرو ← آزاد/بروکن کارنر**) فراہم کرتا ہے۔
 - **ٹائپوگرافی اور میگزین ٹیکسٹ ریپ:** کسٹم فونٹ لائبریری (`★` فیورٹس، `MY FONTS`، `RECENT`)، انڈک/ملیالم گریفیم کلسٹر سیف اور RTL عربی/اردو سیف لائن بریکنگ، کروڈ ٹیکسٹ، 3D ایکسٹروژن اور تصاویر و اشکال کے گرد لائیو آبجیکٹ اویئر میگزین ٹیکسٹ ریپ۔
@@ -134,22 +135,25 @@ flowchart TD
 ## آغاز اور ڈاؤن لوڈ
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/LumaLab-v1.0.1.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.1%20APK%20(128%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/LumaLab-v1.0.3.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.3%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 ریلیز اثاثے (`v1.0.1`)
+### 📦 ریلیز اثاثے (`v1.0.3`)
 
 | فائل | سائز | براہِ راست ڈاؤن لوڈ |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.1.apk`** (`arm64-v8a`) | 128 MB | [⬇️ APK ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/LumaLab-v1.0.1.apk) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.1/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.1.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.1.tar.gz) |
+| 📱 **`LumaLab-v1.0.3.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/LumaLab-v1.0.3.apk) |
+| ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1`) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.3/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.3.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.3.tar.gz) |
+
+> **مدد یا نئی اپ ڈیٹس کے لیے رابطہ کریں:** **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403))
 
 1. GitHub پر [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) سیکشن کھولیں۔
-2. **`LumaLab-v1.0.1.apk`** ڈاؤن لوڈ کریں (اور فائل کی درستگی کی تصدیق کے لیے اختیاری طور پر `checksums.sha256` ڈاؤن لوڈ کریں)۔
+2. **`LumaLab-v1.0.3.apk`** ڈاؤن لوڈ کریں (اور فائل کی درستگی کی تصدیق کے لیے اختیاری طور پر `checksums.sha256` ڈاؤن لوڈ کریں)۔
 3. چیک سم کی تصدیق کریں (اختیاری):
 
 </div>
@@ -160,7 +164,7 @@ sha256sum -c checksums.sha256
 
 <div dir="rtl">
 
-4. اپنے اینڈرائیڈ (`arm64-v8a`) ڈیوائس پر `LumaLab-v1.0.1.apk` انسٹال کریں۔
+4. اپنے اینڈرائیڈ (`arm64-v8a`) ڈیوائس پر `LumaLab-v1.0.3.apk` انسٹال کریں۔
 5. *(اختیاری)* `LumaLab/` کے تحت موجودہ `.plp`، `.psd`، `.ai`، `.svg` پروجیکٹس اور کسٹم فونٹس براؤز کرنے کے لیے پوچھے جانے پر ایپ کے اندر **All Files Access** کی اجازت دیں۔
 
 ---
@@ -174,7 +178,7 @@ sha256sum -c checksums.sha256
 | **آف لائن OCR (`tessdata`)** | آف لائن ٹیکسٹ پہچان کے لیے تربیت یافتہ لسانی ڈیٹا | ~11 MB |
 | **3D، اسٹیکرز اور پرو اوورلیز** | 2048px فریمز، ڈیوائیڈرز، فلیئرز، ہاف ٹونز، لائٹ لیکس، 3D میٹریلز، ٹیکسٹ اسٹائلز اور تھمب نیلز | ~30 MB |
 | **اسٹوڈیو بیک گراؤنڈز اور پری سیٹس** | لاس لیس ڈتھرڈ اسٹوڈیو بیک ڈراپس اور اسٹارٹر `.lb` ٹیمپلیٹس | ~5 MB |
-| **کل ڈیبگ APK / انسٹال شدہ** | پیکجڈ `LumaLab-v1.0.1.apk` / ڈیوائس پر انسٹال ہونے کے بعد حجم | **~128 MB APK / ~170 MB انسٹال شدہ** |
+| **کل ڈیبگ APK / انسٹال شدہ** | پیکجڈ `LumaLab-v1.0.3.apk` / ڈیوائس پر انسٹال ہونے کے بعد حجم | **~165 MB APK / ~210 MB انسٹال شدہ** |
 
 ---
 

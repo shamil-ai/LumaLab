@@ -48,7 +48,8 @@ data class GitHubReleaseUpdate(
     val patchSizeBytes: Long = 0L,
     val patchSha256: String = "",
     val targetApkSha256: String = remoteSha256,
-    val deltaManifestUrl: String = ""
+    val deltaManifestUrl: String = "",
+    val remoteVersionCode: Int = 0
 ) {
     val remoteKey: String
         get() = "${assetId}_${remoteSha256.ifBlank { "${assetSizeBytes}_$updatedAtEpochMs" }}"
@@ -219,29 +220,35 @@ object GitHubAutoUpdater {
                     .apply()
             }
 
-            val releaseCandidate = fetchNewestReleaseWithApk()
+            val rawCandidate = fetchNewestReleaseWithApk()
                 ?: return@withContext UpdateCheckResult.UpToDate
 
             val localSha256 = getOrComputeInstalledApkSha256(context, currentPkgTime)
-            val remoteSha = releaseCandidate.remoteSha256
+            val enrichedCandidate = resolveDeltaPatchCandidate(
+                candidate = rawCandidate,
+                localSha256 = localSha256
+            )
+            val effectiveTargetSha = enrichedCandidate.targetApkSha256.ifBlank { enrichedCandidate.remoteSha256 }
 
-            val shouldPrompt = if (remoteSha.isNotBlank() && localSha256.isNotBlank()) {
-                if (remoteSha.equals(localSha256, ignoreCase = true)) {
+            val shouldPrompt = if (effectiveTargetSha.isNotBlank() && localSha256.isNotBlank()) {
+                if (effectiveTargetSha.equals(localSha256, ignoreCase = true)) {
                     false
                 } else {
-                    isRemoteTagNewer(releaseCandidate.tagName, BuildConfig.VERSION_NAME) ||
-                        releaseCandidate.updatedAtEpochMs >= (BuildConfig.BUILD_TIME_UTC - 300_000L)
+                    (enrichedCandidate.remoteVersionCode > BuildConfig.VERSION_CODE) ||
+                        isRemoteTagNewer(enrichedCandidate.tagName, BuildConfig.VERSION_NAME) ||
+                        !isRemoteTagNewer(BuildConfig.VERSION_NAME, enrichedCandidate.tagName)
                 }
             } else {
                 val installedAssetId = prefs.getLong(KEY_INSTALLED_ASSET_ID, -1L)
                 val installedAssetSize = prefs.getLong(KEY_INSTALLED_ASSET_SIZE, -1L)
-                val sameAsset = installedAssetId == releaseCandidate.assetId &&
-                    installedAssetSize == releaseCandidate.assetSizeBytes
+                val sameAsset = installedAssetId == enrichedCandidate.assetId &&
+                    installedAssetSize == enrichedCandidate.assetSizeBytes
                 if (sameAsset) {
                     false
                 } else {
-                    isRemoteTagNewer(releaseCandidate.tagName, BuildConfig.VERSION_NAME) ||
-                        releaseCandidate.updatedAtEpochMs > (BuildConfig.BUILD_TIME_UTC + 600_000L)
+                    (enrichedCandidate.remoteVersionCode > BuildConfig.VERSION_CODE) ||
+                        isRemoteTagNewer(enrichedCandidate.tagName, BuildConfig.VERSION_NAME) ||
+                        enrichedCandidate.updatedAtEpochMs > (BuildConfig.BUILD_TIME_UTC + 600_000L)
                 }
             }
 
@@ -253,17 +260,12 @@ object GitHubAutoUpdater {
                 val snoozedKey = prefs.getString(KEY_SNOOZED_KEY, null)
                 val snoozedAt = prefs.getLong(KEY_SNOOZED_AT, 0L)
                 val elapsed = System.currentTimeMillis() - snoozedAt
-                if (snoozedKey == releaseCandidate.remoteKey &&
+                if (snoozedKey == enrichedCandidate.remoteKey &&
                     elapsed in 0L until SNOOZE_DURATION_MS
                 ) {
                     return@withContext UpdateCheckResult.UpToDate
                 }
             }
-
-            val enrichedCandidate = resolveDeltaPatchCandidate(
-                candidate = releaseCandidate,
-                localSha256 = localSha256
-            )
 
             UpdateCheckResult.UpdateAvailable(enrichedCandidate)
         }.getOrElse { err ->
@@ -307,7 +309,7 @@ object GitHubAutoUpdater {
                     ?: throw IllegalStateException("Cannot resolve installed APK path")
                 val targetSha = update.targetApkSha256.ifBlank { update.remoteSha256 }
 
-                onProgress(ApkDownloadProgress(0L, update.assetSizeBytes, "Applying smart patch..."))
+                onProgress(ApkDownloadProgress(0L, update.assetSizeBytes, "Applying Smart Patch..."))
                 val patchRes = DeltaApkPatcher.applyPatch(
                     oldApkFile = File(oldApkPath),
                     patchFile = patchTmp,
@@ -319,11 +321,12 @@ object GitHubAutoUpdater {
                         ApkDownloadProgress(
                             downloadedBytes = (frac * update.assetSizeBytes).toLong(),
                             totalBytes = update.assetSizeBytes,
-                            statusText = "Applying smart patch..."
+                            statusText = if (frac >= 0.96f) "Verifying integrity..." else "Applying Smart Patch..."
                         )
                     )
                 }
 
+                onProgress(ApkDownloadProgress(update.assetSizeBytes, update.assetSizeBytes, "Verifying integrity..."))
                 patchRes.getOrThrow()
                 if (finalFile.exists()) finalFile.delete()
                 if (!patchedTmp.renameTo(finalFile)) {
@@ -360,6 +363,7 @@ object GitHubAutoUpdater {
 
             val expectedSha = update.targetApkSha256.ifBlank { update.remoteSha256 }
             if (expectedSha.isNotBlank()) {
+                onProgress(ApkDownloadProgress(tempFile.length(), tempFile.length(), "Verifying integrity..."))
                 val actualSha = computeFileSha256(tempFile)
                 if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                     tempFile.delete()
@@ -392,59 +396,94 @@ object GitHubAutoUpdater {
         statusLabel: String,
         onProgress: (ApkDownloadProgress) -> Unit
     ) {
-        val conn = openFollowingRedirects(
-            urlStr = urlStr,
-            acceptHeader = "application/octet-stream"
-        )
-        try {
-            val status = conn.responseCode
-            if (status !in 200..299) {
-                throw IllegalStateException("Download failed (HTTP $status)")
-            }
-            val contentLength = conn.contentLengthLong.let {
-                if (it > 0L) it else expectedSize
-            }
-
-            var downloaded = 0L
-            var lastReportTime = 0L
-            val buf = ByteArray(16 * 1024)
-            BufferedInputStream(conn.inputStream).use { input ->
-                FileOutputStream(outFile).use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastReportTime >= 60L || (contentLength > 0 && downloaded >= contentLength)) {
-                            lastReportTime = now
-                            onProgress(ApkDownloadProgress(downloaded, contentLength, statusLabel))
-                        }
-                    }
-                    output.flush()
+        val maxAttempts = 3
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            currentCoroutineContext().ensureActive()
+            if (outFile.exists()) outFile.delete()
+            val conn = try {
+                openFollowingRedirects(
+                    urlStr = urlStr,
+                    acceptHeader = "application/octet-stream"
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt < maxAttempts) {
+                    kotlinx.coroutines.delay(1200L * attempt)
+                    continue
                 }
+                throw t
             }
-            onProgress(ApkDownloadProgress(downloaded, contentLength, statusLabel))
-        } finally {
-            conn.disconnect()
+            try {
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    throw IllegalStateException("Download failed (HTTP $status)")
+                }
+                val contentLength = conn.contentLengthLong.let {
+                    if (it > 0L) it else expectedSize
+                }
+
+                var downloaded = 0L
+                var lastReportTime = 0L
+                val buf = ByteArray(16 * 1024)
+                BufferedInputStream(conn.inputStream).use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportTime >= 60L || (contentLength > 0 && downloaded >= contentLength)) {
+                                lastReportTime = now
+                                onProgress(ApkDownloadProgress(downloaded, contentLength, statusLabel))
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(ApkDownloadProgress(downloaded, contentLength, statusLabel))
+                return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                if (outFile.exists()) outFile.delete()
+                if (attempt < maxAttempts) {
+                    kotlinx.coroutines.delay(1200L * attempt)
+                }
+            } finally {
+                conn.disconnect()
+            }
         }
+        throw lastError ?: IllegalStateException("Download failed")
     }
 
     private fun resolveDeltaPatchCandidate(
         candidate: GitHubReleaseUpdate,
         localSha256: String
     ): GitHubReleaseUpdate {
-        if (candidate.deltaManifestUrl.isBlank() || localSha256.isBlank()) return candidate
+        if (candidate.deltaManifestUrl.isBlank()) return candidate
         return runCatching {
-            val jsonStr = fetchPlainText(candidate.deltaManifestUrl) ?: return candidate
+            val jsonStr = fetchPlainText(appendCacheBuster(candidate.deltaManifestUrl)) ?: return candidate
             val manifest = JSONObject(jsonStr)
             val targetSha = manifest.optString("target_sha256", "").trim().ifBlank { candidate.remoteSha256 }
             val fullSize = manifest.optLong("target_size", candidate.assetSizeBytes)
                 .let { if (it > 0L) it else candidate.assetSizeBytes }
-            if (targetSha.equals(localSha256, ignoreCase = true)) return candidate
+            val remoteVCode = manifest.optInt("version_code", candidate.remoteVersionCode)
+            val baseCandidate = candidate.copy(
+                targetApkSha256 = targetSha,
+                assetSizeBytes = fullSize,
+                remoteVersionCode = remoteVCode
+            )
+            if (localSha256.isBlank() || targetSha.equals(localSha256, ignoreCase = true)) {
+                return baseCandidate
+            }
 
-            val patches = manifest.optJSONArray("patches") ?: return candidate
+            val patches = manifest.optJSONArray("patches") ?: return baseCandidate
             val maxWorthwhileSize = (fullSize * 0.75).toLong()
             for (i in 0 until patches.length()) {
                 val p = patches.optJSONObject(i) ?: continue
@@ -456,41 +495,65 @@ object GitHubAutoUpdater {
                     patchSize in 1L until maxWorthwhileSize &&
                     patchUrl.isNotBlank()
                 ) {
-                    return candidate.copy(
+                    return baseCandidate.copy(
                         downloadUrl = patchUrl,
                         fullApkUrl = candidate.downloadUrl,
                         isDeltaPatch = true,
                         patchDownloadUrl = patchUrl,
                         patchSizeBytes = patchSize,
-                        patchSha256 = patchSha,
-                        targetApkSha256 = targetSha
+                        patchSha256 = patchSha
                     )
                 }
             }
-            candidate
+            baseCandidate
         }.getOrDefault(candidate)
     }
 
+    private fun appendCacheBuster(urlStr: String): String {
+        val sep = if ('?' in urlStr) '&' else '?'
+        return "${urlStr}${sep}t=${System.currentTimeMillis()}"
+    }
+
     private fun fetchNewestReleaseWithApk(): GitHubReleaseUpdate? {
-        val listUrl = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=5"
+        val latestUrl = appendCacheBuster("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest")
+        val latestBody = fetchJsonText(latestUrl)
+        val latestParsed = latestBody?.let {
+            runCatching { JSONObject(it) }.getOrNull()?.let(::parseReleaseWithApk)
+        }
+
+        val listUrl = appendCacheBuster("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=5")
         val listJson = fetchJsonText(listUrl)
+        var bestFromList: GitHubReleaseUpdate? = null
         if (!listJson.isNullOrBlank()) {
             val arr = runCatching { JSONArray(listJson) }.getOrNull()
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    parseReleaseWithApk(obj)?.let { return it }
+                    val parsed = parseReleaseWithApk(obj) ?: continue
+                    if (bestFromList == null ||
+                        isRemoteTagNewer(parsed.tagName, bestFromList.tagName) ||
+                        (parsed.tagName == bestFromList.tagName && parsed.updatedAtEpochMs > bestFromList.updatedAtEpochMs)
+                    ) {
+                        bestFromList = parsed
+                    }
                 }
             }
         }
 
+        if (latestParsed != null && bestFromList != null) {
+            return if (isRemoteTagNewer(bestFromList.tagName, latestParsed.tagName) ||
+                (bestFromList.tagName == latestParsed.tagName && bestFromList.updatedAtEpochMs > latestParsed.updatedAtEpochMs)
+            ) bestFromList else latestParsed
+        }
+        if (latestParsed != null) return latestParsed
+        if (bestFromList != null) return bestFromList
+
         val fallbackUrls = listOf(
-            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest",
-            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.2",
-            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.1"
+            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.3",
+            "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/tags/v1.0.2"
         )
         for (url in fallbackUrls) {
-            val body = fetchJsonText(url) ?: continue
+            val body = fetchJsonText(appendCacheBuster(url)) ?: continue
             val obj = runCatching { JSONObject(body) }.getOrNull() ?: continue
             parseReleaseWithApk(obj)?.let { return it }
         }
@@ -564,7 +627,7 @@ object GitHubAutoUpdater {
     }
 
     private fun fetchSha256FromChecksumsFile(url: String, apkName: String): String {
-        val text = fetchPlainText(url) ?: return ""
+        val text = fetchPlainText(appendCacheBuster(url)) ?: return ""
         var singleHex = ""
         var count = 0
         for (rawLine in text.lineSequence()) {

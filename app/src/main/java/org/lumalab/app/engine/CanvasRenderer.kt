@@ -78,12 +78,14 @@ object CanvasRenderer {
         ) {
             textHeightCache.evictAll()
             textTightBoundsCache.evictAll()
+            textLayoutCache.evictAll()
             shapePathCache.evictAll()
             svgPathCache.evictAll()
             lastImageCompositeByLayerId.clear()
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             textHeightCache.trimToSize(128)
             textTightBoundsCache.trimToSize(128)
+            textLayoutCache.trimToSize(48)
             shapePathCache.trimToSize(48)
             svgPathCache.trimToSize(64)
         }
@@ -968,13 +970,17 @@ object CanvasRenderer {
         }
         val nativeBlend = BlendModeEngine.toNativeBlendMode(layer.blendMode)
         if (nativeBlend != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+            val blendPaint = scratch.paint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
                 blendMode = nativeBlend
             }
             val sc = canvas.saveLayer(0f, 0f, canvasW, canvasH, blendPaint)
             try {
                 drawLayer(canvas, layer, bitmapMaxDim, synchronous)
             } finally {
+                blendPaint.blendMode = null
                 canvas.restoreToCount(sc)
             }
         } else {
@@ -1610,6 +1616,7 @@ object CanvasRenderer {
 
     private val textHeightCache = LruCache<String, Float>(512)
     private val textTightBoundsCache = LruCache<String, RectF>(512)
+    private val textLayoutCache = LruCache<String, StaticLayout>(128)
     @Volatile private var lastObservedFontRev: Int = -1
 
     private fun syncFontRevisionCaches() {
@@ -1618,6 +1625,7 @@ object CanvasRenderer {
             lastObservedFontRev = rev
             textHeightCache.evictAll()
             textTightBoundsCache.evictAll()
+            textLayoutCache.evictAll()
         }
     }
 
@@ -3310,13 +3318,17 @@ object CanvasRenderer {
             Layout.HYPHENATION_FREQUENCY_NONE
         }
         val hw = layer.width / 2f
-        val tempLayout = StaticLayout.Builder.obtain(spannable, 0, len, AndroidTextPaint(fillPaint), availW)
+        val layoutCacheKey = "${textMeasureCacheKey(layer, includeBoxAlign = false)}|$availW|${layer.fontSpans.hashCode()}"
+        val tempLayout = textLayoutCache.get(layoutCacheKey) ?: StaticLayout.Builder.obtain(
+            SpannableString(spannable), 0, len, AndroidTextPaint(fillPaint), availW
+        )
             .setAlignment(layoutAlign)
             .setLineSpacing(0f, effLeading)
             .setTextDirection(dirHeuristic)
             .setIncludePad(true)
             .setHyphenationFrequency(hyphFreq)
             .build()
+            .also { textLayoutCache.put(layoutCacheKey, it) }
         val unscaledHeight = tempLayout.height.toFloat().coerceAtLeast(lineHeight)
         val scaledContentH = unscaledHeight * vScale
         val boxH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
@@ -3352,8 +3364,12 @@ object CanvasRenderer {
             val bgTop = contentTopY - padT
             val bgBottom = contentTopY + totalHeight + padB
             if (bgRight > bgLeft + 0.5f && bgBottom > bgTop + 0.5f) {
-                val bgRect = RectF(bgLeft, bgTop, bgRight, bgBottom)
-                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val scratchBg = scratchDraw.get() ?: ScratchDrawObjects()
+                val bgRect = scratchBg.rectF2.apply { set(bgLeft, bgTop, bgRight, bgBottom) }
+                val bgPaint = scratchBg.fillPaint.apply {
+                    reset()
+                    flags = Paint.ANTI_ALIAS_FLAG
+                    style = Paint.Style.FILL
                     if (layer.textBgGradient != null) {
                         shader = buildGradientShader(layer.textBgGradient, bgLeft, bgTop, bgRight, bgBottom)
                     } else {
@@ -3363,6 +3379,7 @@ object CanvasRenderer {
                 val maxBgR = (minOf(bgRect.width(), bgRect.height()) / 2f).coerceAtLeast(0f)
                 val safeBgRadius = layer.textBgRadius.finiteOr(0f).coerceIn(0f, maxBgR)
                 canvas.drawRoundRect(bgRect, safeBgRadius, safeBgRadius, bgPaint)
+                bgPaint.shader = null
             }
         }
 

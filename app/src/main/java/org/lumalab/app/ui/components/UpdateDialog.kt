@@ -178,6 +178,17 @@ fun UpdateDialog(
                                 fontSize = 11.sp
                             )
                         }
+                        val dlBadgeText = if (update.isDeltaPatch && update.patchSizeBytes > 0L) {
+                            "Smart Update: $sizeMb ($savedPct% data saved)"
+                        } else {
+                            "Full Update: $sizeMb"
+                        }
+                        Text(
+                            text = dlBadgeText,
+                            color = if (update.isDeltaPatch) Color(0xFF86EFAC) else Color(0xFFCBD5E1),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
 
                         // Language selector pills (All | മലയാളം | English | العربية | हिन्दी)
                         Row(
@@ -265,6 +276,7 @@ fun UpdateDialog(
                     val p = mode.progress
                     val pct = (p.fraction * 100f).toInt().coerceIn(0, 100)
                     val isApplyingPatch = p.statusText.contains("patch", ignoreCase = true) && p.statusText.contains("Applying", ignoreCase = true)
+                    val isVerifying = p.statusText.contains("Verifying", ignoreCase = true)
                     val dlMb = String.format(Locale.US, "%.1f", p.downloadedBytes / (1024f * 1024f))
                     val totMb = if (p.totalBytes > 0L) {
                         String.format(Locale.US, "%.1f MB", p.totalBytes / (1024f * 1024f))
@@ -291,7 +303,11 @@ fun UpdateDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = if (isApplyingPatch) "Reconstructing APK locally..." else "$dlMb MB / $totMb",
+                                text = when {
+                                    isVerifying -> "Checking SHA-256 checksum..."
+                                    isApplyingPatch -> "Reconstructing APK locally..."
+                                    else -> "$dlMb MB / $totMb"
+                                },
                                 color = Color(0xFF94A3B8),
                                 fontSize = 11.5.sp
                             )

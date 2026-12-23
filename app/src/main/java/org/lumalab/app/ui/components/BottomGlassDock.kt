@@ -151,6 +151,7 @@ fun BottomGlassDock(
     onUpdateImage: (recordHistory: Boolean, (ImageLayer) -> ImageLayer) -> Unit,
     onUpdateTransform: (x: Float?, y: Float?, scaleX: Float?, scaleY: Float?, rotation: Float?, recordHistory: Boolean) -> Unit,
     liveTransform: LiveTransformPreview? = null,
+    liveTransformFlow: kotlinx.coroutines.flow.StateFlow<LiveTransformPreview?>? = null,
     onUpdateLiveTransform: (layerId: String, x: Float, y: Float, scaleX: Float, scaleY: Float, rotation: Float, pendingTextFontSize: Float?) -> Unit = { _, _, _, _, _, _, _ -> },
     onCommitLiveTransform: () -> Unit = {},
     onDuplicateSelected: () -> Unit,
@@ -442,6 +443,7 @@ fun BottomGlassDock(
                                 onAddStickerItem = onAddStickerItem,
                                 onUpdateTransform = onUpdateTransform,
                                 liveTransform = liveTransform,
+                                liveTransformFlow = liveTransformFlow,
                                 onUpdateLiveTransform = onUpdateLiveTransform,
                                 onCommitLiveTransform = onCommitLiveTransform,
                                 onAlignRelative = onAlignRelative,
@@ -2205,6 +2207,7 @@ private fun ToolParameterContent(
     onAddStickerItem: (AssetMediaItem) -> Unit,
     onUpdateTransform: (Float?, Float?, Float?, Float?, Float?, Boolean) -> Unit,
     liveTransform: LiveTransformPreview? = null,
+    liveTransformFlow: kotlinx.coroutines.flow.StateFlow<LiveTransformPreview?>? = null,
     onUpdateLiveTransform: (String, Float, Float, Float, Float, Float, Float?) -> Unit = { _, _, _, _, _, _, _ -> },
     onCommitLiveTransform: () -> Unit = {},
     onAlignRelative: (Float?, Float?, Int) -> Unit,
@@ -2283,7 +2286,8 @@ private fun ToolParameterContent(
             }
         }
         ToolKey.TEXT_SIZE -> if (textLayer != null) {
-            val live = liveTransform?.takeIf { it.layerId == textLayer.id }
+            val flowLive by (liveTransformFlow?.collectAsState() ?: remember { mutableStateOf(null) })
+            val live = (flowLive ?: liveTransform)?.takeIf { it.layerId == textLayer.id }
             val effFs = live?.pendingTextFontSize ?: textLayer.fontSize
             val isSliderIdle = live == null
             val maxSliderFs = remember(textLayer.id, isSliderIdle) { maxOf(1000f, textLayer.fontSize * 1.5f) }
@@ -2824,8 +2828,10 @@ private fun ToolParameterContent(
             }
         }
         ToolKey.TEXT_ROTATE, ToolKey.LAYER_ROTATE -> if (selected != null) {
+            val flowLive by (liveTransformFlow?.collectAsState() ?: remember { mutableStateOf(null) })
+            val curLive = flowLive ?: liveTransform
             if (selected !is GroupLayer) {
-                val live = liveTransform?.takeIf { it.layerId == selected.id }
+                val live = curLive?.takeIf { it.layerId == selected.id }
                 val effRot = live?.rotation ?: selected.rotation
                 PixelLabSlider("angle", effRot, -180f..180f, "${effRot.roundToInt()}°", resetValue = 0f, onValueChangeFinished = onCommitLiveTransform) { deg ->
                     onUpdateLiveTransform(selected.id, selected.x, selected.y, selected.scaleX, selected.scaleY, deg, null)
@@ -3465,7 +3471,8 @@ private fun ToolParameterContent(
             val baseH = (if (selected is TextLayer) maxOf(selected.height, CanvasRenderer.measureTextLayerHeight(selected)) else selected.height).coerceAtLeast(1f)
             val signX = if (selected.scaleX < 0f) -1f else 1f
             val signY = if (selected.scaleY < 0f) -1f else 1f
-            val live = liveTransform?.takeIf { it.layerId == selected.id }
+            val flowLive by (liveTransformFlow?.collectAsState() ?: remember { mutableStateOf(null) })
+            val live = (flowLive ?: liveTransform)?.takeIf { it.layerId == selected.id }
             val effScaleX = live?.scaleX ?: selected.scaleX
             val effScaleY = live?.scaleY ?: selected.scaleY
             val curWPct = ((baseW * abs(effScaleX)) / cw * 100f).coerceAtLeast(1f)

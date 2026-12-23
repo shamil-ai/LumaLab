@@ -176,6 +176,7 @@ fun CanvasWorkspace(
     onConfirmEraseLoupe: (Int) -> Unit = {},
     onCancelEraseLoupe: () -> Unit = {},
     liveTransform: LiveTransformPreview? = null,
+    liveTransformFlow: kotlinx.coroutines.flow.StateFlow<LiveTransformPreview?>? = null,
     modifier: Modifier = Modifier
 ) {
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -630,97 +631,123 @@ fun CanvasWorkspace(
         }
     }
 
-    val sliderLive = liveTransform?.takeIf { liveGestureLayerId == null }
-    val currentSliderLive by rememberUpdatedState(sliderLive)
-    var prevSliderLive by remember(project.projectId) { mutableStateOf<LiveTransformPreview?>(null) }
+    // Read strictly inside draw/effects so slider scrubs trigger 0 recompositions of CanvasWorkspace
+    var sliderLiveState by remember(project.projectId) { mutableStateOf<LiveTransformPreview?>(null) }
+    val currentDragCacheContentKey by rememberUpdatedState(dragCacheContentKey)
 
-    LaunchedEffect(sliderLive?.layerId) {
-        val targetId = sliderLive?.layerId ?: return@LaunchedEffect
-        dragCacheUnavailable = false
-        val warm = preparedDragCache
-        if (warm != null && warm.layerId == targetId && warm.contentKey == dragCacheContentKey &&
-            !warm.belowBitmap.isRecycled && !warm.aboveBitmap.isRecycled && !warm.activeBitmap.isRecycled
-        ) {
-            dragCache = warm
-            return@LaunchedEffect
-        }
+    fun finalizeSliderSnapshot(prev: LiveTransformPreview) {
         dragCacheBuildJob?.cancel()
-        val projSnap = project
-        val ckSnap = dragCacheContentKey
-        dragCacheBuildJob = scope.launch {
-            val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                runCatching {
-                    val sel = projSnap.layers.firstOrNull { it.id == targetId }
-                    val cap = if (BitmapUtils.isLowRamDevice) {
-                        if (sel is TextLayer) 1080 else 960
-                    } else {
-                        if (sel is TextLayer) 1440 else 1080
-                    }
-                    CanvasRenderer.buildThreeTierDragCache(projSnap, targetId, cap, contentKey = ckSnap)
-                }.getOrNull()
+        val activeCacheToDispose = dragCache ?: preparedDragCache?.takeIf { it.layerId == prev.layerId }
+        val prepCacheToDispose = preparedDragCache
+        if (activeCacheToDispose != null &&
+            activeCacheToDispose.layerId == prev.layerId &&
+            !activeCacheToDispose.belowBitmap.isRecycled &&
+            !activeCacheToDispose.aboveBitmap.isRecycled &&
+            !activeCacheToDispose.activeBitmap.isRecycled
+        ) {
+            val bw = activeCacheToDispose.belowBitmap.width.coerceAtLeast(32)
+            val bh = activeCacheToDispose.belowBitmap.height.coerceAtLeast(32)
+            var snapBmp = commitSnapBitmap
+            if (snapBmp == null || snapBmp.isRecycled || snapBmp.width != bw || snapBmp.height != bh) {
+                snapBmp?.let { if (!it.isRecycled) it.recycle() }
+                snapBmp = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
+                commitSnapBitmap = snapBmp
             }
-            if (built != null) {
-                val oldPrep = preparedDragCache
-                preparedDragCache = built
-                if (currentSliderLive?.layerId == targetId) {
-                    dragCache = built
+            val sc = android.graphics.Canvas(snapBmp)
+            sc.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            val projNow = currentProject
+            sc.scale(
+                bw.toFloat() / projNow.canvasWidth.coerceAtLeast(1),
+                bh.toFloat() / projNow.canvasHeight.coerceAtLeast(1)
+            )
+            CanvasRenderer.renderWithDragCache(
+                sc,
+                projNow,
+                activeCacheToDispose,
+                prev.x,
+                prev.y,
+                prev.scaleX,
+                prev.scaleY,
+                prev.rotation
+            )
+            staticCanvasBitmap = snapBmp
+        }
+        dragCache = null
+        dragCacheUnavailable = false
+        preparedDragCache = null
+        activeCacheToDispose?.recycle()
+        if (prepCacheToDispose != null && prepCacheToDispose !== activeCacheToDispose) {
+            prepCacheToDispose.recycle()
+        }
+    }
+
+    LaunchedEffect(project.projectId, liveTransformFlow) {
+        if (liveTransformFlow != null) {
+            var prev: LiveTransformPreview? = null
+            liveTransformFlow.collect { raw ->
+                val next = raw?.takeIf { liveGestureLayerId == null }
+                if (prev != null && next == null && liveGestureLayerId == null) {
+                    finalizeSliderSnapshot(prev!!)
                 }
-                if (oldPrep != null && oldPrep !== dragCache && oldPrep !== built) {
-                    oldPrep.recycle()
-                }
-            } else if (currentSliderLive?.layerId == targetId) {
-                dragCacheUnavailable = true
+                prev = next
+                sliderLiveState = next
             }
         }
     }
 
-    SideEffect {
-        val prev = prevSliderLive
-        if (prev != null && sliderLive == null && liveGestureLayerId == null) {
-            dragCacheBuildJob?.cancel()
-            val activeCacheToDispose = dragCache ?: preparedDragCache?.takeIf { it.layerId == prev.layerId }
-            val prepCacheToDispose = preparedDragCache
-            if (activeCacheToDispose != null &&
-                activeCacheToDispose.layerId == prev.layerId &&
-                !activeCacheToDispose.belowBitmap.isRecycled &&
-                !activeCacheToDispose.aboveBitmap.isRecycled &&
-                !activeCacheToDispose.activeBitmap.isRecycled
-            ) {
-                val bw = activeCacheToDispose.belowBitmap.width.coerceAtLeast(32)
-                val bh = activeCacheToDispose.belowBitmap.height.coerceAtLeast(32)
-                var snapBmp = commitSnapBitmap
-                if (snapBmp == null || snapBmp.isRecycled || snapBmp.width != bw || snapBmp.height != bh) {
-                    snapBmp?.let { if (!it.isRecycled) it.recycle() }
-                    snapBmp = AndroidBitmap.createBitmap(bw, bh, AndroidBitmap.Config.ARGB_8888)
-                    commitSnapBitmap = snapBmp
-                }
-                val sc = android.graphics.Canvas(snapBmp)
-                sc.drawColor(android.graphics.Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-                sc.scale(
-                    bw.toFloat() / project.canvasWidth.coerceAtLeast(1),
-                    bh.toFloat() / project.canvasHeight.coerceAtLeast(1)
-                )
-                CanvasRenderer.renderWithDragCache(
-                    sc,
-                    project,
-                    activeCacheToDispose,
-                    prev.x,
-                    prev.y,
-                    prev.scaleX,
-                    prev.scaleY,
-                    prev.rotation
-                )
-                staticCanvasBitmap = snapBmp
+    LaunchedEffect(project.projectId, liveTransform) {
+        if (liveTransformFlow == null) {
+            val prev = sliderLiveState
+            val next = liveTransform?.takeIf { liveGestureLayerId == null }
+            if (prev != null && next == null && liveGestureLayerId == null) {
+                finalizeSliderSnapshot(prev)
             }
-            dragCache = null
-            dragCacheUnavailable = false
-            preparedDragCache = null
-            activeCacheToDispose?.recycle()
-            if (prepCacheToDispose != null && prepCacheToDispose !== activeCacheToDispose) {
-                prepCacheToDispose.recycle()
-            }
+            sliderLiveState = next
         }
-        prevSliderLive = sliderLive
+    }
+
+    LaunchedEffect(project.projectId) {
+        snapshotFlow { sliderLiveState?.layerId }
+            .distinctUntilChanged()
+            .collect { targetId ->
+                if (targetId == null) return@collect
+                dragCacheUnavailable = false
+                val ckSnap = currentDragCacheContentKey
+                val warm = preparedDragCache
+                if (warm != null && warm.layerId == targetId && warm.contentKey == ckSnap &&
+                    !warm.belowBitmap.isRecycled && !warm.aboveBitmap.isRecycled && !warm.activeBitmap.isRecycled
+                ) {
+                    dragCache = warm
+                    return@collect
+                }
+                dragCacheBuildJob?.cancel()
+                val projSnap = currentProject
+                dragCacheBuildJob = scope.launch {
+                    val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        runCatching {
+                            val sel = projSnap.layers.firstOrNull { it.id == targetId }
+                            val cap = if (BitmapUtils.isLowRamDevice) {
+                                if (sel is TextLayer) 1080 else 960
+                            } else {
+                                if (sel is TextLayer) 1440 else 1080
+                            }
+                            CanvasRenderer.buildThreeTierDragCache(projSnap, targetId, cap, contentKey = ckSnap)
+                        }.getOrNull()
+                    }
+                    if (built != null) {
+                        val oldPrep = preparedDragCache
+                        preparedDragCache = built
+                        if (sliderLiveState?.layerId == targetId) {
+                            dragCache = built
+                        }
+                        if (oldPrep != null && oldPrep !== dragCache && oldPrep !== built) {
+                            oldPrep.recycle()
+                        }
+                    } else if (sliderLiveState?.layerId == targetId) {
+                        dragCacheUnavailable = true
+                    }
+                }
+            }
     }
 
     fun applyPinchZoomAndPan(zoomFactor: Float, panDelta: Offset, centroid: Offset) {
@@ -1372,6 +1399,9 @@ fun CanvasWorkspace(
 
                     val target = activeLayer
                     var moved = false
+                    var moveOriginScreen = downScreen
+                    var lockedSnapV: Float? = null
+                    var lockedSnapH: Float? = null
                     val startLayerX = target?.x ?: 0f
                     val startLayerY = target?.y ?: 0f
                     val startWidth = target?.width ?: 400f
@@ -1606,6 +1636,7 @@ fun CanvasWorkspace(
                             val curOriginNow = curArtboardOrigin()
                             if (!moved && hypot(curScreen.x - downScreen.x, curScreen.y - downScreen.y) > 4f) {
                                 moved = true
+                                moveOriginScreen = curScreen
                                 if (isDirectTransformMode && target != null && !target.isLocked) {
                                     onBeginGesture()
                                     liveX = target.x
@@ -1750,11 +1781,14 @@ fun CanvasWorkspace(
                                     onUpdateShapeMask(startMask.copy(rotation = (startMaskRot + ang) % 360f))
                                 }
                                 ActiveHandle.MOVE -> if (target != null) {
-                                    val scaleLive = curScaleNow
-                                    val deltaCanvas = (curScreen - downScreen) / scaleLive
-                                    var nextX = startLayerX + deltaCanvas.x
-                                    var nextY = startLayerY + deltaCanvas.y
-                                    val snapDist = snapThresholdPx / scaleLive
+                                    val scaleLive = curScaleNow.coerceAtLeast(0.001f)
+                                    val deltaCanvas = (curScreen - moveOriginScreen) / scaleLive
+                                    val rawX = startLayerX + deltaCanvas.x
+                                    val rawY = startLayerY + deltaCanvas.y
+                                    var nextX = rawX
+                                    var nextY = rawY
+                                    val snapInDist = snapThresholdPx / scaleLive
+                                    val snapOutDist = (snapThresholdPx * 1.45f) / scaleLive
                                     val gCfg = currentGridCfg
 
                                     var snappedV: Float? = null
@@ -1770,8 +1804,8 @@ fun CanvasWorkspace(
                                             if (currentGridOn) gCfg.horizontalGuides.forEach { add(it * ch) }
                                             if (currentRulerOn) currentRulerH.forEach { add(it * ch) }
                                         }
-                                        val dx = nextX - startLayerX
-                                        val dy = nextY - startLayerY
+                                        val dx = rawX - startLayerX
+                                        val dy = rawY - startLayerY
                                         val startMinX = tightCornersCanvas?.minOfOrNull { it.x } ?: (startLayerX - target.width * abs(startScaleX) * 0.5f)
                                         val startMaxX = tightCornersCanvas?.maxOfOrNull { it.x } ?: (startLayerX + target.width * abs(startScaleX) * 0.5f)
                                         val startCtrX = (startMinX + startMaxX) * 0.5f
@@ -1779,35 +1813,70 @@ fun CanvasWorkspace(
                                         val startMaxY = tightCornersCanvas?.maxOfOrNull { it.y } ?: (startLayerY + target.height * abs(startScaleY) * 0.5f)
                                         val startCtrY = (startMinY + startMaxY) * 0.5f
 
-                                        var bestVDelta = snapDist
+                                        val anchorsX = floatArrayOf(startMinX + dx, startCtrX + dx, startMaxX + dx)
                                         var bestVShift = 0f
-                                        for (vx in vTargets) {
-                                            val anchors = floatArrayOf(startMinX + dx, startCtrX + dx, startMaxX + dx)
-                                            for (a in anchors) {
-                                                val d = abs(a - vx)
-                                                if (d < bestVDelta) {
-                                                    bestVDelta = d
-                                                    bestVShift = vx - a
-                                                    snappedV = vx
+                                        val prevLockV = lockedSnapV
+                                        if (prevLockV != null && prevLockV in vTargets) {
+                                            var minLockDist = snapOutDist
+                                            for (a in anchorsX) {
+                                                val d = abs(a - prevLockV)
+                                                if (d < minLockDist) {
+                                                    minLockDist = d
+                                                    bestVShift = prevLockV - a
+                                                    snappedV = prevLockV
                                                 }
                                             }
+                                            if (snappedV == null) lockedSnapV = null
                                         }
-                                        if (snappedV != null) nextX += bestVShift
+                                        if (snappedV == null) {
+                                            var bestVDelta = snapInDist
+                                            for (vx in vTargets) {
+                                                for (a in anchorsX) {
+                                                    val d = abs(a - vx)
+                                                    if (d < bestVDelta) {
+                                                        bestVDelta = d
+                                                        bestVShift = vx - a
+                                                        snappedV = vx
+                                                    }
+                                                }
+                                            }
+                                            lockedSnapV = snappedV
+                                        }
+                                        if (snappedV != null) nextX = rawX + bestVShift
 
-                                        var bestHDelta = snapDist
+                                        val anchorsY = floatArrayOf(startMinY + dy, startCtrY + dy, startMaxY + dy)
                                         var bestHShift = 0f
-                                        for (hy in hTargets) {
-                                            val anchors = floatArrayOf(startMinY + dy, startCtrY + dy, startMaxY + dy)
-                                            for (a in anchors) {
-                                                val d = abs(a - hy)
-                                                if (d < bestHDelta) {
-                                                    bestHDelta = d
-                                                    bestHShift = hy - a
-                                                    snappedH = hy
+                                        val prevLockH = lockedSnapH
+                                        if (prevLockH != null && prevLockH in hTargets) {
+                                            var minLockDist = snapOutDist
+                                            for (a in anchorsY) {
+                                                val d = abs(a - prevLockH)
+                                                if (d < minLockDist) {
+                                                    minLockDist = d
+                                                    bestHShift = prevLockH - a
+                                                    snappedH = prevLockH
                                                 }
                                             }
+                                            if (snappedH == null) lockedSnapH = null
                                         }
-                                        if (snappedH != null) nextY += bestHShift
+                                        if (snappedH == null) {
+                                            var bestHDelta = snapInDist
+                                            for (hy in hTargets) {
+                                                for (a in anchorsY) {
+                                                    val d = abs(a - hy)
+                                                    if (d < bestHDelta) {
+                                                        bestHDelta = d
+                                                        bestHShift = hy - a
+                                                        snappedH = hy
+                                                    }
+                                                }
+                                            }
+                                            lockedSnapH = snappedH
+                                        }
+                                        if (snappedH != null) nextY = rawY + bestHShift
+                                    } else {
+                                        lockedSnapV = null
+                                        lockedSnapH = null
                                     }
                                     snapVerticalPos = snappedV
                                     snapHorizontalPos = snappedH
@@ -2614,6 +2683,7 @@ fun CanvasWorkspace(
             decodeRevision
             @Suppress("UNUSED_EXPRESSION")
             fontRevision
+            val sliderLive = sliderLiveState?.takeIf { liveGestureLayerId == null }
             val sliderWarm = if (liveGestureLayerId == null && sliderLive != null) {
                 preparedDragCache?.takeIf {
                     it.layerId == sliderLive.layerId &&
@@ -4172,14 +4242,16 @@ private fun OnCanvasEraseLoupeOverlay(
         }
     }
     var loupeScreenPos by remember(project.projectId, selectedImg?.id) { mutableStateOf(defaultPos) }
+    var hasPositionedLoupe by remember(project.projectId, selectedImg?.id) { mutableStateOf(false) }
 
-    LaunchedEffect(viewportSize) {
-        if (viewportSize.width > 0 && viewportSize.height > 0 && loupeScreenPos == Offset.Zero) {
+    LaunchedEffect(viewportSize, selectedImg?.id) {
+        if (!hasPositionedLoupe && viewportSize.width > 0 && viewportSize.height > 0) {
             loupeScreenPos = defaultPos
+            hasPositionedLoupe = true
         }
     }
 
-    val sampledColor by remember(loupeScreenPos, sampleBitmap, project.canvasWidth, project.canvasHeight) {
+    val sampledColor by remember {
         derivedStateOf {
             val bmp = sampleBitmap
             if (bmp == null || bmp.isRecycled) return@derivedStateOf 0xFFFFFFFF.toInt()
