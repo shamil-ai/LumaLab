@@ -34,7 +34,7 @@
 </div>
 
 > [!TIP]
-> **इंस्टॉल करने के लिए तैयार हैं?** `LumaLab-v1.0.12.apk` डाउनलोड करने और `checksums.sha256` से सत्यापित करने के लिए सीधे [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) पर जाएँ।
+> **इंस्टॉल करने के लिए तैयार हैं?** `LumaLab-v1.0.13.apk` डाउनलोड करने और `checksums.sha256` से सत्यापित करने के लिए सीधे [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) पर जाएँ।
 
 ---
 
@@ -51,6 +51,7 @@
 <a name="features"></a>
 ## मुख्य विशेषताएँ
 
+- **v1.0.13 स्मूथनेस व बग-फ़िक्स अपडेट:** बिना फ़्लैश `#000000` लॉन्च स्प्लैश (`42%` कॉम्पैक्ट इंट्रो + वीडियो के बाद ही रिकवरी डायलॉग), `100%–1600%` लॉक्ड मिनिमम ज़ूम, स्पष्ट `#FFFFFF` `Zoom Mode` पिल व कभी भी 2-फ़िंगर पिंच ज़ूम, नॉन-ब्लॉकिंग 2-स्टेज 3D मटीरियल पाइपलाइन, और 1,200+ प्रोजेक्ट्स के लिए 60fps `My Projects` लिस्ट।
 - **v1.0.12 प्रोडक्शन रिलीज़:** सेंटर्ड `#000000` लॉन्च इंट्रो वीडियो (`1.42x` पोर्ट्रेट स्केल बूस्ट), नया Eraser स्टूडियो (`Smart Edge Lock`, `Logo / Solid BG` | `Auto Subject`, 8 अलग मोनोक्रोम टूल्स), Agentic `+ AI` (`gemini-4-hydrogen` व `gemini-nano-banana-3` + 16 डायरेक्ट टूल्स व `Undo AI Edit`), और `25%–1600%` इनफ़िनिट-शार्प ज़ूम।
 - **v1.0.11 यूनिवर्सल ऑल-डिवाइस इंजन:** बिना रुकावट `DeviceTierManager` व पूर्ण `onTrimMemory`, `25%–1600%` वेक्टर-शार्प ज़ूम, `120ms` viewport-tiled 3D/Emboss व EXIF-सटीक `BitmapRegionDecoder`, ज़ीरो-रीकंपोज़िशन ज़ूम, `44dp–48dp` टच टारगेट और डिस्प्ले-कटआउट सेफ-एरिया सपोर्ट।
 - **v1.0.10 अपडेट:** नया Eraser स्टूडियो (`Smart Edge Lock`, `Logo / Solid BG` | `Auto Subject`, `Dark -> Light -> Red Mask`, 8 अलग मोनोक्रोम आइकन); `gemini-4-hydrogen` व `gemini-nano-banana-3` आधारित Agentic `+ AI` (16 डायरेक्ट टूल्स + `Undo AI Edit`); तथा सभी डिवाइस पर 25%–1600% शार्प ज़ूम और 60–120fps परफॉर्मेंस के लिए `DeviceTierManager`.

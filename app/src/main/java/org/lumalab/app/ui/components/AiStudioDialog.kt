@@ -830,40 +830,11 @@ fun AiStudioDialog(
                                     ) {
                                         Text("✦ Hello!", color = geminiCyan, fontSize = if (isFullScreen) 24.sp else 19.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            "Ask in English, മലയാളം, العربية, हिन्दी — tap any image above to auto-attach, or use Pro AI tools:",
+                                            "Ask in English, മലയാളം, العربية, हिन्दी — tap any image above to auto-attach, or use the quick tools below:",
                                             color = Color(0xFF9CA3AF),
                                             fontSize = 12.5.sp,
                                             lineHeight = 17.sp
                                         )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            listOf(
-                                                "Design Agent" to "Design a clean modern poster with centered typography",
-                                                "Generate Image" to "Generate a studio image: ",
-                                                "Edit Image" to "Edit selected image: ",
-                                                "4K Upscale" to "upscale 4k"
-                                            ).forEach { (chipLabel, chipPrompt) ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(Color(0xFF262626))
-                                                        .border(1.dp, Color(0xFF525252), RoundedCornerShape(10.dp))
-                                                        .clickable {
-                                                            if (chipPrompt == "upscale 4k") {
-                                                                AiStudioEngine.saveConfig(ctx, cfg)
-                                                                onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
-                                                            } else {
-                                                                prompt = chipPrompt
-                                                            }
-                                                        }
-                                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                                ) {
-                                                    Text(chipLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }

@@ -74,14 +74,9 @@ object MyProjectsRepository {
     private val prewarmStarted = AtomicBoolean(false)
     private val activeVisibleLoads = AtomicInteger(0)
 
-    private val thumbLru by lazy {
-        object : LruCache<String, Bitmap>(BitmapUtils.projectThumbCacheSizeKb) {
-            override fun sizeOf(key: String, value: Bitmap): Int =
-                (value.allocationByteCount / 1024).coerceAtLeast(1)
-        }
-    }
-    private val imageBitmapLru by lazy {
-        object : LruCache<String, ImageBitmap>(BitmapUtils.projectThumbCacheSizeKb) {
+    private val thumbCacheKb: Int get() = BitmapUtils.projectThumbCacheSizeKb.coerceIn(4 * 1024, 8 * 1024)
+    private val projectThumbnailCache by lazy {
+        object : LruCache<String, ImageBitmap>(thumbCacheKb) {
             override fun sizeOf(key: String, value: ImageBitmap): Int =
                 ((value.width * value.height * 2) / 1024).coerceAtLeast(1)
         }
@@ -128,28 +123,20 @@ object MyProjectsRepository {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         ) {
-            thumbLru.evictAll()
-            imageBitmapLru.evictAll()
+            projectThumbnailCache.evictAll()
             parsedPresetCache.evictAll()
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
         ) {
-            thumbLru.trimToSize(thumbLru.maxSize() / 3)
-            imageBitmapLru.trimToSize(imageBitmapLru.maxSize() / 3)
+            projectThumbnailCache.trimToSize(projectThumbnailCache.maxSize() / 3)
             parsedPresetCache.trimToSize(2)
         }
     }
 
-    fun getCachedThumbnailSync(meta: SavedProjectMeta): Bitmap? {
-        val cacheKey = thumbCacheKey(meta)
-        return thumbLru.get(cacheKey)?.takeIf { !it.isRecycled }
-    }
+    fun getCachedThumbnailSync(meta: SavedProjectMeta): Bitmap? = null
 
     fun getCachedImageBitmapSync(meta: SavedProjectMeta): ImageBitmap? {
-        val cacheKey = thumbCacheKey(meta)
-        imageBitmapLru.get(cacheKey)?.let { return it }
-        val bmp = thumbLru.get(cacheKey)?.takeIf { !it.isRecycled } ?: return null
-        return bmp.asImageBitmap().also { imageBitmapLru.put(cacheKey, it) }
+        return projectThumbnailCache.get(thumbCacheKey(meta))
     }
 
     suspend fun loadImageBitmapThumbnail(
@@ -158,12 +145,16 @@ object MyProjectsRepository {
         highPriority: Boolean = true,
         allowFallbackRender: Boolean = true
     ): ImageBitmap? {
-        getCachedImageBitmapSync(meta)?.let { return it }
-        val bmp = loadThumbnail(context, meta, highPriority = highPriority, allowFallbackRender = allowFallbackRender)
-            ?: return null
-        if (bmp.isRecycled) return null
         val cacheKey = thumbCacheKey(meta)
-        return imageBitmapLru.get(cacheKey) ?: bmp.asImageBitmap().also { imageBitmapLru.put(cacheKey, it) }
+        projectThumbnailCache.get(cacheKey)?.let { return it }
+        return withContext(thumbDecodeDispatcher) {
+            coroutineContext.ensureActive()
+            projectThumbnailCache.get(cacheKey)?.let { return@withContext it }
+            val bmp = loadThumbnail(context, meta, highPriority = highPriority, allowFallbackRender = allowFallbackRender)
+                ?: return@withContext null
+            if (bmp.isRecycled) return@withContext null
+            projectThumbnailCache.get(cacheKey) ?: bmp.asImageBitmap().also { projectThumbnailCache.put(cacheKey, it) }
+        }
     }
 
     fun prewarmAsync(context: Context) {
@@ -214,12 +205,28 @@ object MyProjectsRepository {
 
     private fun invalidateThumbForPath(path: String) {
         val prefix = "$path@"
-        thumbLru.snapshot().keys.filter { it.startsWith(prefix) }.forEach { thumbLru.remove(it) }
-        imageBitmapLru.snapshot().keys.filter { it.startsWith(prefix) }.forEach { imageBitmapLru.remove(it) }
+        projectThumbnailCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { projectThumbnailCache.remove(it) }
         missingThumbKeys.removeIf { it.startsWith(prefix) }
     }
 
-    private fun decodeThumbFast(path: String, maxDim: Int = 256): Bitmap? {
+    private fun downsampleTo96Rgb565(src: Bitmap, maxDim: Int = 96): Bitmap {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val scale = if (maxOf(w, h) > maxDim) maxDim.toFloat() / maxOf(w, h).toFloat() else 1f
+        val tw = (w * scale).roundToInt().coerceIn(1, maxDim)
+        val th = (h * scale).roundToInt().coerceIn(1, maxDim)
+        if (tw == w && th == h && src.config == Bitmap.Config.RGB_565 && !src.hasAlpha()) {
+            return src
+        }
+        val out = Bitmap.createBitmap(tw, th, Bitmap.Config.RGB_565)
+        val c = Canvas(out)
+        c.drawColor(Color.rgb(18, 20, 26))
+        c.drawBitmap(src, null, android.graphics.Rect(0, 0, tw, th), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        if (src !== out && !src.isRecycled) src.recycle()
+        return out
+    }
+
+    private fun decodeThumbFast(path: String, maxDim: Int = 96): Bitmap? {
         return runCatching {
             val f = File(path)
             if (!f.exists() || !f.isFile) return@runCatching null
@@ -229,7 +236,7 @@ object MyProjectsRepository {
             var sample = 1
             var w = bounds.outWidth
             var h = bounds.outHeight
-            while (w > maxDim * 2 || h > maxDim * 2) {
+            while (w / 2 >= maxDim && h / 2 >= maxDim) {
                 w /= 2; h /= 2; sample *= 2
             }
             val opts = BitmapFactory.Options().apply {
@@ -237,7 +244,8 @@ object MyProjectsRepository {
                 inPreferredConfig = Bitmap.Config.RGB_565
                 inMutable = false
             }
-            BitmapFactory.decodeFile(path, opts)
+            val raw = BitmapFactory.decodeFile(path, opts) ?: return@runCatching null
+            downsampleTo96Rgb565(raw, maxDim)
         }.getOrNull()
     }
     private val ignoredSystemDirs = setOf(".cache", ".thumbnails", ".nomedia", ".tmp", "res", "autosave", "textstyles", "fonts", "exports")
@@ -596,7 +604,6 @@ object MyProjectsRepository {
     ): Bitmap? = withContext(thumbDecodeDispatcher) {
         coroutineContext.ensureActive()
         val cacheKey = thumbCacheKey(meta)
-        thumbLru.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
         if (missingThumbKeys.contains(cacheKey)) return@withContext null
 
         if (highPriority) activeVisibleLoads.incrementAndGet()
@@ -613,10 +620,9 @@ object MyProjectsRepository {
 
             if (cachedDiskFile.exists() && cachedDiskFile.length() > 0L) {
                 coroutineContext.ensureActive()
-                val fastBmp = decodeThumbFast(cachedDiskFile.absolutePath, 256)
+                val fastBmp = decodeThumbFast(cachedDiskFile.absolutePath, 96)
                 if (fastBmp != null && !fastBmp.isRecycled) {
-                    thumbLru.put(cacheKey, fastBmp)
-                    imageBitmapLru.put(cacheKey, fastBmp.asImageBitmap())
+                    projectThumbnailCache.put(cacheKey, fastBmp.asImageBitmap())
                     return@withContext fastBmp
                 }
             }
@@ -624,11 +630,10 @@ object MyProjectsRepository {
             coroutineContext.ensureActive()
             val directPath = meta.thumbPath?.takeIf { File(it).exists() }
             if (directPath != null) {
-                val bmp = runCatching { decodeThumbFast(directPath, 256) }.getOrNull()
+                val bmp = runCatching { decodeThumbFast(directPath, 96) }.getOrNull()
                 if (bmp != null && !bmp.isRecycled) {
                     saveThumbToDiskCache(cachedDiskFile, bmp)
-                    thumbLru.put(cacheKey, bmp)
-                    imageBitmapLru.put(cacheKey, bmp.asImageBitmap())
+                    projectThumbnailCache.put(cacheKey, bmp.asImageBitmap())
                     return@withContext bmp
                 }
             }
@@ -638,12 +643,13 @@ object MyProjectsRepository {
             }
 
             if (meta.fileName.startsWith(PRESET_PLP_PREFIX)) {
+                coroutineContext.ensureActive()
                 val plpFile = File(meta.fileName.removePrefix(PRESET_PLP_PREFIX))
                 val extracted = extractThumbFromPlp(plpFile, cachedDiskFile, missingMarkerFile)
-                val bmp = extracted?.let { decodeThumbFast(it.absolutePath, 256) }
+                coroutineContext.ensureActive()
+                val bmp = extracted?.let { decodeThumbFast(it.absolutePath, 96) }
                 if (bmp != null && !bmp.isRecycled) {
-                    thumbLru.put(cacheKey, bmp)
-                    imageBitmapLru.put(cacheKey, bmp.asImageBitmap())
+                    projectThumbnailCache.put(cacheKey, bmp.asImageBitmap())
                     return@withContext bmp
                 }
                 // Fallback if .plp lacks embedded thumb (serialized via semaphore + cancellable before JSON parse)
@@ -654,13 +660,12 @@ object MyProjectsRepository {
                     val state = runCatching { loadPreset(context, meta.fileName) }.getOrNull()
                     if (state != null) {
                         coroutineContext.ensureActive()
-                        runCatching { CanvasRenderer.renderProjectThumbnail(state, 240) }.getOrNull()
+                        runCatching { CanvasRenderer.renderProjectThumbnail(state, 96) }.getOrNull()
                     } else null
-                }
+                }?.let { downsampleTo96Rgb565(it, 96) }
                 if (rendered != null && !rendered.isRecycled) {
                     saveThumbToDiskCache(cachedDiskFile, rendered)
-                    thumbLru.put(cacheKey, rendered)
-                    imageBitmapLru.put(cacheKey, rendered.asImageBitmap())
+                    projectThumbnailCache.put(cacheKey, rendered.asImageBitmap())
                     return@withContext rendered
                 }
             }
@@ -673,11 +678,10 @@ object MyProjectsRepository {
                     else null
                 }
                 if (sidecarThumb != null) {
-                    val sidecarBmp = decodeThumbFast(sidecarThumb.absolutePath, 256)
+                    val sidecarBmp = decodeThumbFast(sidecarThumb.absolutePath, 96)
                     if (sidecarBmp != null && !sidecarBmp.isRecycled) {
                         saveThumbToDiskCache(cachedDiskFile, sidecarBmp)
-                        thumbLru.put(cacheKey, sidecarBmp)
-                        imageBitmapLru.put(cacheKey, sidecarBmp.asImageBitmap())
+                        projectThumbnailCache.put(cacheKey, sidecarBmp.asImageBitmap())
                         return@withContext sidecarBmp
                     }
                 }
@@ -688,13 +692,12 @@ object MyProjectsRepository {
                     val state = runCatching { loadPreset(context, meta.fileName) }.getOrNull()
                     if (state != null) {
                         coroutineContext.ensureActive()
-                        runCatching { CanvasRenderer.renderProjectThumbnail(state, 240) }.getOrNull()
+                        runCatching { CanvasRenderer.renderProjectThumbnail(state, 96) }.getOrNull()
                     } else null
-                }
+                }?.let { downsampleTo96Rgb565(it, 96) }
                 if (rendered != null && !rendered.isRecycled) {
                     saveThumbToDiskCache(cachedDiskFile, rendered)
-                    thumbLru.put(cacheKey, rendered)
-                    imageBitmapLru.put(cacheKey, rendered.asImageBitmap())
+                    projectThumbnailCache.put(cacheKey, rendered.asImageBitmap())
                     return@withContext rendered
                 }
             }
@@ -708,34 +711,33 @@ object MyProjectsRepository {
                         coroutineContext.ensureActive()
                         when {
                             low.endsWith(".psd") || low.endsWith(".psb") -> {
-                                extractPsdEmbeddedThumb(designFile, 240) ?: run {
+                                extractPsdEmbeddedThumb(designFile, 96) ?: run {
                                     val st = loadPreset(context, meta.fileName)
-                                    if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 240) }.getOrNull() else null
+                                    if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 96) }.getOrNull() else null
                                 }
                             }
                             low.endsWith(".ai") -> {
-                                renderPdfThumb(designFile, 240) ?: run {
+                                renderPdfThumb(designFile, 96) ?: run {
                                     val st = loadPreset(context, meta.fileName)
-                                    if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 240) }.getOrNull() else null
+                                    if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 96) }.getOrNull() else null
                                 }
                             }
                             low.endsWith(".eps") -> {
                                 val st = loadPreset(context, meta.fileName)
-                                if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 240) }.getOrNull() else null
+                                if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 96) }.getOrNull() else null
                             }
                             low.endsWith(".svg") -> {
-                                renderSvgThumb(designFile, 240) ?: run {
+                                renderSvgThumb(designFile, 96) ?: run {
                                     val st = loadPreset(context, meta.fileName)
-                                    if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 240) }.getOrNull() else null
+                                    if (st != null) runCatching { CanvasRenderer.renderProjectThumbnail(st, 96) }.getOrNull() else null
                                 }
                             }
                             else -> null
                         }
-                    }
+                    }?.let { downsampleTo96Rgb565(it, 96) }
                     if (generated != null && !generated.isRecycled) {
                         saveThumbToDiskCache(cachedDiskFile, generated)
-                        thumbLru.put(cacheKey, generated)
-                        imageBitmapLru.put(cacheKey, generated.asImageBitmap())
+                        projectThumbnailCache.put(cacheKey, generated.asImageBitmap())
                         return@withContext generated
                     }
                 }
@@ -747,8 +749,7 @@ object MyProjectsRepository {
             }
             null
         } catch (_: OutOfMemoryError) {
-            thumbLru.trimToSize(thumbLru.maxSize() / 4)
-            imageBitmapLru.trimToSize(imageBitmapLru.maxSize() / 4)
+            projectThumbnailCache.trimToSize(projectThumbnailCache.maxSize() / 4)
             null
         } finally {
             if (highPriority) activeVisibleLoads.decrementAndGet()

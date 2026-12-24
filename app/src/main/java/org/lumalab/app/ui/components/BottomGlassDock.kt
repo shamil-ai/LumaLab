@@ -7060,17 +7060,93 @@ private val GlassTintPresets = listOf(
     0xFF1E293B.toInt() to "Smoke"
 )
 
+private val MaterialSwatchGradients: Map<Material3DType, Pair<Brush, Color>> by lazy {
+    fun grad(vararg hex: Int): Brush = Brush.linearGradient(hex.map { Color(it.toInt() or 0xFF000000.toInt()) })
+    mapOf(
+        Material3DType.GOLD_24K to (grad(0xFFE37E, 0xD49B27, 0xFFF6C4, 0x8A5A12) to Color(0xFF6E4909)),
+        Material3DType.GOLD_GLITTER to (grad(0xFFF7CE, 0xFFD966, 0xD29622, 0xFFE37E) to Color(0xFF6E4909)),
+        Material3DType.GOLD_ROYAL_BEVEL to (grad(0xFFFFFF, 0xF6C958, 0xDFAA34, 0x6D450B) to Color(0xFF4A2B04)),
+        Material3DType.GOLD_MOLTEN to (grad(0xFFF9D8, 0xFFBB33, 0xE6971C, 0xB86E10) to Color(0xFF6A3A06)),
+        Material3DType.ROSE_GOLD to (grad(0xFFF0EC, 0xE8A095, 0xC9766D, 0x9E5754) to Color(0xFF7A3D3B)),
+        Material3DType.ANTIQUE_BRASS to (grad(0xE6D399, 0xB89A50, 0x6B5627, 0xC6A75B) to Color(0xFF4A3C19)),
+        Material3DType.CHROME_MIRROR to (grad(0xFFFFFF, 0xB8CBE0, 0x4E617A, 0xDFEAF6) to Color(0xFF2B3647)),
+        Material3DType.SILVER_BRUSHED to (grad(0xF4F7FA, 0xD2D8DF, 0x7A838E, 0x929AA4) to Color(0xFF333B44)),
+        Material3DType.LIQUID_MERCURY to (grad(0xF8FBFF, 0x7C8A9E, 0xDCE6F2, 0x2E3744) to Color(0xFF1E2530)),
+        Material3DType.DARK_TITANIUM to (grad(0xC6CFD9, 0x747E8C, 0x363C46, 0x8A94A3) to Color(0xFF111317)),
+        Material3DType.ENGRAVED_SILVER to (grad(0xF2F4F7, 0xB9BFC8, 0x5A5F68, 0xC8CDD5) to Color(0xFF1E2024)),
+        Material3DType.PIANO_BLACK_3D to (grad(0xE5E9F0, 0x272A33, 0x121318, 0x0A0B0F) to Color(0xFF000000)),
+        Material3DType.COPPER_BRONZE to (grad(0xFFB899, 0xCE6A43, 0x7B351C, 0xDB7B52) to Color(0xFF5B2311)),
+        Material3DType.ESPORTS_RED_CHROME to (grad(0xFFE4E6, 0xF43F5E, 0x8F0B1A, 0xE11D38) to Color(0xFF7A0918)),
+        Material3DType.ESPORTS_BLUE_CHROME to (grad(0xE0F2FE, 0x38BDF8, 0x0D47A1, 0x2563EB) to Color(0xFF0B2C6E)),
+        Material3DType.PORCELAIN_GOLD_RIM to (grad(0xFFFFFF, 0xF1F5F9, 0xFFE37E, 0xD49B27) to Color(0xFF949CA6)),
+        Material3DType.WOOD_NATURAL_OAK to (grad(0xDDA36A, 0xB57941, 0x84522A, 0xC98D54) to Color(0xFF5C3A1E)),
+        Material3DType.WOOD_DARK_WALNUT to (grad(0x8D5A3B, 0x623A23, 0x2E1A0E, 0x73452A) to Color(0xFF2F1B0E)),
+        Material3DType.WOOD_AGED_BARK to (grad(0x785B45, 0x543E2D, 0x34261B, 0x6A4E39) to Color(0xFF2F1B0E)),
+        Material3DType.WOOD_POLISHED_MAHOGANY to (grad(0xB8432E, 0x87291B, 0x4A1810, 0x9C3524) to Color(0xFF4A1810)),
+        Material3DType.WOOD_CHARRED to (grad(0x524A48, 0x262222, 0xFF6B2B, 0x161414) to Color(0xFF161414)),
+        Material3DType.WOOD_BAMBOO to (grad(0xE4D078, 0xC6B060, 0x8A7638, 0xD8C26E) to Color(0xFF5C3A1E)),
+        Material3DType.LEAF_TROPICAL_GREEN to (grad(0x6EE77B, 0x22C55E, 0x15803D, 0x4ADE80) to Color(0xFF164A21)),
+        Material3DType.MOSS_FOREST_STONE to (grad(0x84CC16, 0x4D7C0F, 0x3F6212, 0x65A30D) to Color(0xFF283629)),
+        Material3DType.GRASS_TURF to (grad(0x4ADE80, 0x16A34A, 0x14532D, 0x22C55E) to Color(0xFF164A21)),
+        Material3DType.FLORAL_PETAL to (grad(0xFBCFE8, 0xF472B6, 0xDB2777, 0xF9A8D4) to Color(0xFF8F244D)),
+        Material3DType.HONEY_AMBER to (grad(0xFDE047, 0xF59E0B, 0xB45309, 0xFBBF24) to Color(0xFF9C5506)),
+        Material3DType.GLOSSY_BERRY_FRUIT to (grad(0xFB7185, 0xE11D48, 0x881337, 0xF43F5E) to Color(0xFF630D24)),
+        Material3DType.STONE_GRANITE to (grad(0xCBD5E1, 0x94A3B8, 0x475569, 0x64748B) to Color(0xFF333840)),
+        Material3DType.STONE_CLIFF_CARVED to (grad(0xA8A29E, 0x78716C, 0x44403C, 0x57534E) to Color(0xFF333840)),
+        Material3DType.MARBLE_WHITE_CARRARA to (grad(0xFFFFFF, 0xF1F5F9, 0xCBD5E1, 0xE2E8F0) to Color(0xFF949CA6)),
+        Material3DType.MARBLE_BLACK_GOLD to (grad(0x334155, 0x0F172A, 0xFBBF24, 0x1E293B) to Color(0xFF101318)),
+        Material3DType.ANCIENT_SANDSTONE to (grad(0xFDE68A, 0xD9A066, 0x9A6B3B, 0xC28B54) to Color(0xFF7C482B)),
+        Material3DType.MOSSY_RUINS_GLOW to (grad(0x5EEAD4, 0x2DD4BF, 0x3F6212, 0x14B8A6) to Color(0xFF283629)),
+        Material3DType.GOLD_VEIN_ROCK to (grad(0xFCD34D, 0x334155, 0x1E293B, 0xF59E0B) to Color(0xFF101318)),
+        Material3DType.VOLCANIC_MAGMA_LAVA to (grad(0xFDE047, 0xF97316, 0x991B1B, 0x27272A) to Color(0xFFB8320A)),
+        Material3DType.BLAZING_FLAME to (grad(0xFEF08A, 0xFB923C, 0xEF4444, 0xF59E0B) to Color(0xFFB8320A)),
+        Material3DType.SCORCHED_IRON_EMBERS to (grad(0xFB923C, 0x451A03, 0xDC2626, 0x27272A) to Color(0xFFB8320A)),
+        Material3DType.RUSTED_METAL_BLOCK to (grad(0xEA580C, 0x9A3412, 0x57534E, 0xC2410C) to Color(0xFF4E2514)),
+        Material3DType.NEON_MAGMA to (grad(0xF472B6, 0xE879F9, 0x9333EA, 0x2E1065) to Color(0xFFB0179E)),
+        Material3DType.GLASS_3D_CLEAR to (grad(0xFFFFFF, 0xBAE6FD, 0xE0F2FE, 0x7DD3FC) to Color(0xFF334155)),
+        Material3DType.GLASS_3D_PRISM to (grad(0xF9A8D4, 0x93C5FD, 0x86EFAC, 0xFDE047) to Color(0xFF4338CA)),
+        Material3DType.WATER_SPLASH_LIQUID to (grad(0xE0F2FE, 0x38BDF8, 0x0284C7, 0x7DD3FC) to Color(0xFF0369A1)),
+        Material3DType.ICE_FROSTED_GLACIER to (grad(0xF8FAFC, 0xBAE6FD, 0x67E8F9, 0xE0F2FE) to Color(0xFF0E7490)),
+        Material3DType.CRYSTAL_AMETHYST_PURPLE to (grad(0xF3E8FF, 0xC084FC, 0x7E22CE, 0xA855F7) to Color(0xFF5B21B6)),
+        Material3DType.GEM_DIAMOND_FACET to (grad(0xFFFFFF, 0xE0F2FE, 0x93C5FD, 0xF8FAFC) to Color(0xFF3B82F6)),
+        Material3DType.GEM_EMERALD to (grad(0xD1FAE5, 0x34D399, 0x059669, 0x10B981) to Color(0xFF065F46)),
+        Material3DType.GEM_RUBY to (grad(0xFFE4E6, 0xFB7185, 0xBE123C, 0xF43F5E) to Color(0xFF881337)),
+        Material3DType.GLASS_3D_TINTED to (grad(0xBAE6FD, 0x60A5FA, 0x3B82F6, 0x93C5FD) to Color(0xFF1D4ED8)),
+        Material3DType.BALLOON_FOIL_PINK to (grad(0xFCE7F3, 0xF472B6, 0xDB2777, 0xF9A8D4) to Color(0xFFAD1457)),
+        Material3DType.BALLOON_PASTEL_BUBBLE to (grad(0xE0F2FE, 0xC7D2FE, 0x93C5FD, 0xA5F3FC) to Color(0xFF6793C4)),
+        Material3DType.JELLY_GLOSSY_3D to (grad(0xFED7AA, 0xFB923C, 0xEA580C, 0xFDBA74) to Color(0xFFC23B0A)),
+        Material3DType.SOFT_3D_CLAY to (grad(0xFECACA, 0xFCA5A5, 0xEA8C6A, 0xF87171) to Color(0xFFD16B4A)),
+        Material3DType.CARTOON_COMIC_3D to (grad(0xFEF08A, 0xFACC15, 0xF59E0B, 0xFDE047) to Color(0xFF12151C)),
+        Material3DType.GLOSSY_GREEN_BUBBLE to (grad(0xDCFCE7, 0x4ADE80, 0x16A34A, 0x86EFAC) to Color(0xFF2F9E18)),
+        Material3DType.FLUFFY_SKY_CLOUD to (grad(0xFFFFFF, 0xF1F5F9, 0xDBEAFE, 0xE2E8F0) to Color(0xFFB6CFE8)),
+        Material3DType.PLUSH_PURPLE_FUR to (grad(0xDDD6FE, 0xA855F7, 0x6B21A8, 0x9333EA) to Color(0xFF4C1D95)),
+        Material3DType.VELVET_SUEDE to (grad(0xF43F5E, 0x9F1239, 0x4C0519, 0xBE123C) to Color(0xFF4A0E22)),
+        Material3DType.STITCHED_LEATHER to (grad(0xD97706, 0x92400E, 0x451A03, 0xB45309) to Color(0xFF422514)),
+        Material3DType.DENIM_WOVEN to (grad(0x93C5FD, 0x3B82F6, 0x1E3A8A, 0x2563EB) to Color(0xFF1B3154)),
+        Material3DType.KNITTED_WOOL to (grad(0xFDBA74, 0xEA580C, 0x9A3412, 0xF97316) to Color(0xFF7C2D12)),
+        Material3DType.NEON_CHROME_PINK_CYAN to (grad(0xF472B6, 0xFFFFFF, 0x22D3EE, 0xEC4899) to Color(0xFF9D174D)),
+        Material3DType.TECH_BLUE_METALLIC to (grad(0xBAE6FD, 0x3B82F6, 0x1E3A8A, 0x60A5FA) to Color(0xFF0B2C6E)),
+        Material3DType.CARBON_FIBER_3D to (grad(0x94A3B8, 0x334155, 0x0F172A, 0x475569) to Color(0xFF101318)),
+        Material3DType.HOLOGRAPHIC_FOIL to (grad(0xF472B6, 0xFDE047, 0x34D399, 0x60A5FA) to Color(0xFF4338CA)),
+        Material3DType.OBSIDIAN_GOLD_RIM to (grad(0xFCD34D, 0x1E293B, 0x0F172A, 0xF59E0B) to Color(0xFF101318)),
+        Material3DType.ACID_TOXIC_GLOW to (grad(0xD9F99D, 0x84CC16, 0x3F6212, 0xA3E635) to Color(0xFF2F9E18)),
+        Material3DType.MATTE_WHITE_EMBOSS to (grad(0xFFFFFF, 0xF8FAFC, 0xE2E8F0, 0xF1F5F9) to Color(0xFF949CA6)),
+        Material3DType.BRUTALIST_CONCRETE to (grad(0xCBD5E1, 0x94A3B8, 0x64748B, 0x475569) to Color(0xFF333840)),
+        Material3DType.TERRACOTTA_BRICK to (grad(0xFDBA74, 0xC2410C, 0x7C2D12, 0xEA580C) to Color(0xFF7C482B)),
+        Material3DType.CHALK_PASTEL_MATTE to (grad(0xF5D0FE, 0xE9D5FF, 0xC4B5FD, 0xDDD6FE) to Color(0xFF6793C4))
+    )
+}
+
+private val DefaultMaterialSwatch = Brush.linearGradient(listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8))) to Color(0xFF1E293B)
+
 @Composable
 private fun Material3DSwatchCard(
     material: Material3DType,
     selected: Boolean,
-    swatchRev: Int,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val thumb = remember(material, swatchRev) {
-        MetalGlass3DEngine.getOrRequestSwatchThumb(material)
-    }
+    val (textBrush, shadowCol) = MaterialSwatchGradients[material] ?: DefaultMaterialSwatch
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
@@ -7093,16 +7169,19 @@ private fun Material3DSwatchCard(
                 .background(Color(0xFF0E1015)),
             contentAlignment = Alignment.Center
         ) {
-            if (thumb != null) {
-                Image(
-                    bitmap = thumb,
-                    contentDescription = material.label,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(46.dp)
+            Text(
+                text = "Aa",
+                style = TextStyle(
+                    brush = textBrush,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = shadowCol,
+                        offset = Offset(2f, 3f),
+                        blurRadius = 3f
+                    )
                 )
-            } else {
-                Text("Aa", color = Color(0xFF64748B), fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            }
+            )
         }
         Text(
             text = material.label,
@@ -7124,7 +7203,6 @@ private fun Material3DBrowserDialog(
 ) {
     var selectedCat by remember { mutableStateOf<Material3DCategory?>(selectedMaterial?.category) }
     var query by remember { mutableStateOf("") }
-    val swatchRev by MetalGlass3DEngine.swatchRevision.collectAsState()
 
     val filtered = remember(selectedCat, query) {
         val q = query.trim().lowercase(Locale.US)
@@ -7234,7 +7312,6 @@ private fun Material3DBrowserDialog(
                     Material3DSwatchCard(
                         material = mat,
                         selected = selectedMaterial == mat,
-                        swatchRev = swatchRev,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             onSelect(if (selectedMaterial == mat) null else mat)
@@ -7257,7 +7334,6 @@ private fun Material3DStudioSection(
     var selectedCat by remember { mutableStateOf<Material3DCategory?>(if (matConfig.enabled) matConfig.material.category else null) }
     var searchQuery by remember { mutableStateOf("") }
     var showFullGrid by remember { mutableStateOf(false) }
-    val swatchRev by MetalGlass3DEngine.swatchRevision.collectAsState()
 
     val materials = remember(selectedCat, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.US)
@@ -7338,7 +7414,6 @@ private fun Material3DStudioSection(
                 Material3DSwatchCard(
                     material = mat,
                     selected = isSel,
-                    swatchRev = swatchRev,
                     modifier = Modifier.width(78.dp),
                     onClick = { onSelectMaterial(if (isSel) null else mat) }
                 )

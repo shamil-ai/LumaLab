@@ -866,7 +866,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateZoomPercent(pct: Int) {
-        _zoomPercentFlow.value = pct.coerceIn(25, 1600)
+        _zoomPercentFlow.value = pct.coerceIn(100, 1600)
     }
 
     fun toggleGrid() {

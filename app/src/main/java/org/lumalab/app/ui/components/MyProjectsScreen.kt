@@ -192,12 +192,11 @@ fun MyProjectsScreen(
             MyProjectsSort.NAME_DESC -> byQuery.sortedByDescending { it.projectName.lowercase() }
             MyProjectsSort.NAME_ASC -> byQuery.sortedBy { it.projectName.lowercase() }
         }
-        sorted.distinctBy { it.fileName }
+        sorted.distinctBy { it.path }
     }
 
     val listState = rememberLazyListState()
     val flingBehavior = ScrollableDefaults.flingBehavior()
-    val isScrollInProgress by remember { derivedStateOf { listState.isScrollInProgress } }
 
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
@@ -208,13 +207,6 @@ fun MyProjectsScreen(
     }
     DisposableEffect(Unit) {
         onDispose { MyProjectsRepository.isScrollInProgress = false }
-    }
-
-    val firstVisibleIdx by remember { derivedStateOf { listState.firstVisibleItemIndex } }
-    LaunchedEffect(displayed, firstVisibleIdx, isScrollInProgress) {
-        if (!isScrollInProgress) {
-            MyProjectsRepository.prewarmVisibleWindow(context, displayed, firstVisibleIdx)
-        }
     }
 
     LumaFullScreenScaffoldOverlay(
@@ -576,15 +568,14 @@ fun MyProjectsScreen(
                 ) {
                     items(
                         items = displayed,
-                        key = { it.fileName },
-                        contentType = { "project_row" }
+                        key = { it.path },
+                        contentType = { it.source }
                     ) { meta ->
                         val isChecked = selectedKeys[meta.fileName] == true
                         ProjectListRow(
                             meta = meta,
                             isMultiSelectMode = isMultiSelectMode,
                             isChecked = isChecked,
-                            isScrollSettled = !isScrollInProgress,
                             onRowClick = {
                                 if (isOpeningProject) return@ProjectListRow
                                 if (isMultiSelectMode) {
@@ -944,7 +935,6 @@ private fun ProjectListRow(
     meta: SavedProjectMeta,
     isMultiSelectMode: Boolean,
     isChecked: Boolean,
-    isScrollSettled: Boolean,
     onRowClick: () -> Unit,
     onRowLongClick: () -> Unit,
     onRequestRename: () -> Unit,
@@ -953,18 +943,16 @@ private fun ProjectListRow(
 ) {
     val context = LocalContext.current
     val thumbKey = remember(meta.path, meta.updatedAtMs) { "${meta.path}@${meta.updatedAtMs}" }
-    val cachedImgThumb = remember(thumbKey) { MyProjectsRepository.getCachedImageBitmapSync(meta) }
-    val thumbImgBmp by produceState<ImageBitmap?>(
-        initialValue = cachedImgThumb,
-        key1 = thumbKey,
-        key2 = isScrollSettled
-    ) {
-        if (value == null) {
-            value = MyProjectsRepository.loadImageBitmapThumbnail(
+    var thumbImgBmp by remember(thumbKey) {
+        mutableStateOf(MyProjectsRepository.getCachedImageBitmapSync(meta))
+    }
+    LaunchedEffect(meta.path, meta.updatedAtMs) {
+        if (thumbImgBmp == null) {
+            thumbImgBmp = MyProjectsRepository.loadImageBitmapThumbnail(
                 context = context,
                 meta = meta,
                 highPriority = true,
-                allowFallbackRender = isScrollSettled
+                allowFallbackRender = true
             )
         }
     }

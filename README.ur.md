@@ -34,7 +34,7 @@
 </div>
 
 > [!TIP]
-> **انسٹال کرنے کے لیے تیار ہیں؟** `LumaLab-v1.0.12.apk` ڈاؤن لوڈ کرنے اور `checksums.sha256` سے تصدیق کرنے کے لیے براہِ راست [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) پر جائیں۔
+> **انسٹال کرنے کے لیے تیار ہیں؟** `LumaLab-v1.0.13.apk` ڈاؤن لوڈ کرنے اور `checksums.sha256` سے تصدیق کرنے کے لیے براہِ راست [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) پر جائیں۔
 
 ---
 
@@ -53,6 +53,7 @@
 <a name="features"></a>
 ## اہم خصوصیات
 
+- **v1.0.13 اسموھنس اور بگ فکس اپ ڈیٹ:** بغیر فلیش `#000000` لانچ اسپلیش (`42%` کمپیکٹ انٹرو + ویڈیو کے بعد ہی ریکوری ڈائیلاگ)، `100%–1600%` لاکڈ کم از کم زوم، واضح `#FFFFFF` `Zoom Mode` بٹن اور ہر وقت 2-فنگر پنچ زوم، نان بلاکنگ 2-اسٹیج 3D میٹریل پائپ لائن، اور 1,200+ پروجیکٹس کے لیے 60fps `My Projects` لسٹ۔
 - **v1.0.12 پروڈکشن ریلیز:** سینٹرڈ `#000000` لانچ انٹرو ویڈیو (`1.42x` پورٹریٹ اسکیل بوسٹ)، مکمل طور پر نیا Eraser اسٹوڈیو (`Smart Edge Lock`، `Logo / Solid BG` | `Auto Subject`، 8 واضح مونوکروم آئیکنز)، Agentic `+ AI` (`gemini-4-hydrogen` اور `gemini-nano-banana-3` + 16 ڈائریکٹ ٹولز و `Undo AI Edit`)، اور `25%–1600%` الٹرا شارپ زوم۔
 - **v1.0.11 یونیورسل آل ڈیوائس انجن:** بغیر اسٹال `DeviceTierManager` اور مکمل `onTrimMemory`، `25%–1600%` ویکٹر-شارپ زوم، `120ms` viewport-tiled 3D/Emboss اور EXIF-درست `BitmapRegionDecoder`، زیرو-ریکمپوزیشن زوم، `44dp–48dp` ٹچ ٹارگٹس اور ڈسپلے کٹ آؤٹ سیف ایریا سپورٹ۔
 - **v1.0.10 اپ ڈیٹ:** مکمل طور پر نیا Eraser اسٹوڈیو (`Smart Edge Lock`، `Logo / Solid BG` | `Auto Subject`، `Dark -> Light -> Red Mask`، 8 واضح مونوکروم آئیکنز)؛ `gemini-4-hydrogen` اور `gemini-nano-banana-3` کے ساتھ Agentic `+ AI` (16 ڈائریکٹ کینواس ٹولز + `Undo AI Edit`)؛ اور ہر ڈیوائس پر 25%–1600% الٹرا شارپ زوم و 60–120fps کے لیے `DeviceTierManager`.

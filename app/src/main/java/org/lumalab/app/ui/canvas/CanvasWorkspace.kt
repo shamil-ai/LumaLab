@@ -108,6 +108,7 @@ private enum class ActiveHandle {
 fun CanvasWorkspace(
     project: ProjectState,
     isZoomMode: Boolean,
+    onExitZoomMode: () -> Unit = {},
     isToolActive: Boolean = false,
     isRulerEnabled: Boolean = false,
     rulerUnit: RulerUnit = RulerUnit.PIXELS,
@@ -256,6 +257,26 @@ fun CanvasWorkspace(
     var draggedRulerDeleteCue by remember { mutableStateOf(false) }
     var draggedRulerScreenPos by remember { mutableStateOf<Offset?>(null) }
 
+    LaunchedEffect(project.selectedLayerId, project.layers.size, isToolActive) {
+        if (liveGestureLayerId != null) {
+            onEndGesture()
+        }
+        liveGestureLayerId = null
+        isZoomPanGestureActive = false
+        liveTextWidth = 0f
+        liveTextHeight = 0f
+        liveShapeWidth = 0f
+        liveShapeHeight = 0f
+        liveBezierWidth = 0f
+        liveBezierHeight = 0f
+        dragCacheBuildJob?.cancel()
+        dragCache = null
+        snapVerticalPos = null
+        snapHorizontalPos = null
+        liveRotationDeg = null
+        liveBrushPointerScreen = null
+    }
+
     LaunchedEffect(isZoomMode, isDrawMode, gridConfig.isMagnetSnapEnabled) {
         if (!gridConfig.isMagnetSnapEnabled) {
             snapVerticalPos = null
@@ -332,7 +353,7 @@ fun CanvasWorkspace(
     var zoomAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(project.projectId) {
-        snapshotFlow { (userZoom * 100f).roundToInt() }
+        snapshotFlow { (userZoom * 100f).roundToInt().coerceIn(100, 1600) }
             .distinctUntilChanged()
             .collect { pct -> onZoomPercentChanged(pct) }
     }
@@ -652,7 +673,11 @@ fun CanvasWorkspace(
             if (oldPrep != null && oldPrep !== dragCache) oldPrep.recycle()
             return@LaunchedEffect
         }
-        delay(120)
+        val sel = project.layers.firstOrNull { it.id == selId }
+        val hasHeavyFx = (sel as? TextLayer)?.let { it.psFilter.isActive() || it.emboss.enabled } == true ||
+            (sel as? ShapeLayer)?.let { it.psFilter.isActive() || it.emboss.enabled } == true ||
+            (sel as? ImageLayer)?.let { it.psFilter.isActive() || it.emboss.enabled } == true
+        delay(if (hasHeavyFx) 280L else 120L)
         if (liveGestureLayerId != null || dragCacheBuildJob?.isActive == true) return@LaunchedEffect
         val projSnap = project
         val ckSnap = dragCacheContentKey
@@ -811,21 +836,25 @@ fun CanvasWorkspace(
         val safePanY = if (panDelta.y.isFinite()) panDelta.y else 0f
         val safeCentX = if (centroid.x.isFinite()) centroid.x else vpNow.width / 2f
         val safeCentY = if (centroid.y.isFinite()) centroid.y else vpNow.height / 2f
-        val newZoom = (oldZoom * safeFactor).coerceIn(0.25f, 16.0f)
+        val minZoom = 1.0f
+        val maxZoom = 16.0f
+        val newZoom = (oldZoom * safeFactor).coerceIn(minZoom, maxZoom)
         val ratio = if (oldZoom > 0.0001f) newZoom / oldZoom else 1f
         val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
         val focal = Offset(safeCentX - vpCenter.x, safeCentY - vpCenter.y)
 
         val scaledW = projNow.canvasWidth * bScale * newZoom
         val scaledH = projNow.canvasHeight * bScale * newZoom
-        val boundX = maxOf(vpNow.width * 0.25f, (scaledW - vpNow.width * 0.35f) * 0.5f + 48f)
-        val boundY = maxOf(vpNow.height * 0.25f, (scaledH - vpNow.height * 0.35f) * 0.5f + 48f)
+        val zoomProgress = ((newZoom - minZoom) / 0.15f).coerceIn(0f, 1f)
+        val boundX = maxOf(vpNow.width * 0.25f, (scaledW - vpNow.width * 0.35f) * 0.5f + 48f) * zoomProgress
+        val boundY = maxOf(vpNow.height * 0.25f, (scaledH - vpNow.height * 0.35f) * 0.5f + 48f) * zoomProgress
 
-        userZoom = newZoom
-        userPan = if (newZoom <= 1.0f && abs(newZoom - 1.0f) < 0.03f && safePanX == 0f && safePanY == 0f) {
-            Offset.Zero
+        if (newZoom <= 1.001f) {
+            userZoom = minZoom
+            userPan = Offset.Zero
         } else {
-            Offset(
+            userZoom = newZoom
+            userPan = Offset(
                 x = ((userPan.x - focal.x) * ratio + focal.x + safePanX).coerceIn(-boundX, boundX),
                 y = ((userPan.y - focal.y) * ratio + focal.y + safePanY).coerceIn(-boundY, boundY)
             )
@@ -833,7 +862,7 @@ fun CanvasWorkspace(
     }
 
     fun animateZoomTo(targetZoom: Float, focalScreen: Offset? = null) {
-        val clamped = targetZoom.coerceIn(0.25f, 16.0f)
+        val clamped = targetZoom.coerceIn(1.0f, 16.0f)
         val vpNow = currentViewport
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         zoomAnimJob?.cancel()
@@ -1648,6 +1677,7 @@ fun CanvasWorkspace(
                     var skipTransitionFrames = 0
                     val gestureStartMs = android.os.SystemClock.uptimeMillis()
                     var twoFingerPanDist = 0f
+                    var twoFingerZoomDelta = 0f
                     var prevSnappedV: Float? = null
                     var prevSnappedH: Float? = null
                     var prevCardinalSnap: Float? = null
@@ -1708,21 +1738,22 @@ fun CanvasWorkspace(
                                     zoomAnimJob?.cancel()
                                 }
                             }
-                            if (!currentZoomMode) {
-                                twoFingerPanDist += event.calculatePan().getDistance()
-                                event.changes.forEach { it.consume() }
-                                continue
-                            }
                             if (skipTransitionFrames > 0) {
                                 skipTransitionFrames--
                             } else {
                                 val rawZoom = event.calculateZoom()
                                 val rawPan = event.calculatePan()
                                 val rawCentroid = event.calculateCentroid(useCurrent = true)
+                                twoFingerPanDist += rawPan.getDistance()
+                                twoFingerZoomDelta += abs(rawZoom - 1f)
                                 if (rawCentroid != Offset.Unspecified) {
                                     val stab = smoothedPinchCentroid?.let { lerp(it, rawCentroid, 0.35f) } ?: rawCentroid
                                     smoothedPinchCentroid = stab
-                                    if (abs(rawZoom - 1f) >= 0.0032f || rawPan.getDistance() >= 1.5f) {
+                                    val zoomMoved = abs(rawZoom - 1f) >= 0.0025f
+                                    val panMoved = rawPan.getDistance() >= 1.2f && (currentZoomMode || userZoom > 1.005f || twoFingerZoomDelta >= 0.02f)
+                                    if (zoomMoved || panMoved) {
+                                        isZoomPanGestureActive = true
+                                        zoomAnimJob?.cancel()
                                         applyPinchZoomAndPan(rawZoom, rawPan, stab)
                                     }
                                 }
@@ -2699,7 +2730,7 @@ fun CanvasWorkspace(
 
                     if (multiTouchLocked && !currentZoomMode) {
                         val elapsed = android.os.SystemClock.uptimeMillis() - gestureStartMs
-                        if (elapsed < 280L && twoFingerPanDist < 14f) {
+                        if (elapsed < 260L && twoFingerPanDist < 14f && twoFingerZoomDelta < 0.04f) {
                             currentTwoFingerUndo()
                         }
                     } else if (mode == ActiveHandle.MASK_BRUSH_STROKE) {
@@ -3093,7 +3124,7 @@ fun CanvasWorkspace(
                         ((viewportSize.width.toFloat() - artboardOrigin.x) * invTotalScale).coerceIn(0f, project.canvasWidth.toFloat()),
                         ((viewportSize.height.toFloat() - artboardOrigin.y) * invTotalScale).coerceIn(0f, project.canvasHeight.toFloat())
                     )
-                    if (!isZoomPanGestureActive && hideTracedId == null && CanvasRenderer.canRenderDirectVectorFast(project)) {
+                    if (userZoom > 1.05f && !isZoomPanGestureActive && hideTracedId == null && CanvasRenderer.canRenderDirectVectorFast(project)) {
                         val targetMaxDim = (maxOf(project.canvasWidth, project.canvasHeight) * userZoom * density.density)
                             .roundToInt().coerceIn(DeviceTierManager.maxTileEdgePx, DeviceTierManager.maxEffectEdgePx)
                         CanvasRenderer.renderProject(
@@ -3111,6 +3142,17 @@ fun CanvasWorkspace(
                     } else if (bmp != null && !bmp.isRecycled) {
                         scratchRectF.set(0f, 0f, project.canvasWidth.toFloat(), project.canvasHeight.toFloat())
                         GpuTextureLimits.drawTiledBitmap(native, bmp, scratchRectF, staticBlitPaint, scratchRect, scratchTileDstRectF)
+                    } else if (hideTracedId == null && CanvasRenderer.canRenderDirectVectorFast(project)) {
+                        CanvasRenderer.renderProject(
+                            canvas = native,
+                            state = project,
+                            bitmapMaxDim = DeviceTierManager.maxEffectEdgePx,
+                            synchronous = false,
+                            viewportZoom = userZoom,
+                            visibleCanvasRect = scratchRectF,
+                            displayDensity = density.density,
+                            isZoomSettled = isZoomSettled
+                        )
                     } else {
                         CanvasRenderer.renderProject(
                             canvas = native,
@@ -3926,7 +3968,7 @@ fun CanvasWorkspace(
                                 val now = System.currentTimeMillis()
                                 if (now - lastZoomTapMs < 320L) {
                                     lastZoomTapMs = 0L
-                                    if (userZoom > 1.05f || userZoom < 0.95f) {
+                                    if (userZoom > 1.05f) {
                                         animateZoomTo(1f, null)
                                     } else {
                                         animateZoomTo(2f, down.position)
@@ -3938,6 +3980,25 @@ fun CanvasWorkspace(
                         }
                     }
             )
+            // Subtle non-intrusive pill hint at top-center while Zoom Mode is active
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (isRulerEnabled) 26.dp else 10.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xCC111111))
+                    .border(0.75.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp))
+                    .clickable { onExitZoomMode() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Zoom Mode ON · Tap 🔍 to select layers",
+                    color = Color(0xFFE5E7EB),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
         }
 
         // Direct On-Canvas Magnifying Loupe Eyedropper Overlay (for Erase Color)

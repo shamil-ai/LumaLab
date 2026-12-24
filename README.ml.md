@@ -1,19 +1,19 @@
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.12%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.13/LumaLab-v1.0.13.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.13%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.12`)
+### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.13`)
 
 | ഫയൽ | വലിപ്പം | നേരിട്ട് ഡൗൺലോഡ് |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.12.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk) |
+| 📱 **`LumaLab-v1.0.13.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.13/LumaLab-v1.0.13.apk) |
 | ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.tar.gz) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.13/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.13.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.13.tar.gz) |
 
 > **സഹായം / അപ്‌ഡേറ്റ് ആവശ്യങ്ങൾക്ക്:** **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403))
 
@@ -54,7 +54,7 @@
 </div>
 
 > [!TIP]
-> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.12.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
+> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.13.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
 
 ---
 
@@ -71,6 +71,7 @@
 <a name="features"></a>
 ## പ്രധാന പ്രത്യേകതകൾ
 
+- **v1.0.13 സ്മൂത്ത്‌നസ് & ബഗ്-ഫിക്സ് റിലീസ്:** `#000000` സീറോ-ഫ്ലാഷ് ലോഞ്ച് സ്പ്ലാഷ് (`42%` കോംപാക്റ്റ് ഇൻട്രോ + വീഡിയോയ്ക്ക് ശേഷം മാത്രം റിക്കവറി ഡയലോഗ്), `100%–1600%` ലോക്ക്ഡ് മിനിമം സൂം, വ്യക്തമായ `#FFFFFF` `Zoom Mode` ബട്ടൺ + എപ്പോഴും പ്രവർത്തിക്കുന്ന 2-ഫിംഗർ പിഞ്ച്, നോൺ-ബ്ലോക്കിംഗ് 2-സ്റ്റേജ് 3D Material എഞ്ചിൻ, കൂടാതെ `1,200+` പ്രോജക്റ്റുകളിലും 60fps `My Projects` ലിസ്റ്റ്.
 - **v1.0.12 പ്രൊഡക്ഷൻ റിലീസ്:** സെന്റർ ചെയ്ത `#000000` സ്പ്ലാഷ് ഇൻട്രോ വീഡിയോ (`1.42x` പോർട്രെയിറ്റ് ബൂസ്റ്റ്), പൂർണ്ണമായി പുതുക്കിയ Eraser സ്റ്റുഡിയോ (`Smart Edge Lock`, `Logo / Solid BG` | `Auto Subject`, 8 വ്യതിരിക്ത മോണോക്രോം ടൂളുകൾ), `gemini-4-hydrogen` & `gemini-nano-banana-3` Agentic `+ AI` (16 ടൂളുകൾ + `Undo AI Edit`), കൂടാതെ `25%–1600%` ഇൻഫിനിറ്റ്-ഷാർപ്പ് സൂം.
 - **v1.0.11 യൂണിവേഴ്സൽ ഓൾ-ഡിവൈസ് എഞ്ചിൻ:** സ്ലോഡൗൺ ഇല്ലാത്ത `DeviceTierManager` + `onTrimMemory`, `25%–1600%` റെസല്യൂഷൻ-സ്വതന്ത്ര വെക്റ്റർ സൂം, `120ms` viewport-tiled 3D/Emboss & EXIF-കൃത്യമായ `BitmapRegionDecoder`, സീറോ-റീകമ്പോസിഷൻ സൂം, `44dp–48dp` ടച്ച് ടാർഗറ്റുകൾ, ഡിസ്പ്ലേ കട്ട്ഔട്ട് സേഫ് ഏരിയ.
 - **v1.0.10 അപ്‌ഡേറ്റ്:** പൂർണ്ണമായി പുതുക്കിയ Eraser (`Matrix` ബ്രഷ് ട്രാക്കിംഗ്, `Repair` + `Smart Edge Lock`, ലോഗോകൾ സംരക്ഷിക്കുന്ന `Logo / Solid BG` | `Auto Subject`, `Dark -> Light -> Red Mask`, വ്യതിരിക്തമായ 8 മോണോക്രോം ഐക്കണുകൾ); `gemini-4-hydrogen` & `gemini-nano-banana-3` ഫംഗ്ഷൻ കോളിംഗുള്ള Agentic `+ AI` (16 ഡയറക്ട് ടൂളുകൾ + `Undo AI Edit`); കൂടാതെ എല്ലാ ഫോണുകളിലും 25%–1600% ക്രിസ്റ്റൽ-ക്ലിയർ സൂമും 60–120fps സ്മൂത്ത്‌നസും നൽകുന്ന `DeviceTierManager`.

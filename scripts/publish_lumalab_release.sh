@@ -187,7 +187,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 git add -A
 git reset -- '*.apk' '*.jks' '*.keystore' '*.lpatch' '.release_tmp' '.release_tmp/*' 2>/dev/null || true
 if ! git diff --cached --quiet; then
-    git commit -m "Release ${TAG}: Universal All-Device Engine (Infinite-Sharp 1600% Zoom, Viewport-Tiled 3D & Zero-Lag UX)"
+    git commit -m "Release ${TAG}: Smoothness & Bug-Fix Rescue (Clean Splash, 100% Min Zoom, Non-Blocking 3D & 60fps My Projects)"
 fi
 git tag -f "$TAG"
 git push origin "$BRANCH"
@@ -387,33 +387,28 @@ done
 cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
 ### മലയാളം
-- **ലോഞ്ച് ഇൻട്രോ വീഡിയോ സ്പ്ലാഷ് (`#000000`):** ആപ്പ് തുറക്കുമ്പോൾ പശ്ചാത്തല സംഗീതം നിർത്താതെ തന്നെ 3-സെക്കൻഡ് LumaLab ലോഗോ ആനിമേഷൻ ഫുൾ-സ്ക്രീനിൽ പ്ലേ ചെയ്ത് തയ്യാറായ എഡിറ്ററിലേക്ക് സ്മൂത്തായി കടക്കുന്നു.
-- **ലിങ്ക്ഡ് ഷേപ്പ് ടെക്സ്റ്റ് ഫ്രെയിമുകൾ (`text frame`) & `In / Out` വാപ്പ്:** Elements ടാബിലെ `text frame` വഴി `1 → 2 → 3` ഫ്രെയിമുകളിലേക്ക് ടെക്സ്റ്റ് ഒഴുകുന്നു; Path-Text റീസൈസ് ബഗും 3D Material ഡ്രാഗ് & `N     ew` സ്പ്ലിറ്റ് ബഗും പരിഹരിച്ചു.
-- **പൂർണ്ണമായി പുതുക്കിയ Eraser / BG Remove സ്റ്റുഡിയോ:** സൂം/പാൻ ചെയ്താലും തെന്നിപ്പോകാത്ത മാട്രിക്സ് ബ്രഷ് ട്രാക്കിംഗ്, `Smart Edge Lock`-ഓടുകൂടിയ `Repair`, ലോഗോകളിലെ ചാര/വെള്ള ഭാഗങ്ങൾ സംരക്ഷിക്കുന്ന **`Logo / Solid BG`** & **`Auto Subject`**, `Dark -> Light -> Red Mask` പ്രിവ്യൂ, വ്യതിരിക്തമായ 8 മോണോക്രോം ഐക്കണുകൾ, വ്യക്തമായ `Invert` / `Reset` ബട്ടണുകൾ.
-- **പുതിയ 2026 Agentic `+ AI` (Gemini Hydrogen & Nano Banana 3):** `gemini-4-hydrogen`, `gemini-helium`, `gemini-3.8-flash` & **`gemini-nano-banana-3`** ഉപയോഗിച്ച് നിങ്ങൾ ആവശ്യപ്പെടുന്ന മലയാളം ഫോണ്ടുകളും നിറങ്ങളും ലേഔട്ടുകളും ക്യാൻവാസിൽ നേരിട്ട് നിർമ്മിക്കുന്നു (`Undo AI Edit` സഹിതം).
-- **25%–1600% Infinite-Sharp സൂം & Low-RAM 60-120fps എഞ്ചിൻ:** എല്ലാ ഫോണുകൾക്കും അനുയോജ്യമായ `DeviceTierManager` (3GB മുതൽ 12GB+ RAM വരെ), പ്ലെയിൻ ടെക്സ്റ്റ്/വെക്റ്ററുകൾക്ക് പരിധിയില്ലാത്ത വ്യക്തത, Viewport-tiled 3D Material, `BitmapRegionDecoder` 1.75x+ സൂം ഡീറ്റെയിൽ, ഹാപ്റ്റിക് സ്നാപ്പ് ടിക്ക്.
+- **ക്ലീൻ ലോഞ്ച് സ്പ്ലാഷ് & ഓർഡർ:** `#000000` പശ്ചാത്തലത്തിൽ സ്റ്റാറ്റിക് വെള്ള `L` ഫ്ലാഷ് ഒഴിവാക്കി, കോംപാക്റ്റ് `42%` വീതിയിൽ `logo_animation.mp4` പ്ലേ ചെയ്ത് 200ms ഫെയ്ഡിന് ശേഷം മാത്രം `"Would you like to recover your last session?"` ഡയലോഗ് കാണിക്കുന്നു.
+- **100% മിനിമം സൂം & വ്യക്തമായ Zoom Mode (`🔍`):** ക്യാൻവാസ് സൂം `100%–1600%` ആയി ലോക്ക് ചെയ്തു; `Zoom Mode` ON ആകുമ്പോൾ `#FFFFFF` പിൽ + `#111111` ഐക്കൺ, OFF ആകുമ്പോഴും 2-ഫിംഗർ പിഞ്ച് സൂം സ്മൂത്തായി പ്രവർത്തിക്കും.
+- **നോൺ-ബ്ലോക്കിംഗ് 2-സ്റ്റേജ് 3D Materials & 60fps `My Projects`:** മെയിൻ ത്രെഡിലെ 3D ഫ്രീസ് ഒഴിവാക്കി (`640px` ഇൻസ്റ്റന്റ് പ്രിവ്യൂ → `200ms` HD അപ്‌ഗ്രേഡ്), `Mirror Chrome` / `Antique Brass` ബാൻഡിംഗ് പരിഹരിച്ചു, കൂടാതെ 1,200+ പ്രോജക്റ്റുകൾക്കും `96×96` `RGB_565` സീറോ-ലാഗ് സ്ക്രോളിംഗ്.
 
 <!-- LANG:EN -->
 ### English
-- **Bundled Launch Intro Video Splash & Clean Graphic Studio:** Pure `#000000` muted launch intro (`logo_animation.mp4`) crossfading smoothly into the pre-warmed editor; removed unwanted `text path`/`text wrap`/`columns`/`to path` text clutter, `mockup`, and all video/MP4 editing options.
-- **Linked Multi-Shape Text Flow (`text frame`), Dual `In / Out` Wrap, Path-Text & 3D Fixes:** Added `text frame` (`1 → 2 → 3` dynamic overflow flow across any shape combination) + `In / Out` object wrap; fixed `Text on Path` resize collapse and 3D Material drag/split bugs.
-- **Rebuilt Eraser / Remove Engine:** Unified screen-to-bitmap inverse `Matrix` + dual crosshair reticle, `Manual` soft brush, `Repair` with **`Smart Edge Lock`**, **`AI-Auto`** (`Auto Subject` | `Logo / Solid BG` protecting grey/white logo parts + guided filter + color decontamination), 1-tap `Dark -> Light -> Red Mask` switcher, labeled `Invert` / `Reset` top actions, and 8 distinct monochrome tools.
-- **Agentic `+ AI` Studio (Gemini Hydrogen / Helium + Nano Banana 3):** Replaced legacy `gemini-2.5-flash` defaults with **`gemini-4-hydrogen`**, `gemini-helium`, `gemini-3.8-flash`, and **`gemini-nano-banana-3`** image engine; supports 6-turn Gemini Function Calling across 16 direct canvas/font/color/3D/image tools, live `Test Connection & Models`, Android Keystore key protection, `Undo AI Edit`, and strict `#262626` monochrome UI.
-- **Universal All-Device Engine (`25%`–`1600%` Infinite-Sharp Zoom):** `DeviceTierManager` (`LOW 32MB`/`MID 64MB`/`HIGH 112MB` RAM budgets + `onTrimMemory`), resolution-independent direct vector/subpixel text draw, frustum culling, `120ms` settled 3D viewport tiles, `1.75x+` `BitmapRegionDecoder` region streaming, toggleable haptic snap ticks, and 2-finger pinch/undo guard.
+- **Clean Launch Intro Order & Compact Splash:** Pure `#000000` zero-flash Android 12+ splash (`windowSplashScreenAnimatedIcon` empty 1dp), sleek centered `42%` width `logo_animation.mp4`, and session recovery dialog gated strictly behind `isSplashFinished == true`.
+- **Locked `100%` Min Zoom & Unmistakable Zoom Mode (`🔍`):** Clamped zoom strictly to `100%–1600%` with dead-center `(0,0)` pan clamp at `100%`; active `Zoom Mode` renders high-contrast `#FFFFFF` pill + `#111111` icon/text + dismissible `"Zoom Mode ON · Tap 🔍 to select layers"` hint, while 2-finger pinch works smoothly even when `🔍` is OFF.
+- **Zero-Freeze 2-Stage 3D Materials & Smooth Metallic Shading:** Eliminated synchronous UI-thread 3D/Emboss generation (`640px` `< 35ms` instant stage -> `200ms` debounced `1280px`/`1600px` HD stage), tight bounding-box SDF + raymarched extrusion, dual-pass smooth normals for banding-free `Mirror Chrome` / `Antique Brass`, and lightweight Compose gradient `Aa` swatches.
+- **Zero-Lag `My Projects` for 1,200+ Projects:** Immutable `SavedProjectMeta` keyed by `path`/`source`, cancellable `LaunchedEffect(meta.path)` decoding on `Dispatchers.IO.limitedParallelism(2)`, and `96×96` `RGB_565` (~18 KB) thumbnails in an `8 MB` `LruCache`.
 
 <!-- LANG:AR -->
 ### العربية
-- **شاشة فيديو افتتاحية (`#000000`) وتبسيط الأدوات:** عرض شعار LumaLab دون إيقاف الموسيقى مع إزالة `mockup` وخيارات الفيديو MP4 والأدوات المكررة من شريط النص.
-- **إطارات النصوص المترابطة (`text frame`) وإصلاح `Text on Path` و`3D Material`:** تدفق النص تلقائياً عبر الإطارات المرتبطة (`1 → 2 → 3`) وإصلاح تحجيم نص المسار وتوقف سحب النصوص ثلاثية الأبعاد.
-- **إعادة بناء أداة الممحاة بالكامل:** تحويل دقيق للإحداثيات بدون انزلاق، فرشاة `Repair` مع **`Smart Edge Lock`**، وضع **`Auto Subject`** و**`Logo / Solid BG`** لحماية تفاصيل الشعارات، معاينة `Dark -> Light -> Red Mask` و8 أيقونات أحادية اللون واضحة.
-- **استوديو `+ AI` الوكيل (`gemini-4-hydrogen` و`Nano Banana 3`) وتكبير 1600%:** استدعاء دوال Gemini المباشر للتحكم بالخطوط والألوان والطبقات وتوليد الصور، مع محرك `DeviceTierManager` ورسم المتجهات المباشر بدقة فائقة على جميع الأجهزة.
+- **شاشة بداية نظيفة بدون وميض:** خلفية `#000000` خالصة مع فيديو مدمج بعرض `42%` وتأجيل حوار استعادة الجلسة لما بعد انتهاء الفيديو.
+- **قفل الحد الأدنى للتكبير عند `100%` وزر `Zoom Mode` واضح:** تكبير `100%–1600%` مع تثبيت التمركز عند `100%`، وشارة `#FFFFFF` عالية التباين لوضع التكبير، مع دعم التكبير بإصبعين دائماً.
+- **معالجة 3D غير محجوبة وقائمة `My Projects` لأكثر من 1200 مشروع:** مرحلة فورية `640px` ثم ترقية HD بعد `200ms` وإصلاح تدرجات `Mirror Chrome` و`Antique Brass`، مع صور مصغرة `96×96` `RGB_565` بسرعة 60fps.
 
 <!-- LANG:HI -->
 ### हिन्दी
-- **लॉन्च इंट्रो स्प्लैश (`#000000`) व साफ़ ग्राफ़िक टूलबार:** बिना बैकग्राउंड म्यूज़िक रोके इंट्रो वीडियो, तथा `mockup`, अतिरिक्त टेक्स्ट विकल्प और सभी वीडियो/MP4 क्लटर हटाए गए।
-- **लिंक्ड टेक्स्ट फ़्रेम (`text frame`), `In/Out` रैप व 3D/Path फ़िक्स:** `1 → 2 → 3` मल्टी-शेप टेक्स्ट फ़्लो, `Text on Path` रीसाइज़ फ़िक्स और 3D मटीरियल ड्रैग/स्प्लिट समाधान।
-- **नया Eraser / BG Remove स्टूडियो:** सटीक मैट्रिक्स कर्सर मैपिंग, `Repair` + **`Smart Edge Lock`**, **`Auto Subject` | `Logo / Solid BG`** कटआउट, `Dark -> Light -> Red Mask` स्विचर, `Invert`/`Reset` व 8 अलग मोनोक्रोम आइकन।
-- **Agentic `+ AI` (`gemini-4-hydrogen` + `Nano Banana 3`) व 1600% शार्प ज़ूम:** 16 डायरेक्ट कैनवास/फ़ॉन्ट टूल्स, `Test Connection & Models`, `Undo AI Edit`, `DeviceTierManager` और सभी डिवाइस पर 60-120fps वेक्टर-शार्प ज़ूम।
+- **साफ़ लॉन्च इंट्रो और कॉम्पैक्ट स्प्लैश:** शुद्ध `#000000` बैकग्राउंड (बिना सफ़ेद `L` फ़्लैश), `42%` कॉम्पैक्ट `logo_animation.mp4`, और वीडियो पूरा होने के बाद ही रिकवरी डायलॉग।
+- **`100%` मिनिमम ज़ूम और स्पष्ट `Zoom Mode` (`🔍`):** `100%–1600%` ज़ूम व सेंटर पैन क्लैम्प, `#FFFFFF` हाई-कॉन्ट्रास्ट टॉगल पिल, तथा `🔍` OFF होने पर भी स्मूथ 2-फ़िंगर पिंच ज़ूम।
+- **नॉन-ब्लॉकिंग 2-स्टेज 3D मटीरियल व 60fps `My Projects`:** `< 35ms` `640px` स्टेज → `200ms` HD स्टेज, बैंडिंग-मुक्त `Mirror Chrome`/`Antique Brass`, और 1,200+ प्रोजेक्ट्स के लिए `96×96` `RGB_565` थंबनेल।
 
 ---
 **Release Info:** `__APK_NAME__` · `__NEW_MB__ MB` · Updated `__IST_TIME__` · SHA-256: `__NEW_SHORT12__…`
@@ -443,7 +438,7 @@ with open(notes_path, "r", encoding="utf-8") as f:
     body = f.read()
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump({
-        "name": f"LumaLab {tag} — Rebuilt Eraser, Agentic AI & Infinite-Sharp Zoom",
+        "name": f"LumaLab {tag} — Smoothness & Bug-Fix Rescue",
         "body": body,
         "draft": False,
         "make_latest": "true"
@@ -455,7 +450,7 @@ EDIT_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-time
     "https://api.github.com/repos/${REPO}/releases/${REL_ID}")"
 if [ "$EDIT_CODE" != "200" ]; then
     gh release edit "$TAG" --repo "$REPO" \
-        --title "LumaLab ${TAG} — Rebuilt Eraser, Agentic AI & Infinite-Sharp Zoom" \
+        --title "LumaLab ${TAG} — Smoothness & Bug-Fix Rescue" \
         --notes-file "$NOTES_FILE" \
         --latest --draft=false
 fi

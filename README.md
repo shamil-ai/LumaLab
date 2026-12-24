@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `24 Dec 2026, 05:04 PM IST` | **Version:** `v1.0.12` | **APK Size:** `165.4 MB` | **SHA-256:** `26bc3ea1c8bb…`
+> **Last Updated:** `24 Dec 2026, 06:12 PM IST` | **Version:** `v1.0.13` | **APK Size:** `165.4 MB` | **SHA-256:** `1545baf804dc…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -38,7 +38,7 @@
 </div>
 
 > [!TIP]
-> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.12.apk` and verify it against `checksums.sha256`.
+> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.13.apk` and verify it against `checksums.sha256`.
 
 ---
 
@@ -55,6 +55,7 @@ Most mobile design apps lock pro-grade typography, vector paths, and layered exp
 <a name="features"></a>
 ## Key Features & Latest Fixes
 
+- **v1.0.13 Smoothness & Bug-Fix Rescue:** Pure `#000000` zero-flash launch splash (`42%` compact `logo_animation.mp4` + post-splash recovery dialog gate), locked `100%–1600%` zoom with dead-center pan clamp, unmistakable `#FFFFFF` `Zoom Mode` pill + 2-finger pinch anytime, non-blocking 2-stage 3D Material pipeline + smooth `Mirror Chrome` / `Antique Brass` + Compose gradient `Aa` swatches, and `96×96` `RGB_565` zero-lag `My Projects` scrolling for 1,200+ projects.
 - **v1.0.12 Production Release:** Verified splash intro video centering & portrait scale boost (`1.42x`), rebuilt Eraser studio (`Smart Edge Lock`, `Logo / Solid BG` | `Auto Subject`, `Dark -> Light -> Red Mask`, 8 distinct monochrome tools), Agentic `+ AI` (`gemini-4-hydrogen` / `gemini-helium` / `gemini-nano-banana-3` with 16 direct tools + `Undo AI Edit`), and `25%–1600%` infinite-sharp zoom.
 - **v1.0.11 Universal All-Device Engine:** Zero-stall `DeviceTierManager` + full-engine `onTrimMemory`, `25%–1600%` resolution-independent vector/blend zoom, `120ms` settled viewport-tiled 3D/Emboss & EXIF-exact `BitmapRegionDecoder` tiles, zero-recomposition `zoomPercentFlow`, `44dp–48dp` touch targets + outward small-layer corner handles, and `shortEdges` display-cutout safe areas.
 - **v1.0.10 Rebuilt Eraser, Agentic AI & Universal Engine:** Rebuilt `FullScreenEraser` (`Matrix` cursor mapping, `Repair` + `Smart Edge Lock`, `AI-Auto` `Auto Subject` | `Logo / Solid BG`, `Dark -> Light -> Red Mask` preview, labeled `Invert`/`Reset`, 8 distinct monochrome tools); upgraded `+ AI` to `gemini-4-hydrogen` / `gemini-helium` / `gemini-3.8-flash` + `gemini-nano-banana-3` with 6-turn Function Calling across 16 direct canvas/font tools, live `Test Connection & Models`, Keystore key encryption, and `Undo AI Edit`; and added `DeviceTierManager` (`LOW 32MB`/`MID 64MB`/`HIGH 112MB`) + `25%–1600%` resolution-independent zoom, frustum culling, `1.75x+` `BitmapRegionDecoder` region streaming, and toggleable haptic snap ticks.

@@ -907,7 +907,10 @@ object CanvasRenderer {
         val supportsNativeBlend = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         return state.layers.none { l ->
             l.isVisible && (
-                psFilterOf(l)?.isGlassLiquid() == true ||
+                psFilterOf(l)?.isActive() == true ||
+                    embossOf(l)?.enabled == true ||
+                    adjustmentsOf(l)?.isIdentity() == false ||
+                    UniversalLayerEffectRenderer.hasActiveUniversalEffects(l) ||
                     (!supportsNativeBlend && l.blendMode != LayerBlendMode.NORMAL)
                 )
         }
@@ -1218,6 +1221,19 @@ object CanvasRenderer {
         is ImageLayer -> layer.adjustments
         is ShapeLayer -> layer.adjustments
         is TextLayer -> layer.adjustments
+        else -> null
+    }
+
+    private fun embossOf(layer: CanvasLayer): EmbossConfig? = when (layer) {
+        is ImageLayer -> layer.emboss
+        is ShapeLayer -> layer.emboss
+        is TextLayer -> layer.emboss
+        else -> null
+    }
+
+    private fun layer3dOf(layer: CanvasLayer): Layer3DConfig? = when (layer) {
+        is ImageLayer -> layer.layer3d
+        is ShapeLayer -> layer.layer3d
         else -> null
     }
 
@@ -2214,53 +2230,87 @@ object CanvasRenderer {
 
             if (layer.perspective.enabled && !layer.perspective.isIdentity()) {
                 val measuredH = if (layer is TextLayer) maxOf(layer.height, measureTextLayerHeight(layer)) else null
-                val bounds = PerspectiveWarpEngine.computeExpandedCanvasBounds(layer, measuredH)
-                val isTightHit = canvasX in (bounds.left - 12f)..(bounds.right + 12f) &&
-                    canvasY in (bounds.top - 12f)..(bounds.bottom + 12f)
-                if (isTightHit) return layer
-                bounds.inset(-24f, -24f)
-                if (isSmallExpandable) {
-                    val extraW = ((minHit - bounds.width()) * 0.5f).coerceAtLeast(0f)
-                    val extraH = ((minHit - bounds.height()) * 0.5f).coerceAtLeast(0f)
-                    bounds.inset(-extraW, -extraH)
-                }
-                if (bounds.contains(canvasX, canvasY)) {
-                    if (isSmallExpandable) {
-                        if (firstExpandedSmallHit == null) firstExpandedSmallHit = layer
-                    } else {
-                        return firstExpandedSmallHit ?: layer
+                val bounds = runCatching {
+                    PerspectiveWarpEngine.computeExpandedCanvasBounds(layer, measuredH)
+                }.getOrNull()
+                if (bounds != null &&
+                    bounds.left.isFinite() && bounds.top.isFinite() &&
+                    bounds.right.isFinite() && bounds.bottom.isFinite()
+                ) {
+                    if (bounds.width() < 32f) {
+                        val cx = bounds.centerX()
+                        bounds.left = cx - 16f; bounds.right = cx + 16f
                     }
+                    if (bounds.height() < 32f) {
+                        val cy = bounds.centerY()
+                        bounds.top = cy - 16f; bounds.bottom = cy + 16f
+                    }
+                    val isTightHit = canvasX in (bounds.left - 12f)..(bounds.right + 12f) &&
+                        canvasY in (bounds.top - 12f)..(bounds.bottom + 12f)
+                    if (isTightHit) return layer
+                    bounds.inset(-24f, -24f)
+                    if (isSmallExpandable) {
+                        val extraW = ((minHit - bounds.width()) * 0.5f).coerceAtLeast(0f)
+                        val extraH = ((minHit - bounds.height()) * 0.5f).coerceAtLeast(0f)
+                        bounds.inset(-extraW, -extraH)
+                    }
+                    if (bounds.contains(canvasX, canvasY)) {
+                        if (isSmallExpandable) {
+                            if (firstExpandedSmallHit == null) firstExpandedSmallHit = layer
+                        } else {
+                            return firstExpandedSmallHit ?: layer
+                        }
+                    }
+                    continue
                 }
-                continue
             }
 
-            val dx = canvasX - layer.x
-            val dy = canvasY - layer.y
-            val rad = -Math.toRadians(layer.rotation.toDouble())
+            val lxPos = layer.x.finiteOr(0f)
+            val lyPos = layer.y.finiteOr(0f)
+            val lRot = layer.rotation.finiteOr(0f)
+            val sx = layer.scaleX.finiteOr(1f).let { if (abs(it) < 0.01f) 0.01f else it }
+            val sy = layer.scaleY.finiteOr(1f).let { if (abs(it) < 0.01f) 0.01f else it }
+            val dx = canvasX - lxPos
+            val dy = canvasY - lyPos
+            val rad = -Math.toRadians(lRot.toDouble())
             val cosA = cos(rad).toFloat()
             val sinA = sin(rad).toFloat()
             val localX = dx * cosA - dy * sinA
             val localY = dx * sinA + dy * cosA
             val localTight = computeLocalTightBounds(layer)
-            val tightL = minOf(localTight.left * layer.scaleX, localTight.right * layer.scaleX)
-            val tightR = maxOf(localTight.left * layer.scaleX, localTight.right * layer.scaleX)
-            val tightT = minOf(localTight.top * layer.scaleY, localTight.bottom * layer.scaleY)
-            val tightB = maxOf(localTight.top * layer.scaleY, localTight.bottom * layer.scaleY)
+            val rawTightL = minOf(localTight.left * sx, localTight.right * sx).finiteOr(-16f)
+            val rawTightR = maxOf(localTight.left * sx, localTight.right * sx).finiteOr(16f)
+            val rawTightT = minOf(localTight.top * sy, localTight.bottom * sy).finiteOr(-16f)
+            val rawTightB = maxOf(localTight.top * sy, localTight.bottom * sy).finiteOr(16f)
+            val tightL = if (rawTightR - rawTightL < 32f) (rawTightL + rawTightR) * 0.5f - 16f else rawTightL
+            val tightR = if (rawTightR - rawTightL < 32f) (rawTightL + rawTightR) * 0.5f + 16f else rawTightR
+            val tightT = if (rawTightB - rawTightT < 32f) (rawTightT + rawTightB) * 0.5f - 16f else rawTightT
+            val tightB = if (rawTightB - rawTightT < 32f) (rawTightT + rawTightB) * 0.5f + 16f else rawTightB
+
+            val l3d = layer3dOf(layer)
+            val has3dTransform = layer.rotateX.finiteOr(0f) != 0f ||
+                layer.rotateY.finiteOr(0f) != 0f ||
+                l3d?.enabled == true ||
+                (layer is TextLayer && layer.is3dTextEnabled)
 
             if (layer is ImageLayer) {
                 val l = tightL - 24f
                 val r = tightR + 24f
                 val t = tightT - 24f
                 val b = tightB + 24f
-                if (localX in l..r && localY in t..b && isOpaqueImageHit(layer, localX, localY)) {
+                if (localX in l..r && localY in t..b && (has3dTransform || isOpaqueImageHit(layer, localX, localY))) {
                     return firstExpandedSmallHit ?: layer
                 }
                 continue
             }
 
-            val mat3dPad = if (psFilterOf(layer)?.material3d?.enabled == true) {
-                (psFilterOf(layer)!!.material3d.extrusionDepth * 0.35f + 16f).coerceIn(12f, 48f)
-            } else 0f
+            val mat3dPad = maxOf(
+                if (psFilterOf(layer)?.material3d?.enabled == true) {
+                    (psFilterOf(layer)!!.material3d.extrusionDepth * 0.35f + 16f).coerceIn(12f, 48f)
+                } else 0f,
+                if (l3d?.enabled == true) (l3d.depth * 0.5f + 12f).coerceIn(12f, 48f) else 0f,
+                if (layer is TextLayer && layer.is3dTextEnabled) (layer.depth3d * 0.5f + 12f).coerceIn(12f, 48f) else 0f
+            )
             val isTightHit = localX in (tightL - 12f - mat3dPad)..(tightR + 12f + mat3dPad) &&
                 localY in (tightT - 12f - mat3dPad)..(tightB + 12f + mat3dPad)
             if (isTightHit) return layer
@@ -3301,72 +3351,6 @@ object CanvasRenderer {
                 flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
             }
             canvas.drawBitmap(processed, null, dst, p)
-
-            // Viewport-aware high-DPI tile when zoomed in past full-layer cap (3D Material / Emboss print-sharp at 600%-1600%!)
-            val visRect = activeVisibleCanvasRect.get()
-            if (!isSync && vpZoom > 1.25f && activeZoomSettled.get() == true && visRect != null &&
-                maxSide * desiredScale > capDim * 1.15f && !layer.psFilter.brushMaskEnabled &&
-                layer.rotateX == 0f && layer.rotateY == 0f && layer.perspective.let { !it.enabled || it.isIdentity() }
-            ) {
-                val localVis = scratch.rectF2
-                if (computeLocalVisibleIntersection(layer, totalW / 2f, totalH / 2f, visRect, 48f, localVis)) {
-                    val qL = (floor(localVis.left / 16f) * 16f).coerceIn(-totalW / 2f, totalW / 2f)
-                    val qT = (floor(localVis.top / 16f) * 16f).coerceIn(-totalH / 2f, totalH / 2f)
-                    val qR = (ceil(localVis.right / 16f) * 16f).coerceIn(qL + 16f, totalW / 2f)
-                    val qB = (ceil(localVis.bottom / 16f) * 16f).coerceIn(qT + 16f, totalH / 2f)
-                    localVis.set(qL, qT, qR, qB)
-                    val maxTileCap = DeviceTierManager.maxTileEdgePx
-                    val tileScale = minOf(desiredScale, maxTileCap.toFloat() / maxOf(localVis.width(), localVis.height()).coerceAtLeast(1f)).coerceAtLeast(1.2f)
-                    val tw = (localVis.width() * tileScale).roundToInt().coerceIn(64, maxTileCap)
-                    val th = (localVis.height() * tileScale).roundToInt().coerceIn(64, maxTileCap)
-                    val tileKey = "vptile|${baseKey}|${layer.emboss.hashCode()}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${qL.roundToInt()},${qT.roundToInt()},${qR.roundToInt()},${qB.roundToInt()}|${tw}x${th}"
-                    val cachedTile = viewportEffectTileCache.get(tileKey)
-                    if (cachedTile != null && !cachedTile.isRecycled) {
-                        canvas.drawBitmap(cachedTile, null, localVis, p)
-                    } else if (pendingViewportEffectTiles.putIfAbsent(tileKey, true) == null) {
-                        val layerSnap = layer
-                        val cropSnap = RectF(localVis)
-                        activeViewportEffectJobs["txt_${layer.id}"]?.cancel()
-                        activeViewportEffectJobs["txt_${layer.id}"] = viewportEffectScope.launch {
-                            try {
-                                val tileBase = BitmapUtils.safeCreateBitmap(tw, th)
-                                val tc = Canvas(tileBase)
-                                tc.scale(tw / cropSnap.width().coerceAtLeast(1f), th / cropSnap.height().coerceAtLeast(1f))
-                                tc.translate(-cropSnap.left, -cropSnap.top)
-                                drawTextLayerDirect(tc, layerSnap)
-                                var curTile = tileBase
-                                if (layerSnap.emboss.enabled) {
-                                    val emb = EmbossEngine.applyEmboss(curTile, layerSnap.emboss)
-                                    if (emb !== curTile) {
-                                        if (!curTile.isRecycled) curTile.recycle()
-                                        curTile = emb
-                                    }
-                                }
-                                if (layerSnap.psFilter.isActive()) {
-                                    val fil = PhotoshopFilterEngine.applyFilter(curTile, layerSnap.psFilter, maxTileCap)
-                                    if (fil !== curTile) {
-                                        if (!curTile.isRecycled) curTile.recycle()
-                                        curTile = fil
-                                    }
-                                }
-                                if (!layerSnap.adjustments.isIdentity()) {
-                                    val adj = ProAdjustmentEngine.applyAdjustments(curTile, layerSnap.adjustments, maxTileCap)
-                                    if (adj !== curTile) {
-                                        if (!curTile.isRecycled) curTile.recycle()
-                                        curTile = adj
-                                    }
-                                }
-                                if (!curTile.isRecycled) {
-                                    viewportEffectTileCache.put(tileKey, curTile)
-                                    BitmapUtils.notifyAsyncUpdate()
-                                }
-                            } finally {
-                                pendingViewportEffectTiles.remove(tileKey)
-                            }
-                        }
-                    }
-                }
-            }
 
             if (isSync) {
                 locallyCreated?.takeIf { !it.isRecycled }?.recycle()
@@ -5271,71 +5255,6 @@ object CanvasRenderer {
                 flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
             }
             canvas.drawBitmap(processed, null, dst, p)
-
-            val visRect = activeVisibleCanvasRect.get()
-            if (!isSync && vpZoom > 1.25f && activeZoomSettled.get() == true && visRect != null &&
-                maxSide * desiredScale > capDim * 1.15f && !layer.psFilter.brushMaskEnabled &&
-                layer.rotateX == 0f && layer.rotateY == 0f && layer.perspective.let { !it.enabled || it.isIdentity() }
-            ) {
-                val localVis = scratch.rectF2
-                if (computeLocalVisibleIntersection(layer, totalW / 2f, totalH / 2f, visRect, 48f, localVis)) {
-                    val qL = (floor(localVis.left / 16f) * 16f).coerceIn(-totalW / 2f, totalW / 2f)
-                    val qT = (floor(localVis.top / 16f) * 16f).coerceIn(-totalH / 2f, totalH / 2f)
-                    val qR = (ceil(localVis.right / 16f) * 16f).coerceIn(qL + 16f, totalW / 2f)
-                    val qB = (ceil(localVis.bottom / 16f) * 16f).coerceIn(qT + 16f, totalH / 2f)
-                    localVis.set(qL, qT, qR, qB)
-                    val maxTileCap = DeviceTierManager.maxTileEdgePx
-                    val tileScale = minOf(desiredScale, maxTileCap.toFloat() / maxOf(localVis.width(), localVis.height()).coerceAtLeast(1f)).coerceAtLeast(1.2f)
-                    val tw = (localVis.width() * tileScale).roundToInt().coerceIn(64, maxTileCap)
-                    val th = (localVis.height() * tileScale).roundToInt().coerceIn(64, maxTileCap)
-                    val tileKey = "vptile|${baseKey}|${layer.emboss.hashCode()}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${qL.roundToInt()},${qT.roundToInt()},${qR.roundToInt()},${qB.roundToInt()}|${tw}x${th}"
-                    val cachedTile = viewportEffectTileCache.get(tileKey)
-                    if (cachedTile != null && !cachedTile.isRecycled) {
-                        canvas.drawBitmap(cachedTile, null, localVis, p)
-                    } else if (pendingViewportEffectTiles.putIfAbsent(tileKey, true) == null) {
-                        val layerSnap = layer
-                        val cropSnap = RectF(localVis)
-                        activeViewportEffectJobs["shp_${layer.id}"]?.cancel()
-                        activeViewportEffectJobs["shp_${layer.id}"] = viewportEffectScope.launch {
-                            try {
-                                val tileBase = BitmapUtils.safeCreateBitmap(tw, th)
-                                val tc = Canvas(tileBase)
-                                tc.scale(tw / cropSnap.width().coerceAtLeast(1f), th / cropSnap.height().coerceAtLeast(1f))
-                                tc.translate(-cropSnap.left, -cropSnap.top)
-                                drawShapeLayerDirect(tc, layerSnap)
-                                var curTile = tileBase
-                                if (layerSnap.emboss.enabled) {
-                                    val emb = EmbossEngine.applyEmboss(curTile, layerSnap.emboss)
-                                    if (emb !== curTile) {
-                                        if (!curTile.isRecycled) curTile.recycle()
-                                        curTile = emb
-                                    }
-                                }
-                                if (layerSnap.psFilter.isActive()) {
-                                    val fil = PhotoshopFilterEngine.applyFilter(curTile, layerSnap.psFilter, maxTileCap)
-                                    if (fil !== curTile) {
-                                        if (!curTile.isRecycled) curTile.recycle()
-                                        curTile = fil
-                                    }
-                                }
-                                if (!layerSnap.adjustments.isIdentity()) {
-                                    val adj = ProAdjustmentEngine.applyAdjustments(curTile, layerSnap.adjustments, maxTileCap)
-                                    if (adj !== curTile) {
-                                        if (!curTile.isRecycled) curTile.recycle()
-                                        curTile = adj
-                                    }
-                                }
-                                if (!curTile.isRecycled) {
-                                    viewportEffectTileCache.put(tileKey, curTile)
-                                    BitmapUtils.notifyAsyncUpdate()
-                                }
-                            } finally {
-                                pendingViewportEffectTiles.remove(tileKey)
-                            }
-                        }
-                    }
-                }
-            }
 
             if (isSync) {
                 locallyCreated?.takeIf { !it.isRecycled }?.recycle()

@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
                 var showIntroSplash by rememberSaveable { mutableStateOf(true) }
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
                     LumaLabScreen(
+                        isSplashFinished = !showIntroSplash,
                         crashMessage = crashMsgState.value,
                         onDismissCrash = { crashMsgState.value = null },
                         incomingPlpUri = incomingPlpUriState.value,
@@ -229,6 +230,7 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
 
     val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
     val surfaceRef = remember { mutableStateOf<Surface?>(null) }
+    var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -258,32 +260,14 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxWidth(0.42f)
+                .aspectRatio(videoAspectRatio),
             factory = { ctx ->
                 TextureView(ctx).apply {
                     val tv = this
                     tv.alpha = 0f
                     tv.isOpaque = true
-                    fun applyCenterInsideTransform(viewW: Int, viewH: Int, vidW: Int, vidH: Int) {
-                        if (viewW <= 0 || viewH <= 0 || vidW <= 0 || vidH <= 0) return
-                        val baseScale = minOf(viewW.toFloat() / vidW.toFloat(), viewH.toFloat() / vidH.toFloat())
-                        val portraitBoost = if (viewH > viewW && vidW >= vidH) {
-                            // Keep aspect-ratio-preserving fitCenter and gently boost ~1.42x on portrait phones
-                            // (clamped so the centered logo never clips on narrow screens or overflows vertically)
-                            val maxVertSafe = (viewH.toFloat() / (vidH * baseScale).coerceAtLeast(1f)).coerceAtLeast(1f)
-                            minOf(1.42f, maxVertSafe)
-                        } else {
-                            1.0f
-                        }
-                        val scale = baseScale * portraitBoost
-                        val scaledW = vidW * scale
-                        val scaledH = vidH * scale
-                        val m = Matrix().apply {
-                            setScale(scaledW / viewW.toFloat(), scaledH / viewH.toFloat())
-                            postTranslate((viewW - scaledW) * 0.5f, (viewH - scaledH) * 0.5f)
-                        }
-                        tv.setTransform(m)
-                    }
 
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
@@ -303,7 +287,9 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
                                     setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                                     afd.close()
                                     setOnVideoSizeChangedListener { _, vw, vh ->
-                                        applyCenterInsideTransform(tv.width, tv.height, vw, vh)
+                                        if (vw > 0 && vh > 0) {
+                                            videoAspectRatio = (vw.toFloat() / vh.toFloat()).coerceIn(0.4f, 3.0f)
+                                        }
                                     }
                                     setOnInfoListener { _, what, _ ->
                                         if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
@@ -312,12 +298,11 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
                                         false
                                     }
                                     setOnPreparedListener { prepared ->
-                                        applyCenterInsideTransform(
-                                            tv.width,
-                                            tv.height,
-                                            prepared.videoWidth,
-                                            prepared.videoHeight
-                                        )
+                                        val vw = prepared.videoWidth
+                                        val vh = prepared.videoHeight
+                                        if (vw > 0 && vh > 0) {
+                                            videoAspectRatio = (vw.toFloat() / vh.toFloat()).coerceIn(0.4f, 3.0f)
+                                        }
                                         prepared.start()
                                         tv.postDelayed({ tv.alpha = 1f }, 60L)
                                     }
@@ -334,14 +319,7 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
                             }
                         }
 
-                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                            val mp = mediaPlayerRef.value ?: return
-                            runCatching {
-                                if (mp.videoWidth > 0 && mp.videoHeight > 0) {
-                                    applyCenterInsideTransform(width, height, mp.videoWidth, mp.videoHeight)
-                                }
-                            }
-                        }
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
 
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                             runCatching { mediaPlayerRef.value?.setSurface(null) }
@@ -566,6 +544,7 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
 
 @Composable
 fun LumaLabScreen(
+    isSplashFinished: Boolean = true,
     crashMessage: String? = null,
     onDismissCrash: () -> Unit = {},
     incomingPlpUri: Uri? = null,
@@ -921,7 +900,6 @@ fun LumaLabScreen(
                 .fillMaxSize()
                 .background(LumaColors.PureBlack)
                 .padding(innerPadding)
-                .imePadding()
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // 1. EXACT FLAT 2-ROW TOP BAR (topmost solid layer, blocks touch passthrough)
@@ -1360,6 +1338,7 @@ fun LumaLabScreen(
     }
 
     LumaLabProjectAndAiDialogs(
+        isSplashFinished = isSplashFinished,
         vm = vm,
         ui = ui,
         project = project,
@@ -1409,7 +1388,7 @@ fun LumaLabScreen(
     }
 
     val curUpdate = availableUpdate
-    if (showUpdateDialog && curUpdate != null) {
+    if (isSplashFinished && showUpdateDialog && curUpdate != null) {
         UpdateDialog(
             update = curUpdate,
             mode = updateDialogMode,
@@ -1448,6 +1427,7 @@ fun LumaLabScreen(
 
 @Composable
 private fun LumaLabProjectAndAiDialogs(
+    isSplashFinished: Boolean,
     vm: LumaViewModel,
     ui: LumaUiState,
     project: ProjectState,
@@ -1524,7 +1504,7 @@ private fun LumaLabProjectAndAiDialogs(
         )
     }
 
-    if (ui.showRecoverSessionDialog) {
+    if (isSplashFinished && ui.showRecoverSessionDialog) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { vm.dismissRecoverSessionDialog(discardAutosave = false) },
             properties = androidx.compose.ui.window.DialogProperties(
@@ -2153,6 +2133,7 @@ private fun LumaCanvasWorkspaceHost(
     CanvasWorkspace(
         project = project,
         isZoomMode = ui.isZoomMode,
+        onExitZoomMode = { if (ui.isZoomMode) vm.toggleZoomMode() },
         isToolActive = isAnyToolActive,
         isRulerEnabled = ui.isRulerEnabled,
         rulerUnit = ui.rulerUnit,

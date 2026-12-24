@@ -618,36 +618,34 @@ private fun TopZoomControl(
     onResetZoom: () -> Unit
 ) {
     val zoomPercent by (zoomPercentFlow?.collectAsState() ?: remember(fallbackZoomPercent) { mutableIntStateOf(fallbackZoomPercent) })
-    Row(
-        modifier = Modifier
-            .height(44.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (isZoomMode) Color(0xFF262626) else Color.Transparent)
-            .border(
-                width = if (isZoomMode) 1.dp else 0.dp,
-                color = if (isZoomMode) Color(0xFF737373) else Color.Transparent,
-                shape = RoundedCornerShape(6.dp)
-            ),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
+    if (isZoomMode) {
+        Row(
             modifier = Modifier
-                .widthIn(min = 36.dp)
-                .fillMaxHeight()
-                .combinedClickable(
-                    onClick = onToggleZoom,
-                    onLongClick = onResetZoom
-                ),
-            contentAlignment = Alignment.Center
+                .height(30.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            PixelLabIcon(
-                R.drawable.pl_action_zoom,
-                "Zoom",
-                if (isZoomMode) Color.White else Color(0xFFD4D4D4),
-                Modifier.size(17.dp)
-            )
-        }
-        if (isZoomMode || zoomPercent != 100) {
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 26.dp)
+                    .fillMaxHeight()
+                    .combinedClickable(
+                        onClick = onToggleZoom,
+                        onDoubleClick = onResetZoom,
+                        onLongClick = onResetZoom
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                PixelLabIcon(
+                    R.drawable.pl_action_zoom,
+                    "Zoom Mode ON",
+                    Color(0xFF111111),
+                    Modifier.size(16.dp)
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
@@ -658,19 +656,57 @@ private fun TopZoomControl(
                     .padding(end = 3.dp),
                 contentAlignment = Alignment.Center
             ) {
+                Text(
+                    text = "$zoomPercent%",
+                    color = Color(0xFF111111),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF1E1E1E)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 32.dp)
+                    .fillMaxHeight()
+                    .combinedClickable(
+                        onClick = onToggleZoom,
+                        onDoubleClick = onResetZoom,
+                        onLongClick = onResetZoom
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                PixelLabIcon(
+                    R.drawable.pl_action_zoom,
+                    "Zoom",
+                    Color(0xFFC4C8D0),
+                    Modifier.size(16.dp)
+                )
+            }
+            if (zoomPercent != 100) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isZoomMode) Color(0xFF262626) else Color(0xFF1A1A1A))
-                        .border(0.8.dp, if (isZoomMode) Color(0xFF737373) else Color(0xFF4D4D4D), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .fillMaxHeight()
+                        .combinedClickable(
+                            onClick = onResetZoom,
+                            onDoubleClick = onResetZoom
+                        )
+                        .padding(start = 1.dp, end = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "$zoomPercent%",
-                        color = Color.White,
+                        color = Color(0xFFE2E8F0),
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
                 }

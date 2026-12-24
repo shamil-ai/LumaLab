@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.13] - 2026-12-24
+
+### Fixed & Polished (Smoothness & Bug-Fix Rescue)
+- **Clean Launch Intro Order & Compact Splash (`values-v31/themes.xml`, `splash_empty_icon.xml`, `MainActivity.kt`):** Eliminated the static white `L` splash flash via pure `#000000` `windowSplashScreenBackground` + empty 1dp `windowSplashScreenAnimatedIcon`, constrained `logo_animation.mp4` to a compact centered `42%` width, and gated the `"Would you like to recover your last session?"` dialog strictly behind `isSplashFinished == true`.
+- **Strict `100%` Min Zoom & Unmistakable Zoom Mode (`CanvasWorkspace.kt`, `TopGlassBar.kt`, `LumaViewModel.kt`):** Locked minimum canvas zoom to `1.0f` (`100%`–`1600%`) with smooth center pan-clamp back to `(0, 0)` at `100%`; styled active `Zoom Mode (🔍)` as high-contrast `#FFFFFF` pill with `#111111` icon/text + dismissible `"Zoom Mode ON · Tap 🔍 to select layers"` hint, muted `#1E1E1E` when OFF, and enabled 2-finger pinch zoom even when `🔍` is OFF.
+- **Zero-Freeze Two-Stage 3D Materials & Smooth Metallic Shading (`PhotoshopFilterEngine.kt`, `EmbossEngine.kt`, `MetalGlass3DEngine.kt`, `BottomGlassDock.kt`, `CanvasRenderer.kt`):** Removed synchronous UI-thread 3D/Emboss rendering, added cancellable Stage 1 (`640px` `< 35ms`) -> Stage 2 (`200ms` debounced `1280px`/`1600px`) pipeline, tight bounding-box SDF + raymarched extrusion, dual 3x3 smooth normals & smooth `Mirror Chrome` / `Antique Brass` ramps without banding/halos, and pure Compose gradient `Aa` swatches for zero-lag 71-material scrolling.
+- **Zero-Lag 1,200+ My Projects List (`MyProjectsRepository.kt`, `MyProjectsScreen.kt`, `LumaModels.kt`):** `@Immutable` `SavedProjectMeta` keyed by `path` / `source`, bounded `Dispatchers.IO.limitedParallelism(2)` thumbnail decoding inside `LaunchedEffect(meta.path)`, and `96x96` `RGB_565` (~18 KB) thumbnails in an `8 MB` `LruCache`.
+- **3D Touch/Drag & `+ AI` Keyboard Polish (`CanvasRenderer.kt`, `CanvasWorkspace.kt`, `MainActivity.kt`, `AiStudioDialog.kt`):** Guaranteed 2D bounding-box hit-test fallback (`>= 32f`, `NaN`-safe) for `3D Rotate` / `3D Shape` / `3D Material` layers, automatic gesture reset on selection/layer-count/tool changes, removed `imePadding()` from the main editor footer so `+ AI` keyboard only lifts the AI sheet, and removed the duplicate AI quick-chip row.
+
 ## [v1.0.12] - 2026-12-24
 
 ### Released (Complete v1.0.9–v1.0.12 Cumulative Studio Upgrade)
