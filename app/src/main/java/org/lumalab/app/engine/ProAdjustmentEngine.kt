@@ -20,16 +20,52 @@ import kotlin.random.Random
 
 object ProAdjustmentEngine {
 
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val adjustedCache = LruCache<String, Bitmap>(28)
-    private val eraseColorCache = LruCache<String, Bitmap>(24)
-    private val basePreviewCache = LruCache<String, Bitmap>(12)
+    private val engineScope = CoroutineScope(SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
+    private val adjustedCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 2).coerceIn(6 * 1024, 28 * 1024)) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    private val eraseColorCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 3).coerceIn(4 * 1024, 20 * 1024)) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    private val basePreviewCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 4).coerceIn(4 * 1024, 16 * 1024)) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
     private val basePixelsCache = LruCache<String, Triple<Int, Int, IntArray>>(8)
     private val lastReadyByTarget = ConcurrentHashMap<String, Bitmap>()
     private val lastReadyKeyByTarget = ConcurrentHashMap<String, String>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val hiResJobs = ConcurrentHashMap<String, Job>()
     private val pendingKeys = ConcurrentHashMap<String, String>()
+
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            adjustedCache.evictAll()
+            eraseColorCache.evictAll()
+            basePreviewCache.evictAll()
+            basePixelsCache.evictAll()
+            lastReadyByTarget.clear()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            basePixelsCache.evictAll()
+            basePreviewCache.evictAll()
+            adjustedCache.trimToSize(adjustedCache.maxSize() / 3)
+            eraseColorCache.trimToSize(eraseColorCache.maxSize() / 2)
+            if (DeviceTierManager.isLowRamTier) lastReadyByTarget.clear()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            adjustedCache.trimToSize(adjustedCache.maxSize() / 2)
+            eraseColorCache.trimToSize(eraseColorCache.maxSize() / 2)
+        }
+    }
 
     private fun isFastPerPixelOnly(adj: ProAdjustments): Boolean {
         return adj.blurAmount == 0f &&

@@ -458,7 +458,7 @@ object ProStudioIcons {
         }.build()
     }
 
-    // --- TEXT WRAP, MAGAZINE COLUMNS & MOCKUP STUDIO (4 Icons) ---
+    // --- TEXT WRAP & MAGAZINE COLUMNS (3 Icons) ---
 
     // 8. Wrap Out (Text lines wrapping cleanly around a center object)
     val TextWrapOut: ImageVector by lazy {
@@ -512,15 +512,90 @@ object ProStudioIcons {
         }.build()
     }
 
-    // 11. Mockup Studio (3D Isometric Presentation Box / Scene)
-    val MockupStudioCube: ImageVector by lazy {
-        ImageVector.Builder("MockupStudioCube", 24.dp, 24.dp, 24f, 24f).apply {
-            path(stroke = w, strokeLineWidth = 1.7f, strokeLineJoin = StrokeJoin.Round) {
-                moveTo(12f, 3.2f); lineTo(20f, 7.6f); lineTo(20f, 16.4f); lineTo(12f, 20.8f); lineTo(4f, 16.4f); lineTo(4f, 7.6f); close()
+    // 11. Eraser AI-Auto Subject Cutout (Distinct framed person/object cutout icon)
+    val EraserAiSubject: ImageVector by lazy {
+        ImageVector.Builder("EraserAiSubject", 24.dp, 24.dp, 24f, 24f).apply {
+            // Corner brackets
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4f, 8.5f); lineTo(4f, 4f); lineTo(8.5f, 4f)
+                moveTo(15.5f, 4f); lineTo(20f, 4f); lineTo(20f, 8.5f)
+                moveTo(4f, 15.5f); lineTo(4f, 20f); lineTo(8.5f, 20f)
+                moveTo(15.5f, 20f); lineTo(20f, 20f); lineTo(20f, 15.5f)
             }
+            // Subject head + shoulders silhouette outline
             path(stroke = w, strokeLineWidth = 1.6f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
-                moveTo(4f, 7.6f); lineTo(12f, 12f); lineTo(20f, 7.6f)
-                moveTo(12f, 12f); lineTo(12f, 20.8f)
+                moveTo(12f, 7.2f)
+                curveTo(13.6f, 7.2f, 14.8f, 8.4f, 14.8f, 10f)
+                curveTo(14.8f, 11.6f, 13.6f, 12.8f, 12f, 12.8f)
+                curveTo(10.4f, 12.8f, 9.2f, 11.6f, 9.2f, 10f)
+                curveTo(9.2f, 8.4f, 10.4f, 7.2f, 12f, 7.2f); close()
+                moveTo(7.4f, 17.5f)
+                curveTo(8.1f, 15.0f, 9.9f, 14.0f, 12f, 14.0f)
+                curveTo(14.1f, 14.0f, 15.9f, 15.0f, 16.6f, 17.5f)
+            }
+        }.build()
+    }
+
+    // 12. Eraser Color Dropper (Distinct eyedropper + droplet, replaces star icon)
+    val EraserDropper: ImageVector by lazy {
+        ImageVector.Builder("EraserDropper", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(19.2f, 4.8f)
+                curveTo(18.0f, 3.6f, 16.0f, 3.6f, 14.8f, 4.8f)
+                lineTo(13.0f, 6.6f)
+                lineTo(17.4f, 11.0f)
+                lineTo(19.2f, 9.2f)
+                curveTo(20.4f, 8.0f, 20.4f, 6.0f, 19.2f, 4.8f); close()
+                moveTo(13.9f, 7.5f); lineTo(5.8f, 15.6f); lineTo(4.6f, 19.4f); lineTo(8.4f, 18.2f); lineTo(16.5f, 10.1f)
+                moveTo(11.6f, 5.8f); lineTo(18.2f, 12.4f)
+            }
+        }.build()
+    }
+
+    // 13. Eraser Dashed Selection Box + Pointer
+    val EraserSelectBox: ImageVector by lazy {
+        ImageVector.Builder("EraserSelectBox", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.6f, strokeLineCap = StrokeCap.Round) {
+                moveTo(4f, 7f); lineTo(4f, 4f); lineTo(7f, 4f)
+                moveTo(10.5f, 4f); lineTo(13.5f, 4f)
+                moveTo(17f, 4f); lineTo(20f, 4f); lineTo(20f, 7f)
+                moveTo(4f, 10.5f); lineTo(4f, 13.5f)
+                moveTo(20f, 10.5f); lineTo(20f, 12.5f)
+                moveTo(4f, 17f); lineTo(4f, 20f); lineTo(7f, 20f)
+            }
+            path(fill = w, stroke = w, strokeLineWidth = 1.1f, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(13f, 12f); lineTo(13f, 20.2f); lineTo(15.6f, 17.8f); lineTo(19.6f, 17.8f); close()
+            }
+        }.build()
+    }
+
+    // 14. Eraser Diagonal Magic Wand with Tiny Sparkles (NO star-in-circle)
+    val EraserMagicWand: ImageVector by lazy {
+        ImageVector.Builder("EraserMagicWand", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round) {
+                moveTo(4.2f, 19.8f); lineTo(14.5f, 9.5f)
+            }
+            path(stroke = w, strokeLineWidth = 1.5f, strokeLineCap = StrokeCap.Round) {
+                moveTo(16.5f, 3.8f); lineTo(16.5f, 6.8f)
+                moveTo(15f, 5.3f); lineTo(18f, 5.3f)
+                moveTo(19.8f, 9.5f); lineTo(19.8f, 12.1f)
+                moveTo(18.5f, 10.8f); lineTo(21.1f, 10.8f)
+                moveTo(9.8f, 4.5f); lineTo(9.8f, 6.7f)
+                moveTo(8.7f, 5.6f); lineTo(10.9f, 5.6f)
+            }
+        }.build()
+    }
+
+    // 15. Eraser Reset (Circular restore arrow)
+    val EraserReset: ImageVector by lazy {
+        ImageVector.Builder("EraserReset", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(5.2f, 11.5f)
+                curveTo(5.6f, 7.6f, 8.9f, 4.8f, 12.8f, 5.0f)
+                curveTo(16.8f, 5.2f, 19.8f, 8.6f, 19.5f, 12.6f)
+                curveTo(19.2f, 16.4f, 16.0f, 19.2f, 12.2f, 19.0f)
+                curveTo(9.8f, 18.9f, 7.7f, 17.6f, 6.5f, 15.6f)
+                moveTo(4.2f, 8.2f); lineTo(5.0f, 12.0f); lineTo(8.6f, 10.8f)
             }
         }.build()
     }

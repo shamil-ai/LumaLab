@@ -218,10 +218,16 @@ fun BottomGlassDock(
     onEditInsideGroup: (String) -> Unit = {},
     onSelectParentGroup: (String) -> Unit = {},
     onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit = {},
-    onConvertTextToPath: () -> Unit = {},
     onAutoFitTextFontSize: () -> Unit = {},
     onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
     onCommitEditedImageBitmap: (String, Bitmap) -> Unit = { _, _ -> },
+    onOpenTextFrame: () -> Unit = {},
+    onAddLinkedTextFrame: () -> Unit = {},
+    onLinkFramesFlow: (Set<String>) -> Unit = {},
+    onUnlinkFrameFlow: () -> Unit = {},
+    onUpdateInShapeText: (Boolean, Boolean, (ShapeInTextConfig) -> ShapeInTextConfig) -> Unit = { _, _, _ -> },
+    onOpenInShapeFontDialog: () -> Unit = {},
+    onSelectLayerById: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val selectedLayer = project.selectedLayer
@@ -363,6 +369,7 @@ fun BottomGlassDock(
             ui.activeTool != ToolKey.NONE -> {
                 val expandedMaxHeight = when (ui.activeTool) {
                     ToolKey.TEXT_FORMAT -> 445.dp
+                    ToolKey.LAYER_TEXT_WRAP -> 400.dp
                     ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS -> 360.dp
                     ToolKey.LAYER_LINK -> 285.dp
                     ToolKey.TEXT_ALIGN,
@@ -455,7 +462,14 @@ fun BottomGlassDock(
                         onPickDesignerIcon = onPickDesignerIcon,
                         onOpenProSuiteDialog = onOpenProSuiteDialog,
                         onAutoFitTextFontSize = onAutoFitTextFontSize,
-                        onCommitEditedImageBitmap = onCommitEditedImageBitmap
+                        onCommitEditedImageBitmap = onCommitEditedImageBitmap,
+                        onEditInShapeText = { selectedLayer?.let { onEditText(it.id) } },
+                        onOpenInShapeFontDialog = onOpenInShapeFontDialog,
+                        onAddLinkedTextFrame = onAddLinkedTextFrame,
+                        onLinkFramesFlow = onLinkFramesFlow,
+                        onUnlinkFrameFlow = onUnlinkFrameFlow,
+                        onUpdateInShapeText = onUpdateInShapeText,
+                        onSelectLayerById = onSelectLayerById
                     )
                             }
                         }
@@ -539,7 +553,6 @@ fun BottomGlassDock(
                             onToggleTool = onToggleTool,
                             onOpenMask = { onOpenMaskMode(false) },
                             onSelectParentGroup = onSelectParentGroup,
-                            onConvertTextToPath = onConvertTextToPath,
                             onDuplicate = onDuplicateSelected,
                             onDelete = onDeleteSelected,
                             onToFront = onToFrontSelected,
@@ -567,6 +580,8 @@ fun BottomGlassDock(
                             onEnterDrawMode = onEnterDrawMode,
                             onOpenBezierCreator = onOpenBezierCreator,
                             onOpenArrowCreator = onOpenArrowCreator,
+                            onOpenTextFrame = onOpenTextFrame,
+                            onEditInShapeText = { selectedLayer?.let { onEditText(it.id) } },
                             onOpenProAdjust = { onOpenProAdjust(true) },
                             onOpenEraseEditor = onOpenEraseEditor,
                             onOpenModernErase = onOpenModernErase,
@@ -1251,7 +1266,7 @@ private fun ToolStripButton(
 
 
 private enum class ElementTileKind {
-    STICKERS, IMPORT, DRAW, SHAPES, BEZIER, ARROW
+    STICKERS, IMPORT, DRAW, SHAPES, BEZIER, ARROW, TEXT_FRAME
 }
 
 @Composable
@@ -1489,6 +1504,38 @@ private fun ElementTileButton(
                         }
                         drawPath(arrowPath, color = fgColor)
                     }
+                    ElementTileKind.TEXT_FRAME -> {
+                        val sw = 1.65f * s
+                        // Frame 1 (top-left)
+                        drawRoundRect(
+                            color = fgColor,
+                            topLeft = Offset(2.6f * s, 3.0f * s),
+                            size = Size(10.0f * s, 10.5f * s),
+                            cornerRadius = CornerRadius(1.8f * s, 1.8f * s),
+                            style = Stroke(width = sw)
+                        )
+                        drawLine(fgColor, Offset(4.8f * s, 6.3f * s), Offset(10.4f * s, 6.3f * s), strokeWidth = 1.4f * s, cap = StrokeCap.Round)
+                        drawLine(fgColor, Offset(4.8f * s, 9.2f * s), Offset(9.2f * s, 9.2f * s), strokeWidth = 1.4f * s, cap = StrokeCap.Round)
+                        // Frame 2 (bottom-right)
+                        drawRoundRect(
+                            color = bgColor,
+                            topLeft = Offset(10.8f * s, 10.0f * s),
+                            size = Size(10.6f * s, 11.0f * s),
+                            cornerRadius = CornerRadius(1.8f * s, 1.8f * s)
+                        )
+                        drawRoundRect(
+                            color = fgColor,
+                            topLeft = Offset(11.4f * s, 10.5f * s),
+                            size = Size(10.0f * s, 10.5f * s),
+                            cornerRadius = CornerRadius(1.8f * s, 1.8f * s),
+                            style = Stroke(width = sw)
+                        )
+                        drawLine(fgColor, Offset(13.6f * s, 13.8f * s), Offset(19.2f * s, 13.8f * s), strokeWidth = 1.4f * s, cap = StrokeCap.Round)
+                        drawLine(fgColor, Offset(13.6f * s, 16.7f * s), Offset(18.0f * s, 16.7f * s), strokeWidth = 1.4f * s, cap = StrokeCap.Round)
+                        // Tiny flow arrow link between Frame 1 and Frame 2
+                        drawCircle(color = bgColor, radius = 2.6f * s, center = Offset(12.0f * s, 11.2f * s))
+                        drawCircle(color = fgColor, radius = 1.6f * s, center = Offset(12.0f * s, 11.2f * s))
+                    }
                 }
             }
         }
@@ -1699,7 +1746,6 @@ private fun TextToolsStrip(
     onToggleTool: (ToolKey) -> Unit,
     onOpenMask: () -> Unit,
     onSelectParentGroup: (String) -> Unit,
-    onConvertTextToPath: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToFront: () -> Unit,
@@ -1755,10 +1801,6 @@ private fun TextToolsStrip(
             ToolStripButton("3d text", R.drawable.pl_controls_3d, activeTool == ToolKey.TEXT_3D_DEPTH || selectedText.is3dTextEnabled) { onToggleTool(ToolKey.TEXT_3D_DEPTH) }
             ToolStripButton("3d shadow", R.drawable.pl_shadow_3d, activeTool == ToolKey.TEXT_3D_SHADOW || selectedText.shadow3dEnabled) { onToggleTool(ToolKey.TEXT_3D_SHADOW) }
             ToolStripButton("reflection", R.drawable.pl_controls_reflection, activeTool == ToolKey.TEXT_REFLECTION || selectedText.reflectionEnabled) { onToggleTool(ToolKey.TEXT_REFLECTION) }
-            ToolStripVectorButton("text path", LumaLabIcons.Curve, activeTool == ToolKey.TEXT_CURVE || selectedText.textPathPreset != TextPathPreset.NONE) { onToggleTool(ToolKey.TEXT_CURVE) }
-            ToolStripVectorButton("text wrap", ProStudioIcons.TextWrapOut, activeTool == ToolKey.TEXT_WRAP || selectedText.wrapOutActive || selectedText.wrapInEnabled) { onToggleTool(ToolKey.TEXT_WRAP) }
-            ToolStripVectorButton("columns", ProStudioIcons.MagazineColumns, activeTool == ToolKey.TEXT_COLUMNS || selectedText.columnCount > 1 || selectedText.areaHeight > 0f) { onToggleTool(ToolKey.TEXT_COLUMNS) }
-            ToolStripVectorButton("to path", LumaLabIcons.NodePoint, false, onClick = onConvertTextToPath)
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         }
     }
@@ -1791,6 +1833,8 @@ private fun ElementToolsStrip(
     onEnterDrawMode: () -> Unit,
     onOpenBezierCreator: () -> Unit,
     onOpenArrowCreator: () -> Unit,
+    onOpenTextFrame: () -> Unit,
+    onEditInShapeText: () -> Unit,
     onOpenProAdjust: () -> Unit,
     onOpenEraseEditor: () -> Unit,
     onOpenModernErase: () -> Unit,
@@ -1831,9 +1875,6 @@ private fun ElementToolsStrip(
                 ToolStripVectorButton("edit nodes", LumaLabIcons.VectorPenNodes, false) {
                     onConvertLayerToEditNodes(selectedLayer.id)
                 }
-            }
-            ToolStripVectorButton("mockup", ProStudioIcons.MockupStudioCube, false) {
-                onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.MOCKUP_STUDIO)
             }
             ToolStripButton("delete", R.drawable.pl_controls_delete, onClick = onDelete)
             ToolStripButton("copy", R.drawable.pl_controls_copy, onClick = onDuplicate)
@@ -1883,6 +1924,12 @@ private fun ElementToolsStrip(
                 active = activeTool == ToolKey.ARROW_EDITOR,
                 onClick = onOpenArrowCreator
             )
+            ElementTileButton(
+                label = "text frame",
+                kind = ElementTileKind.TEXT_FRAME,
+                active = false,
+                onClick = onOpenTextFrame
+            )
         } else {
             if (selectedLayer != null && selectedLayer.parentGroupId != null) {
                 ToolStripVectorButton("parent grp", LumaLabIcons.GroupWorkspaces, false) {
@@ -1893,6 +1940,9 @@ private fun ElementToolsStrip(
                 is ImageLayer -> ToolStripButton("reselect", R.drawable.pl_controls_reselect, onClick = onReselectImage)
                 is ShapeLayer -> {
                     ToolStripButton("edit", R.drawable.pl_controls_edit, activeTool == ToolKey.SHAPE_PICKER) { onToggleTool(ToolKey.SHAPE_PICKER) }
+                    if (selectedLayer.inShapeText.enabled || selectedLayer.flowGroupId != null) {
+                        ToolStripVectorButton("edit text", LumaLabIcons.Edit, false, onClick = onEditInShapeText)
+                    }
                     ToolStripVectorButton("edit nodes", LumaLabIcons.VectorPenNodes, false) {
                         onConvertLayerToEditNodes(selectedLayer.id)
                     }
@@ -1931,10 +1981,10 @@ private fun ElementToolsStrip(
             ToolStripButton("position", R.drawable.pl_controls_position, activeTool == ToolKey.LAYER_POSITION) { onToggleTool(ToolKey.LAYER_POSITION) }
             ToolStripButton("rel pos", R.drawable.pl_controls_relative_position, activeTool == ToolKey.LAYER_RELATIVE_POS) { onToggleTool(ToolKey.LAYER_RELATIVE_POS) }
             if (selectedLayer is ImageLayer || selectedLayer is ShapeLayer || selectedLayer is VectorLayer || selectedLayer is BezierLayer) {
-                val wrapActive = (selectedLayer as? ImageLayer)?.textWrapMode?.let { it != TextWrapMode.NONE }
-                    ?: (selectedLayer as? ShapeLayer)?.textWrapMode?.let { it != TextWrapMode.NONE }
+                val wrapActive = (selectedLayer as? ImageLayer)?.let { it.textWrapMode != TextWrapMode.NONE || it.inShapeText.enabled }
+                    ?: (selectedLayer as? ShapeLayer)?.let { it.textWrapMode != TextWrapMode.NONE || it.inShapeText.enabled }
                     ?: (selectedLayer as? VectorLayer)?.textWrapMode?.let { it != TextWrapMode.NONE }
-                    ?: (selectedLayer as? BezierLayer)?.textWrapMode?.let { it != TextWrapMode.NONE } ?: false
+                    ?: (selectedLayer as? BezierLayer)?.let { it.textWrapMode != TextWrapMode.NONE || it.inShapeText.enabled } ?: false
                 ToolStripVectorButton("text wrap", ProStudioIcons.TextWrapOut, activeTool == ToolKey.LAYER_TEXT_WRAP || wrapActive) {
                     onToggleTool(ToolKey.LAYER_TEXT_WRAP)
                 }
@@ -1983,15 +2033,8 @@ private fun ElementToolsStrip(
                 ToolStripVectorButton("color trace", LumaLabIcons.VecColorPalette, isColorTraceActive) {
                     onOpenImageTrace(true)
                 }
-                ToolStripVectorButton("mockup", ProStudioIcons.MockupStudioCube, false) {
-                    onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.MOCKUP_STUDIO)
-                }
                 ToolStripButton("eraser", R.drawable.pl_controls_eraser, onClick = onOpenEraseEditor)
                 ToolStripVectorButton("patch", ProStudioIcons.SpotHealingBrush, onClick = onOpenModernErase)
-            } else if (selectedLayer is VectorLayer || selectedLayer is BezierLayer || selectedLayer is ShapeLayer) {
-                ToolStripVectorButton("mockup", ProStudioIcons.MockupStudioCube, false) {
-                    onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.MOCKUP_STUDIO)
-                }
             }
             if (UniversalLayerToolHelper.supportsUniversalVisualTools(selectedLayer)) {
                 ToolStripButton("mask", R.drawable.pl_controls_shape_mask, onClick = onOpenMask)
@@ -2279,6 +2322,13 @@ private fun ToolParameterContent(
     onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit = {},
     onAutoFitTextFontSize: () -> Unit = {},
     onCommitEditedImageBitmap: (String, Bitmap) -> Unit = { _, _ -> },
+    onEditInShapeText: () -> Unit = {},
+    onOpenInShapeFontDialog: () -> Unit = {},
+    onAddLinkedTextFrame: () -> Unit = {},
+    onLinkFramesFlow: (Set<String>) -> Unit = {},
+    onUnlinkFrameFlow: () -> Unit = {},
+    onUpdateInShapeText: (Boolean, Boolean, (ShapeInTextConfig) -> ShapeInTextConfig) -> Unit = { _, _, _ -> },
+    onSelectLayerById: (String) -> Unit = {},
 ) {
     val selected = project.selectedLayer
     val textLayer = selected as? TextLayer
@@ -3589,57 +3639,31 @@ private fun ToolParameterContent(
             )
         }
         ToolKey.LAYER_TEXT_WRAP -> if (selected is ImageLayer || selected is ShapeLayer || selected is VectorLayer || selected is BezierLayer) {
-            val curMode = when (selected) {
-                is ImageLayer -> selected.textWrapMode
-                is ShapeLayer -> selected.textWrapMode
-                is VectorLayer -> selected.textWrapMode
-                is BezierLayer -> selected.textWrapMode
-                else -> TextWrapMode.NONE
-            }
-            val curMargin = when (selected) {
-                is ImageLayer -> selected.textWrapMargin
-                is ShapeLayer -> selected.textWrapMargin
-                is VectorLayer -> selected.textWrapMargin
-                is BezierLayer -> selected.textWrapMargin
-                else -> 16f
-            }
-            Text("Magazine Text Wrap (Flows text around this object)", color = Color(0xFFCBD5E1), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                TextWrapMode.entries.forEach { mode ->
-                    PixelLabFlatButton(mode.label, curMode == mode, icon = ProStudioIcons.TextWrapOut) {
-                        when (selected) {
-                            is ImageLayer -> onUpdateImage(true) { it.copy(textWrapMode = mode) }
-                            is ShapeLayer -> onUpdateShape(true) { it.copy(textWrapMode = mode) }
-                            is VectorLayer -> onUpdateVectorLayer(true) { it.copy(textWrapMode = mode) }
-                            is BezierLayer -> onUpdateBezierLayer(true) { it.copy(textWrapMode = mode) }
-                            else -> Unit
-                        }
-                    }
-                }
-            }
-            if (curMode != TextWrapMode.NONE) {
-                PixelLabSlider(
-                    label = "Wrap Offset / Margin",
-                    value = curMargin,
-                    valueRange = 0f..120f,
-                    displayValue = "${curMargin.roundToInt()} px",
-                    nudgeStep = 2f,
-                    resetValue = 16f,
-                    onValueChangeFinished = onEndGesture
-                ) { m ->
-                    onBeginGesture()
+            DualObjectTextWrapPanel(
+                layer = selected,
+                allLayers = project.layers,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
+                onUpdateWrapOut = { mode, margin, rec ->
                     when (selected) {
-                        is ImageLayer -> onUpdateImage(false) { it.copy(textWrapMargin = m) }
-                        is ShapeLayer -> onUpdateShape(false) { it.copy(textWrapMargin = m) }
-                        is VectorLayer -> onUpdateVectorLayer(false) { it.copy(textWrapMargin = m) }
-                        is BezierLayer -> onUpdateBezierLayer(false) { it.copy(textWrapMargin = m) }
+                        is ImageLayer -> onUpdateImage(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
+                        is ShapeLayer -> onUpdateShape(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
+                        is VectorLayer -> onUpdateVectorLayer(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
+                        is BezierLayer -> onUpdateBezierLayer(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
                         else -> Unit
                     }
-                }
-            }
+                },
+                onUpdateShapeType = { st ->
+                    if (selected is ShapeLayer) onUpdateShape(true) { it.copy(shapeType = st) }
+                },
+                onUpdateInShapeText = onUpdateInShapeText,
+                onEditInShapeText = onEditInShapeText,
+                onOpenInShapeFontDialog = onOpenInShapeFontDialog,
+                onAddLinkedFrame = onAddLinkedTextFrame,
+                onLinkShapesFlow = onLinkFramesFlow,
+                onUnlinkFrameFlow = onUnlinkFrameFlow,
+                onSelectLayer = onSelectLayerById
+            )
         }
         ToolKey.LAYER_LINK -> if (selected != null) {
             LayerLinkDrawerContent(

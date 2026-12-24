@@ -124,10 +124,10 @@ object BitmapUtils {
 
     private val memoryBudget: AdaptiveMemoryBudget by lazy { AdaptiveMemoryBudget.compute() }
 
-    val isLowRamDevice: Boolean get() = memoryBudget.isLowRamDevice
-    val ioDecodeParallelism: Int get() = memoryBudget.decodeParallelism
+    val isLowRamDevice: Boolean get() = DeviceTierManager.isLowRamTier
+    val ioDecodeParallelism: Int get() = DeviceTierManager.workerConcurrency
     @OptIn(ExperimentalCoroutinesApi::class)
-    val decodeDispatcher: CoroutineDispatcher by lazy { Dispatchers.IO.limitedParallelism(memoryBudget.decodeParallelism) }
+    val decodeDispatcher: CoroutineDispatcher by lazy { Dispatchers.IO.limitedParallelism(DeviceTierManager.workerConcurrency) }
 
     private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingDecodes = ConcurrentHashMap<String, Job>()
@@ -151,36 +151,39 @@ object BitmapUtils {
     ) {
         companion object {
             fun compute(): AdaptiveMemoryBudget {
-                val am = runCatching {
-                    LumaLabApplication.instance.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                }.getOrNull()
-                val memClassMb = maxOf(am?.memoryClass ?: 256, am?.largeMemoryClass ?: 256)
-                val maxHeapKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(128 * 1024)
-                val isLowRam = (am?.isLowRamDevice == true) || maxHeapKb <= 262_144 || memClassMb <= 192
-                val isHighRam = !isLowRam && maxHeapKb > 524_288
-
-                // Scale total cache budget: ~14% low-RAM, ~18% mid-RAM, ~23% high-RAM
-                val fraction = when {
-                    isLowRam -> 0.14
-                    isHighRam -> 0.23
-                    else -> 0.18
+                val prof = DeviceTierManager.profile
+                val maxHeapKb = (prof.maxHeapMb * 1024L).toInt().coerceAtLeast(128 * 1024)
+                val isLowRam = prof.tier == DevicePerformanceTier.LOW
+                val isHighRam = prof.tier == DevicePerformanceTier.HIGH
+                val totalKb = when (prof.tier) {
+                    DevicePerformanceTier.LOW -> 64 * 1024
+                    DevicePerformanceTier.MID -> 128 * 1024
+                    DevicePerformanceTier.HIGH -> 224 * 1024
                 }
-                val totalKb = (maxHeapKb * fraction).toInt().coerceIn(
-                    if (isLowRam) 24 * 1024 else 48 * 1024,
-                    if (isHighRam) 320 * 1024 else 144 * 1024
-                )
                 return AdaptiveMemoryBudget(
                     isLowRamDevice = isLowRam,
                     maxHeapKb = maxHeapKb,
                     totalBudgetKb = totalKb,
-                    memoryCacheKb = (totalKb * 0.42f).roundToInt().coerceIn(12 * 1024, 140 * 1024),
-                    processedLayerCacheKb = (totalKb * 0.30f).roundToInt().coerceIn(8 * 1024, 96 * 1024),
-                    zoomTileCacheKb = (totalKb * 0.10f).roundToInt().coerceIn(4 * 1024, 32 * 1024),
-                    thumbnailCacheKb = (totalKb * 0.04f).roundToInt().coerceIn(2 * 1024, 8 * 1024),
-                    assetThumbCacheKb = (totalKb * 0.08f).roundToInt().coerceIn(4 * 1024, 24 * 1024),
-                    projectThumbCacheKb = (totalKb * 0.06f).roundToInt().coerceIn(3 * 1024, 16 * 1024),
-                    pinnedProxyBudgetBytes = (totalKb * 0.45f).toLong() * 1024L,
-                    decodeParallelism = if (isLowRam) 2 else 4
+                    memoryCacheKb = prof.bitmapLruCapKb,
+                    processedLayerCacheKb = when (prof.tier) {
+                        DevicePerformanceTier.LOW -> 16 * 1024
+                        DevicePerformanceTier.MID -> 36 * 1024
+                        DevicePerformanceTier.HIGH -> 64 * 1024
+                    },
+                    zoomTileCacheKb = when (prof.tier) {
+                        DevicePerformanceTier.LOW -> 8 * 1024
+                        DevicePerformanceTier.MID -> 16 * 1024
+                        DevicePerformanceTier.HIGH -> 32 * 1024
+                    },
+                    thumbnailCacheKb = if (isLowRam) 2 * 1024 else 4 * 1024,
+                    assetThumbCacheKb = when (prof.tier) {
+                        DevicePerformanceTier.LOW -> 4 * 1024
+                        DevicePerformanceTier.MID -> 10 * 1024
+                        DevicePerformanceTier.HIGH -> 18 * 1024
+                    },
+                    projectThumbCacheKb = if (isLowRam) 3 * 1024 else 8 * 1024,
+                    pinnedProxyBudgetBytes = (prof.bitmapLruCapKb * 1024L),
+                    decodeParallelism = prof.workerConcurrency
                 )
             }
         }
@@ -290,7 +293,7 @@ object BitmapUtils {
     }
 
     private val memoryCache: LruCache<String, Bitmap> by lazy {
-        object : LruCache<String, Bitmap>(memoryBudget.memoryCacheKb) {
+        object : LruCache<String, Bitmap>(DeviceTierManager.bitmapLruCapKb) {
             override fun sizeOf(key: String, bitmap: Bitmap): Int {
                 return (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
             }
@@ -314,6 +317,10 @@ object BitmapUtils {
                 return (value.bitmap.allocationByteCount / 1024).coerceAtLeast(1)
             }
         }
+    }
+
+    fun evictZoomTiles() {
+        zoomTileCache.evictAll()
     }
 
     fun onTrimMemory(level: Int) {
@@ -487,13 +494,14 @@ object BitmapUtils {
 
     /**
      * Progressive high-resolution BitmapRegionDecoder tile decoding when zoomed into large local images.
-     * Always decodes only the visible cropped source region on Dispatchers.IO in ARGB_8888 (premultiplied sRGB).
+     * Always decodes only the visible cropped source region on Dispatchers.Default/IO in ARGB_8888 (premultiplied sRGB).
      */
     fun getOrRequestZoomRegionTile(
         path: String,
         visibleNormRect: RectF,
         targetScreenPxW: Int,
-        targetScreenPxH: Int
+        targetScreenPxH: Int,
+        currentDisplayMaxDim: Int = MAX_DISPLAY_PROXY_DIM
     ): Pair<Bitmap, RectF>? {
         if (path.isBlank() || path.startsWith(ASSET_PREFIX)) return null
         val file = File(path)
@@ -501,7 +509,7 @@ object BitmapUtils {
         val srcDims = getSourceDimensions(path) ?: return null
         val srcW = srcDims.first
         val srcH = srcDims.second
-        if (maxOf(srcW, srcH) <= MAX_DISPLAY_PROXY_DIM) return null
+        if (maxOf(srcW, srcH) <= currentDisplayMaxDim.coerceAtLeast(256)) return null
 
         val l = (kotlin.math.floor(visibleNormRect.left * 20f) / 20f).coerceIn(0f, 0.95f)
         val t = (kotlin.math.floor(visibleNormRect.top * 20f) / 20f).coerceIn(0f, 0.95f)
@@ -509,8 +517,9 @@ object BitmapUtils {
         val b = (kotlin.math.ceil(visibleNormRect.bottom * 20f) / 20f).coerceIn(t + 0.05f, 1f)
         val qRect = RectF(l, t, r, b)
 
-        val reqW = targetScreenPxW.coerceIn(256, GpuTextureLimits.maxTextureSize.coerceAtMost(3072))
-        val reqH = targetScreenPxH.coerceIn(256, GpuTextureLimits.maxTextureSize.coerceAtMost(3072))
+        val maxTileCap = DeviceTierManager.maxTileEdgePx
+        val reqW = targetScreenPxW.coerceIn(256, maxTileCap)
+        val reqH = targetScreenPxH.coerceIn(256, maxTileCap)
         val qMax = quantizeProxyDim(maxOf(reqW, reqH))
         val key = "$path|tile|${(l * 100).roundToInt()},${(t * 100).roundToInt()},${(r * 100).roundToInt()},${(b * 100).roundToInt()}|$qMax"
 
@@ -519,7 +528,7 @@ object BitmapUtils {
         }
 
         if (!pendingDecodes.containsKey(key)) {
-            pendingDecodes[key] = decodeScope.launch(decodeDispatcher) {
+            pendingDecodes[key] = decodeScope.launch(DeviceTierManager.effectWorkerDispatcher) {
                 try {
                     val decoded = decodeRegionSafe(file, qRect, qMax)
                     if (decoded != null && !decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
@@ -547,6 +556,19 @@ object BitmapUtils {
         return null
     }
 
+    private fun mapNormRectToRawExif(normRect: RectF, orientation: Int): RectF {
+        return when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> RectF(normRect.top, 1f - normRect.right, normRect.bottom, 1f - normRect.left)
+            ExifInterface.ORIENTATION_ROTATE_180 -> RectF(1f - normRect.right, 1f - normRect.bottom, 1f - normRect.left, 1f - normRect.top)
+            ExifInterface.ORIENTATION_ROTATE_270 -> RectF(1f - normRect.bottom, normRect.left, 1f - normRect.top, normRect.right)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> RectF(1f - normRect.right, normRect.top, 1f - normRect.left, normRect.bottom)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> RectF(normRect.left, 1f - normRect.bottom, normRect.right, 1f - normRect.top)
+            ExifInterface.ORIENTATION_TRANSPOSE -> RectF(normRect.top, normRect.left, normRect.bottom, normRect.right)
+            ExifInterface.ORIENTATION_TRANSVERSE -> RectF(1f - normRect.bottom, 1f - normRect.right, 1f - normRect.top, 1f - normRect.left)
+            else -> normRect
+        }
+    }
+
     private fun decodeRegionSafe(file: File, normRect: RectF, maxTileDim: Int): Bitmap? {
         return runCatching {
             val orientation = runCatching {
@@ -554,10 +576,7 @@ object BitmapUtils {
                     ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
                 }
             }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-            // For rotated EXIF images, skip region shortcut cleanly so mipmap stays orientation-exact
-            if (orientation != ExifInterface.ORIENTATION_NORMAL && orientation != ExifInterface.ORIENTATION_UNDEFINED) {
-                return@runCatching decodeFileSafe(file.absolutePath, maxTileDim)
-            }
+            val rawNorm = mapNormRectToRawExif(normRect, orientation)
             @Suppress("DEPRECATION")
             val decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 BitmapRegionDecoder.newInstance(file.absolutePath)
@@ -568,10 +587,10 @@ object BitmapUtils {
                 val rw = decoder.width.coerceAtLeast(1)
                 val rh = decoder.height.coerceAtLeast(1)
                 val cropRect = Rect(
-                    (normRect.left * rw).toInt().coerceIn(0, rw - 1),
-                    (normRect.top * rh).toInt().coerceIn(0, rh - 1),
-                    (normRect.right * rw).roundToInt().coerceIn(1, rw),
-                    (normRect.bottom * rh).roundToInt().coerceIn(1, rh)
+                    (rawNorm.left * rw).toInt().coerceIn(0, rw - 1),
+                    (rawNorm.top * rh).toInt().coerceIn(0, rh - 1),
+                    (rawNorm.right * rw).roundToInt().coerceIn(1, rw),
+                    (rawNorm.bottom * rh).roundToInt().coerceIn(1, rh)
                 )
                 if (cropRect.width() <= 0 || cropRect.height() <= 0) return@runCatching null
                 val sampleSize = calculateInSampleSize(cropRect.width(), cropRect.height(), maxTileDim)
@@ -585,7 +604,8 @@ object BitmapUtils {
                     inMutable = false
                 }
                 val raw = decoder.decodeRegion(cropRect, opts) ?: return@runCatching null
-                ensureSoftwareArgb8888(downscaleIfNeeded(raw, maxTileDim))
+                val oriented = applyExifOrientation(raw, orientation)
+                ensureSoftwareArgb8888(downscaleIfNeeded(oriented, maxTileDim))
             } finally {
                 decoder.recycle()
             }

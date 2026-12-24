@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `24 Dec 2026, 10:05 AM IST` | **Version:** `v1.0.8` | **APK Size:** `164.3 MB` | **SHA-256:** `4995af5e964d…`
+> **Last Updated:** `24 Dec 2026, 05:04 PM IST` | **Version:** `v1.0.12` | **APK Size:** `165.4 MB` | **SHA-256:** `26bc3ea1c8bb…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -38,7 +38,7 @@
 </div>
 
 > [!TIP]
-> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.8.apk` and verify it against `checksums.sha256`.
+> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.12.apk` and verify it against `checksums.sha256`.
 
 ---
 
@@ -47,7 +47,7 @@
 Most mobile design apps lock pro-grade typography, vector paths, and layered exports behind subscriptions, cloud-only processing, or intrusive watermarks. **LumaLab** is built for creators who demand desktop-class precision directly on Android:
 
 - **100% Offline-First Studio:** Multi-layer canvas rendering, OpenCV adjustments, ML Kit segmentation, SVG/EPS/AI cubic-Bezier vectorization, 3D Metallic/Glass material shaders, and Tesseract OCR run locally on your device—no mandatory internet connection and zero forced cloud uploads.
-- **Zero Watermarks & Zero Paywalls:** Export high-resolution `PNG`, `JPEG`, `WEBP`, `PDF` (both vector RGB and `DeviceCMYK` 300/600 DPI print), `TIFF` (RGB & CMYK separated), `SVG`, `EPS`, `AI`, `PSD`, `PSB`, `MP4` reels, and `.plp` / `.lb` projects completely clean.
+- **Zero Watermarks & Zero Paywalls:** Export high-resolution `PNG`, `JPEG`, `WEBP`, `PDF` (both vector RGB and `DeviceCMYK` 300/600 DPI print), `TIFF` (RGB & CMYK separated), `SVG`, `EPS`, `AI`, `PSD`, `PSB`, and `.plp` / `.lb` projects completely clean.
 - **Script-Respectful Typography:** Purpose-built line breaking and shaping for **Malayalam**, **Arabic (RTL)**, **Indic**, and **Latin** scripts—no broken conjuncts or detached ligatures.
 
 ---
@@ -55,8 +55,12 @@ Most mobile design apps lock pro-grade typography, vector paths, and layered exp
 <a name="features"></a>
 ## Key Features & Latest Fixes
 
-- **v1.0.7 Unified Refinement & 60fps Rescue:** Restored all 713 original bundled **Malayalam Typography** assets + clean centered **Icons** (`Contact`, `Social`, `Business`, `Arrows`) with multi-select PNG/SVG **My** import; decluttered the bottom toolbar (`Auto Remove BG` inside the Erase drawer with 5-iteration GrabCut + `Edge Softness` + `Keep/Erase`, **Clip Mask** inside `LayerDrawer`, and **4K Upscale** / **Animation -> MP4** driven directly via **+ AI**); plus zero-overhead direct GPU rendering, integer-keyed bounded `LruCache`, and `>= 30s` `Dispatchers.IO` autosave.
-- **v1.0.6 Ultimate Pro Suite:** Poster Background Search & OCR+GrabCut Cleaner, Universal Layer Effects across Vector/Drawing/Shape/Bezier/Arrow layers, Stacked Group/Merge Popup, Tiled 4K Upscaler, Offline 1-Tap BG Remover, Vector QR & UPI Generator, Brand Kit, Palette Extractor, Text-to-Path & Curved Text Presets, Bulk CSV PDF Generator, Smart PDF Size Targets + 3mm Print Bleed, 4 Procedural Mockups, Atomic Crash Recovery, Magic Resize, Free GitHub Template Store, Spec PSD/PSB v2 Decoding, and Native H.264 `MP4` Animation Export.
+- **v1.0.12 Production Release:** Verified splash intro video centering & portrait scale boost (`1.42x`), rebuilt Eraser studio (`Smart Edge Lock`, `Logo / Solid BG` | `Auto Subject`, `Dark -> Light -> Red Mask`, 8 distinct monochrome tools), Agentic `+ AI` (`gemini-4-hydrogen` / `gemini-helium` / `gemini-nano-banana-3` with 16 direct tools + `Undo AI Edit`), and `25%–1600%` infinite-sharp zoom.
+- **v1.0.11 Universal All-Device Engine:** Zero-stall `DeviceTierManager` + full-engine `onTrimMemory`, `25%–1600%` resolution-independent vector/blend zoom, `120ms` settled viewport-tiled 3D/Emboss & EXIF-exact `BitmapRegionDecoder` tiles, zero-recomposition `zoomPercentFlow`, `44dp–48dp` touch targets + outward small-layer corner handles, and `shortEdges` display-cutout safe areas.
+- **v1.0.10 Rebuilt Eraser, Agentic AI & Universal Engine:** Rebuilt `FullScreenEraser` (`Matrix` cursor mapping, `Repair` + `Smart Edge Lock`, `AI-Auto` `Auto Subject` | `Logo / Solid BG`, `Dark -> Light -> Red Mask` preview, labeled `Invert`/`Reset`, 8 distinct monochrome tools); upgraded `+ AI` to `gemini-4-hydrogen` / `gemini-helium` / `gemini-3.8-flash` + `gemini-nano-banana-3` with 6-turn Function Calling across 16 direct canvas/font tools, live `Test Connection & Models`, Keystore key encryption, and `Undo AI Edit`; and added `DeviceTierManager` (`LOW 32MB`/`MID 64MB`/`HIGH 112MB`) + `25%–1600%` resolution-independent zoom, frustum culling, `1.75x+` `BitmapRegionDecoder` region streaming, and toggleable haptic snap ticks.
+- **v1.0.9 Polish, Linked Text Frames & Ultra-Sharp 3D Canvas:** Added pure `#000000` muted Launch Intro Video Splash (`logo_animation.mp4`), dedicated `text frame` in Elements + Dual `In / Out` Wrap with `1→2→3` linked multi-shape magazine text flow, fixed `Text on Path` resize collapse & 3D Material drag/split bugs, upgraded canvas preview to supersampled high-DPI clarity, and streamlined the studio by removing `mockup` and video/MP4 editing clutter.
+- **v1.0.7 Unified Refinement & 60fps Rescue:** Restored all 713 original bundled **Malayalam Typography** assets + clean centered **Icons** (`Contact`, `Social`, `Business`, `Arrows`) with multi-select PNG/SVG **My** import; decluttered the bottom toolbar (`Auto Remove BG` inside the Erase drawer with 5-iteration GrabCut + `Edge Softness` + `Keep/Erase`, **Clip Mask** inside `LayerDrawer`, and **4K Upscale** driven directly via **+ AI**); plus zero-overhead direct GPU rendering, integer-keyed bounded `LruCache`, and `>= 30s` `Dispatchers.IO` autosave.
+- **v1.0.6 Ultimate Pro Suite:** Poster Background Search & OCR+GrabCut Cleaner, Universal Layer Effects across Vector/Drawing/Shape/Bezier/Arrow layers, Stacked Group/Merge Popup, Tiled 4K Upscaler, Offline 1-Tap BG Remover, Vector QR & UPI Generator, Brand Kit, Palette Extractor, Text-to-Path & Curved Text Presets, Bulk CSV PDF Generator, Smart PDF Size Targets + 3mm Print Bleed, Atomic Crash Recovery, Magic Resize, Free GitHub Template Store, and Spec PSD/PSB v2 Decoding.
 
 - **Layer Drawer Folder / Group Box & Expandable Tree (`LayerDrawer.kt` + `LumaViewModel.kt` + `CanvasRenderer.kt`):** Dedicated **Folder** button in `Select (N)` multi-select bar (Create New Folder or Add to existing Folder while preserving exact world coordinates), high-contrast blue selected checkboxes + `All`/`Clear` toggle, crisp Folder Box rows with real composited group thumbnails (`renderGroupThumbnail`), `▸`/`▾` expand/collapse browsing, and one-tap **Remove from Folder**.
 - **PixelLab Persistent Active Tool on Layer Switch (`LumaViewModel.kt` + `CanvasWorkspace.kt`):** Switching from Layer A to Layer B directly on the canvas or in the Layer Drawer commits active edits and keeps any supported tool drawer open and immediately re-bound to Layer B (`isToolSupportedForLayer`), resetting only on empty-canvas deselection or incompatible layer types.
@@ -146,32 +150,32 @@ flowchart TD
 ## Getting Started & Download
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.5/LumaLab-v1.0.5.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.5%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.12%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 Release Assets (`v1.0.5`)
+### 📦 Release Assets (`v1.0.12`)
 
 | Asset | Size | Direct Download |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.5.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.5/LumaLab-v1.0.5.apk) |
+| 📱 **`LumaLab-v1.0.12.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ Download APK](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk) |
 | ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta Patches) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 📋 **`delta_manifest.json`** (Patch Manifest) | ~2 KB | [⬇️ Download Manifest](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.5/delta_manifest.json) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Download Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.5/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ Download ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.5.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ Download TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.5.tar.gz) |
+| 📋 **`delta_manifest.json`** (Patch Manifest) | ~2 KB | [⬇️ Download Manifest](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/delta_manifest.json) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Download Checksum](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ Download ZIP](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ Download TAR.GZ](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.tar.gz) |
 
 > **Auto-Update:** Existing `v1.0.x` installs automatically check [GitHub Releases](https://github.com/shamil-ai/LumaLab/releases/latest) via `UpdateDialog.kt`, verify SHA-256, and apply `LPD1` Smart Delta `.lpatch` updates when available (with automatic full-APK fallback).  
 > **Need a new feature or update?** Contact developer support on **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403)).
 
 1. Open the [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) section on GitHub.
-2. Download **`LumaLab-v1.0.5.apk`** (and optionally `checksums.sha256` to verify integrity).
+2. Download **`LumaLab-v1.0.12.apk`** (and optionally `checksums.sha256` to verify integrity).
 3. Verify the checksum (optional):
    ```bash
    sha256sum -c checksums.sha256
    ```
-4. Install `LumaLab-v1.0.5.apk` on your Android (`arm64-v8a`) device.
+4. Install `LumaLab-v1.0.12.apk` on your Android (`arm64-v8a`) device.
 5. *(Optional)* Grant **All Files Access** inside the app when prompted to browse existing `.plp`, `.psd`, `.ai`, `.svg` projects and custom fonts under `LumaLab/`.
 
 ---
@@ -185,7 +189,7 @@ flowchart TD
 | **Offline OCR (`tessdata`)** | Trained language data for offline text recognition | ~11 MB |
 | **3D, Stickers & Pro Overlays** | 2048px frames, dividers, flares, halftones, light leaks, 3D materials, text styles & thumbnails | ~30 MB |
 | **Studio Backgrounds & Presets** | Lossless dithered studio backdrops & starter `.lb` templates | ~5 MB |
-| **Total Debug APK / Installed** | Packaged `LumaLab-v1.0.5.apk` / Extracted on-device footprint | **~165 MB APK / ~210 MB installed** |
+| **Total Debug APK / Installed** | Packaged `LumaLab-v1.0.12.apk` / Extracted on-device footprint | **~165 MB APK / ~210 MB installed** |
 
 ---
 

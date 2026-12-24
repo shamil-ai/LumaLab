@@ -5,7 +5,7 @@ import org.lumalab.app.model.*
 enum class MagicResizePreset(val label: String, val width: Int, val height: Int, val tag: String) {
     SQUARE_1_1("1:1 Square", 1080, 1080, "Instagram / Post"),
     PORTRAIT_4_5("4:5 Portrait", 1080, 1350, "IG Feed"),
-    STORY_9_16("9:16 Story", 1080, 1920, "Reels / WhatsApp"),
+    STORY_9_16("9:16 Story", 1080, 1920, "Story / Status"),
     YOUTUBE_16_9("16:9 YouTube", 1920, 1080, "Thumbnail / HD"),
     A4_PRINT("A4 Print", 1240, 1754, "Poster / Print"),
     BUSINESS_CARD("Business Card", 1050, 600, "3.5 × 2 in")

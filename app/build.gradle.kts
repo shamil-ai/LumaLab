@@ -19,8 +19,8 @@ android {
         applicationId = "org.lumalab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.8"
+        versionCode = 12
+        versionName = "1.0.12"
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         buildConfigField("long", "BUILD_TIME_UTC", "${buildTimeUtc}L")
 
@@ -52,7 +52,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("ttf", "otf", "png", "jpg", "jpeg", "webp", "plab", "mp3", "tflite", "traineddata")
+        noCompress += listOf("ttf", "otf", "png", "jpg", "jpeg", "webp", "plab", "mp3", "mp4", "tflite", "traineddata")
     }
 
     packaging {

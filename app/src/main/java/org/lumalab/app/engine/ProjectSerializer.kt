@@ -1405,6 +1405,9 @@ object ProjectSerializer {
                 put("layer3d", layer3DToJson(layer.layer3d))
                 put("textWrapMode", layer.textWrapMode.name)
                 put("textWrapMargin", layer.textWrapMargin.toDouble())
+                if (layer.inShapeText.enabled || layer.flowGroupId != null) put("inShapeText", inShapeTextToJson(layer.inShapeText))
+                layer.flowGroupId?.let { put("flowGroupId", it) }
+                if (layer.flowOrder != 0) put("flowOrder", layer.flowOrder)
             }
             is ShapeLayer -> {
                 put("type", "shape")
@@ -1431,6 +1434,9 @@ object ProjectSerializer {
                 put("layer3d", layer3DToJson(layer.layer3d))
                 put("textWrapMode", layer.textWrapMode.name)
                 put("textWrapMargin", layer.textWrapMargin.toDouble())
+                if (layer.inShapeText.enabled || layer.flowGroupId != null) put("inShapeText", inShapeTextToJson(layer.inShapeText))
+                layer.flowGroupId?.let { put("flowGroupId", it) }
+                if (layer.flowOrder != 0) put("flowOrder", layer.flowOrder)
             }
             is DrawingLayer -> {
                 put("type", "drawing")
@@ -1480,6 +1486,9 @@ object ProjectSerializer {
                 put("pathTextInsideClosed", layer.pathTextInsideClosed)
                 if (layer.textWrapMode != TextWrapMode.NONE) put("textWrapMode", layer.textWrapMode.name)
                 put("textWrapMargin", layer.textWrapMargin.toDouble())
+                if (layer.inShapeText.enabled || layer.flowGroupId != null) put("inShapeText", inShapeTextToJson(layer.inShapeText))
+                layer.flowGroupId?.let { put("flowGroupId", it) }
+                if (layer.flowOrder != 0) put("flowOrder", layer.flowOrder)
                 put("nodes", JSONArray().apply {
                     layer.nodes.forEach { n ->
                         put(JSONObject().apply {
@@ -1601,6 +1610,93 @@ object ProjectSerializer {
         sMask?.let { obj.put("shapeMask", shapeMaskToJson(it)) }
         bMask?.let { obj.put("bezierMask", bezierMaskToJson(it)) }
         rMask?.let { obj.put("rasterMask", rasterMaskToJson(it)) }
+    }
+
+    private fun inShapeTextToJson(cfg: ShapeInTextConfig): JSONObject = JSONObject().apply {
+        put("enabled", cfg.enabled)
+        put("text", cfg.text)
+        put("fontKey", cfg.fontKey)
+        put("fontSize", cfg.fontSize.toDouble())
+        put("color", cfg.color)
+        cfg.gradient?.let { put("gradient", gradientToJson(it)) }
+        put("isBold", cfg.isBold)
+        put("isItalic", cfg.isItalic)
+        put("alignment", cfg.alignment.name)
+        put("textDirection", cfg.textDirection.name)
+        put("lineSpacing", cfg.lineSpacing.toDouble())
+        put("letterSpacing", cfg.letterSpacing.toDouble())
+        put("innerPadding", cfg.innerPadding.toDouble())
+        put("showShape", cfg.showShape)
+        if (cfg.fontSpans.isNotEmpty()) {
+            put("fontSpans", JSONArray().apply {
+                cfg.fontSpans.forEach { fp ->
+                    put(JSONObject().apply {
+                        put("start", fp.start); put("end", fp.end); put("fontKey", fp.fontKey)
+                    })
+                }
+            })
+        }
+        if (cfg.colorSpans.isNotEmpty()) {
+            put("colorSpans", JSONArray().apply {
+                cfg.colorSpans.forEach { cp ->
+                    put(JSONObject().apply {
+                        put("start", cp.start); put("end", cp.end)
+                        cp.color?.let { put("color", it) }
+                        cp.gradient?.let { put("gradient", gradientToJson(it)) }
+                    })
+                }
+            })
+        }
+        if (cfg.shadow.enabled) put("shadow", shadowToJson(cfg.shadow))
+        if (cfg.stroke.enabled) put("stroke", strokeToJson(cfg.stroke))
+    }
+
+    private fun jsonToInShapeText(json: JSONObject?): ShapeInTextConfig {
+        if (json == null) return ShapeInTextConfig()
+        val fSpans = json.optJSONArray("fontSpans")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val fk = o.optString("fontKey", "")
+                    if (fk.isNotBlank()) add(TextFontSpan(o.optInt("start", 0), o.optInt("end", 0), fk))
+                }
+            }
+        } ?: emptyList()
+        val cSpans = json.optJSONArray("colorSpans")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        TextColorSpan(
+                            start = o.optInt("start", 0),
+                            end = o.optInt("end", 0),
+                            color = if (o.has("color")) o.optInt("color") else null,
+                            gradient = o.optJSONObject("gradient")?.let { jsonToGradient(it) }
+                        )
+                    )
+                }
+            }
+        } ?: emptyList()
+        return ShapeInTextConfig(
+            enabled = json.optBoolean("enabled", false),
+            text = json.optString("text", ShapeInTextConfig().text),
+            fontKey = json.optString("fontKey", "system:sans-regular"),
+            fontSize = json.optDouble("fontSize", 26.0).toFloat(),
+            color = json.optInt("color", 0xFFFFFFFF.toInt()),
+            gradient = json.optJSONObject("gradient")?.let { jsonToGradient(it) },
+            isBold = json.optBoolean("isBold", false),
+            isItalic = json.optBoolean("isItalic", false),
+            alignment = runCatching { TextAlignMode.valueOf(json.optString("alignment", "LEFT")) }.getOrDefault(TextAlignMode.LEFT),
+            textDirection = runCatching { TextDirectionMode.valueOf(json.optString("textDirection", "AUTO")) }.getOrDefault(TextDirectionMode.AUTO),
+            lineSpacing = json.optDouble("lineSpacing", 1.18).toFloat(),
+            letterSpacing = json.optDouble("letterSpacing", 0.0).toFloat(),
+            innerPadding = json.optDouble("innerPadding", 18.0).toFloat(),
+            showShape = json.optBoolean("showShape", true),
+            fontSpans = fSpans,
+            colorSpans = cSpans,
+            shadow = jsonToShadow(json.optJSONObject("shadow")),
+            stroke = jsonToStroke(json.optJSONObject("stroke"))
+        )
     }
 
     private fun psFilterToJson(f: PhotoshopFilterConfig): JSONObject = JSONObject().apply {
@@ -2028,7 +2124,10 @@ object ProjectSerializer {
                 psFilter = jsonToPsFilter(json.optJSONObject("psFilter")),
                 layer3d = jsonToLayer3D(json.optJSONObject("layer3d")),
                 textWrapMode = runCatching { TextWrapMode.valueOf(json.optString("textWrapMode", "NONE")) }.getOrDefault(TextWrapMode.NONE),
-                textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat()
+                textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat(),
+                inShapeText = jsonToInShapeText(json.optJSONObject("inShapeText")),
+                flowGroupId = if (json.has("flowGroupId")) json.optString("flowGroupId").ifBlank { null } else null,
+                flowOrder = json.optInt("flowOrder", 0)
             )
             "shape" -> ShapeLayer(
                 id = id, name = name, x = x, y = y, width = width, height = height,
@@ -2059,7 +2158,10 @@ object ProjectSerializer {
                 bezierMask = jsonToBezierMask(json.optJSONObject("bezierMask")),
                 rasterMask = jsonToRasterMask(json.optJSONObject("rasterMask")),
                 textWrapMode = runCatching { TextWrapMode.valueOf(json.optString("textWrapMode", "NONE")) }.getOrDefault(TextWrapMode.NONE),
-                textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat()
+                textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat(),
+                inShapeText = jsonToInShapeText(json.optJSONObject("inShapeText")),
+                flowGroupId = if (json.has("flowGroupId")) json.optString("flowGroupId").ifBlank { null } else null,
+                flowOrder = json.optInt("flowOrder", 0)
             )
             "drawing" -> {
                 val strokesArr = json.optJSONArray("strokes") ?: JSONArray()
@@ -2144,7 +2246,10 @@ object ProjectSerializer {
                     pathRibbonColor = if (json.has("pathRibbonColor")) json.optInt("pathRibbonColor") else null,
                     pathTextInsideClosed = json.optBoolean("pathTextInsideClosed", false),
                     textWrapMode = runCatching { TextWrapMode.valueOf(json.optString("textWrapMode", "NONE")) }.getOrDefault(TextWrapMode.NONE),
-                    textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat()
+                    textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat(),
+                    inShapeText = jsonToInShapeText(json.optJSONObject("inShapeText")),
+                    flowGroupId = if (json.has("flowGroupId")) json.optString("flowGroupId").ifBlank { null } else null,
+                    flowOrder = json.optInt("flowOrder", 0)
                 )
             }
             "arrow" -> ArrowLayer(

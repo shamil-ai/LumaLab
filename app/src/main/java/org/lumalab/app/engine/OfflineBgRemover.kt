@@ -38,6 +38,17 @@ object OfflineBgRemover {
             val origW = source.width.coerceAtLeast(1)
             val origH = source.height.coerceAtLeast(1)
 
+            // When no explicit user stroke hints are given, use the unified SubjectCutoutEngine
+            // (auto-detects Logo / Solid BG vs natural photos, protecting grey/neutral logo parts).
+            if (userMaskHints == null) {
+                val safe = BitmapUtils.ensureSoftwareArgb8888(source)
+                val px = IntArray(origW * origH).also { safe.getPixels(it, 0, origW, 0, 0, origW, origH) }
+                val refineLevel = (featherPx / 1.1f).roundToInt().coerceIn(0, 5)
+                val mask = SubjectCutoutEngine.extractAlphaMask(safe, AiCutoutMode.AUTO_SUBJECT, edgeRefine = refineLevel)
+                if (safe !== source && !safe.isRecycled) safe.recycle()
+                return@runCatching OpenCvEraseEngine.buildBitmapFromMask(px, mask, origW, origH)
+            }
+
             if (!LumaLabApplication.isOpenCvReady) {
                 val alpha = OpenCvEraseEngine.runOfflineAiAutoSegmentation(source, 35f)
                 return@runCatching applyAlphaMask(source, alpha)

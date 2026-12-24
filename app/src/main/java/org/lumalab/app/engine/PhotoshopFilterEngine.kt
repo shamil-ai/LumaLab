@@ -21,12 +21,38 @@ import kotlin.random.Random
 
 object PhotoshopFilterEngine {
 
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val previewCache = LruCache<String, Bitmap>(24)
-    private val instantPreviewCache = LruCache<String, Bitmap>(20)
+    private val engineScope = CoroutineScope(SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
+    private val previewCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>(DeviceTierManager.effectCacheCapKb) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    private val instantPreviewCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 6).coerceIn(2048, 8192)) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
     private val lastReady = ConcurrentHashMap<String, Bitmap>()
     private val pendingKeys = ConcurrentHashMap<String, String>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            previewCache.evictAll()
+            instantPreviewCache.evictAll()
+            lastReady.clear()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            instantPreviewCache.evictAll()
+            previewCache.trimToSize(previewCache.maxSize() / 3)
+            if (DeviceTierManager.isLowRamTier) lastReady.clear()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            previewCache.trimToSize(previewCache.maxSize() / 2)
+        }
+    }
 
     private val _filterRevision = MutableStateFlow(0)
     val filterRevision: StateFlow<Int> = _filterRevision.asStateFlow()
@@ -53,14 +79,15 @@ object PhotoshopFilterEngine {
         if (src.width <= 0 || src.height <= 0) return false
         val cachedAspect = cached.width.toFloat() / cached.height.coerceAtLeast(1)
         val srcAspect = src.width.toFloat() / src.height.coerceAtLeast(1)
-        return kotlin.math.abs(cachedAspect - srcAspect) < 0.35f
+        return kotlin.math.abs(cachedAspect - srcAspect) < 0.06f
     }
 
     fun getOrRequestPreview(
         targetKey: String,
         sourceKey: String,
         sourceBitmap: Bitmap,
-        config: PhotoshopFilterConfig
+        config: PhotoshopFilterConfig,
+        maxCapPx: Int = DeviceTierManager.maxEffectEdgePx
     ): Bitmap {
         if (!config.isActive() || sourceBitmap.isRecycled || sourceBitmap.width <= 0 || sourceBitmap.height <= 0) {
             return sourceBitmap
@@ -74,8 +101,9 @@ object PhotoshopFilterEngine {
         if (pendingKeys[targetKey] != fullKey) {
             pendingKeys[targetKey] = fullKey
             activeJobs[targetKey]?.cancel()
+            val previewCap = maxCapPx.coerceIn(256, DeviceTierManager.maxEffectEdgePx)
             val swSrc = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
-            val scaled = downscale(swSrc, 1280)
+            val scaled = downscale(swSrc, previewCap)
             val safeCopy = if (scaled === sourceBitmap) scaled.copy(Bitmap.Config.ARGB_8888, false) else scaled
             if (swSrc !== sourceBitmap && swSrc !== scaled && swSrc !== safeCopy && !swSrc.isRecycled) {
                 swSrc.recycle()
@@ -84,8 +112,8 @@ object PhotoshopFilterEngine {
                 try {
                     delay(28)
                     if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
-                    val out = withContext(Dispatchers.Default) {
-                        applyFilter(safeCopy, config, maxDim = 1280)
+                    val out = withContext(DeviceTierManager.effectWorkerDispatcher) {
+                        applyFilter(safeCopy, config, maxDim = previewCap)
                     }
                     if (isActive && pendingKeys[targetKey] == fullKey && !out.isRecycled) {
                         previewCache.put(fullKey, out)
@@ -102,9 +130,9 @@ object PhotoshopFilterEngine {
             ?: instantPreviewCache.get(fullKey)?.takeIf { !it.isRecycled }?.also { lastReady[targetKey] = it }
             ?: runCatching {
                 val swFast = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
-                val fastIn = downscale(swFast, 180)
+                val fastIn = downscale(swFast, 360)
                 if (swFast !== sourceBitmap && swFast !== fastIn && !swFast.isRecycled) swFast.recycle()
-                val fastOut = applyFilter(fastIn, config, maxDim = 180)
+                val fastOut = applyFilter(fastIn, config, maxDim = 360)
                 if (fastIn !== sourceBitmap && fastIn !== fastOut && !fastIn.isRecycled) fastIn.recycle()
                 if (!fastOut.isRecycled && fastOut !== sourceBitmap) {
                     instantPreviewCache.put(fullKey, fastOut)

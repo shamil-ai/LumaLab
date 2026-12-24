@@ -505,9 +505,9 @@ object MetalGlass3DEngine {
         val profile = profileOf(mat)
         val baseSpan = minOf(w, h).toFloat()
         val maxBevelPx = when (profile) {
-            ProfileKind.INFLATED_DOME -> (baseSpan * 0.095f * (0.35f + bevelFrac * 1.15f)).coerceIn(4f, 82f)
-            ProfileKind.FACETED_CRYSTAL -> (baseSpan * 0.075f * (0.35f + bevelFrac * 1.15f)).coerceIn(4f, 68f)
-            else -> (baseSpan * 0.052f * (0.35f + bevelFrac * 1.15f)).coerceIn(3f, 56f)
+            ProfileKind.INFLATED_DOME -> (baseSpan * 0.095f * (0.35f + bevelFrac * 1.15f)).coerceIn(4f, 180f)
+            ProfileKind.FACETED_CRYSTAL -> (baseSpan * 0.075f * (0.35f + bevelFrac * 1.15f)).coerceIn(4f, 150f)
+            else -> (baseSpan * 0.052f * (0.35f + bevelFrac * 1.15f)).coerceIn(3f, 130f)
         }
 
         val height = FloatArray(n)
@@ -579,7 +579,7 @@ object MetalGlass3DEngine {
         }
 
         // 4. True Angled 3D Block Extrusion + Contact Drop Shadow Behind Foreground
-        val extDepthPx = (minOf(w, h) * 0.048f * extrusionFrac).roundToInt().coerceIn(0, 26)
+        val extDepthPx = (minOf(w, h) * 0.048f * extrusionFrac).roundToInt().coerceIn(0, 72)
         val extDirX = (-nlx * 0.42f).coerceIn(-0.6f, 0.6f)
         val extDirY = 0.88f
         val baseSideCol = sideWallColorFor(mat, applyHueShift, cosHue, sinHue)
@@ -1516,11 +1516,23 @@ object MetalGlass3DEngine {
 
     // ==================== CACHED PROCEDURAL SWATCH THUMBNAILS (60fps GRID) ====================
 
-    private val swatchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val swatchScope = CoroutineScope(SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
     private val swatchCache = LruCache<Material3DType, ImageBitmap>(88)
     private val pendingSwatches = ConcurrentHashMap<Material3DType, Boolean>()
     private val _swatchRevision = MutableStateFlow(0)
     val swatchRevision: StateFlow<Int> = _swatchRevision.asStateFlow()
+
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            swatchCache.evictAll()
+            templateGlyphBmp = null
+            templateBackdropBmp = null
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            swatchCache.trimToSize(24)
+        }
+    }
 
     @Volatile
     private var templateGlyphBmp: Bitmap? = null

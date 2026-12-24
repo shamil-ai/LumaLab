@@ -25,10 +25,20 @@ import kotlin.random.Random
 
 object CanvasRenderer {
 
-    private val compositeScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+    private val compositeScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
     private val pendingComposites = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val activeCompositeJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
     private val lastImageCompositeByLayerId = java.util.concurrent.ConcurrentHashMap<String, Pair<Bitmap, RectF>>()
+    private val viewportEffectScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
+    private val pendingViewportEffectTiles = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val activeViewportEffectJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val viewportEffectTileCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 3).coerceIn(4 * 1024, 24 * 1024)) {
+            override fun sizeOf(key: String, value: Bitmap): Int =
+                (value.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    private val smoothedStrokeCache = LruCache<Int, List<StrokePoint>>(128)
 
     private class ScratchDrawObjects {
         val matrix = Matrix()
@@ -55,8 +65,10 @@ object CanvasRenderer {
             strokeJoin = Paint.Join.ROUND
         }
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-        val textPaint2 = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG)
+        val textPaint2 = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG)
+        val textPaint3 = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG)
+        val textPaint4 = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG)
         val clearXfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
         val srcInXfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
         val srcAtopXfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
@@ -69,8 +81,14 @@ object CanvasRenderer {
     private val scratchDraw = ThreadLocal.withInitial(::ScratchDrawObjects)
     private val shapePathCache = LruCache<String, Path>(128)
     private val activeViewportZoom = ThreadLocal.withInitial { 1f }
+    private val activeDisplayDensity = ThreadLocal.withInitial { 2.5f }
     private val activeVisibleCanvasRect = ThreadLocal<RectF?>()
+    private val activeZoomSettled = ThreadLocal.withInitial { true }
     private val activeProjectLayers = ThreadLocal<List<CanvasLayer>?>()
+
+    fun evictViewportEffectTiles() {
+        viewportEffectTileCache.evictAll()
+    }
 
     fun onTrimMemory(level: Int) {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
@@ -81,6 +99,8 @@ object CanvasRenderer {
             textLayoutCache.evictAll()
             shapePathCache.evictAll()
             svgPathCache.evictAll()
+            viewportEffectTileCache.evictAll()
+            smoothedStrokeCache.evictAll()
             lastImageCompositeByLayerId.clear()
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             textHeightCache.trimToSize(128)
@@ -88,6 +108,8 @@ object CanvasRenderer {
             textLayoutCache.trimToSize(48)
             shapePathCache.trimToSize(48)
             svgPathCache.trimToSize(64)
+            viewportEffectTileCache.evictAll()
+            smoothedStrokeCache.trimToSize(48)
         }
     }
 
@@ -562,14 +584,14 @@ object CanvasRenderer {
                 val compBmp = cache.belowBitmap.copy(Bitmap.Config.ARGB_8888, true)
                 val sx = cw / w.coerceAtLeast(1f)
                 val sy = ch / h.coerceAtLeast(1f)
-                compositeSingleLayerOntoBitmap(compBmp, liveLayer, w, h, sx, sy, 1080, synchronous = true)
+                compositeSingleLayerOntoBitmap(compBmp, liveLayer, w, h, sx, sy, 1080, synchronous = psFilterOf(liveLayer)?.isActive() != true)
                 canvas.drawBitmap(compBmp, null, dst, blitPaint)
                 if (!compBmp.isRecycled) compBmp.recycle()
             } else {
                 if (!cache.belowBitmap.isRecycled) {
                     canvas.drawBitmap(cache.belowBitmap, null, dst, blitPaint)
                 }
-                drawLayer(canvas, liveLayer, 1080, synchronous = true)
+                drawLayer(canvas, liveLayer, 1080, synchronous = psFilterOf(liveLayer)?.isActive() != true)
             }
             if (!cache.aboveBitmap.isRecycled) {
                 dst.set(0f, 0f, w, h)
@@ -605,19 +627,27 @@ object CanvasRenderer {
         bitmapMaxDim: Int = BitmapUtils.MAX_PREVIEW_DIM,
         synchronous: Boolean = bitmapMaxDim > BitmapUtils.MAX_PREVIEW_DIM,
         viewportZoom: Float = 1f,
-        visibleCanvasRect: RectF? = null
+        visibleCanvasRect: RectF? = null,
+        displayDensity: Float = 2.5f,
+        isZoomSettled: Boolean = true
     ) {
         val prevZoom = activeViewportZoom.get() ?: 1f
+        val prevDens = activeDisplayDensity.get() ?: 2.5f
         val prevVisRect = activeVisibleCanvasRect.get()
+        val prevSettled = activeZoomSettled.get() ?: true
         val prevLayers = activeProjectLayers.get()
         activeViewportZoom.set(if (viewportZoom.isFinite() && viewportZoom > 0.1f) viewportZoom else 1f)
+        activeDisplayDensity.set(if (displayDensity.isFinite() && displayDensity > 0.5f) displayDensity else 2.5f)
         activeVisibleCanvasRect.set(visibleCanvasRect)
+        activeZoomSettled.set(isZoomSettled)
         activeProjectLayers.set(state.layers)
         try {
             renderProjectInternal(canvas, state, bitmapMaxDim, synchronous)
         } finally {
             activeViewportZoom.set(prevZoom)
+            activeDisplayDensity.set(prevDens)
             activeVisibleCanvasRect.set(prevVisRect)
+            activeZoomSettled.set(prevSettled)
             activeProjectLayers.set(prevLayers)
         }
     }
@@ -870,6 +900,78 @@ object CanvasRenderer {
         return groups
     }
 
+    fun canRenderDirectVectorFast(state: ProjectState): Boolean {
+        if (state.layers.size > 120) return false
+        val eff = state.globalEffects
+        if (eff.blurEnabled || eff.glassEnabled || eff.glowEnabled || eff.chromaticEnabled) return false
+        val supportsNativeBlend = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        return state.layers.none { l ->
+            l.isVisible && (
+                psFilterOf(l)?.isGlassLiquid() == true ||
+                    (!supportsNativeBlend && l.blendMode != LayerBlendMode.NORMAL)
+                )
+        }
+    }
+
+    private fun isLayerOutsideVisibleRect(layer: CanvasLayer, visRect: RectF?): Boolean {
+        if (visRect == null) return false
+        val flowId = when (layer) {
+            is ShapeLayer -> layer.flowGroupId
+            is ImageLayer -> layer.flowGroupId
+            is BezierLayer -> layer.flowGroupId
+            else -> null
+        }
+        if (flowId != null) return false
+        val rawH = if (layer is TextLayer) maxOf(layer.height, measureTextLayerHeight(layer)) else layer.height
+        val effW = abs(layer.width * layer.scaleX)
+        val effH = abs(rawH * layer.scaleY)
+        val pad = maxOf(
+            180f,
+            layer.shadow.blurRadius * 2.5f + abs(layer.shadow.offsetX) + abs(layer.shadow.offsetY) + layer.stroke.width * 2.5f + 64f
+        )
+        val r = hypot(effW * 0.5f, effH * 0.5f) + pad
+        return layer.x + r < visRect.left || layer.x - r > visRect.right ||
+            layer.y + r < visRect.top || layer.y - r > visRect.bottom
+    }
+
+    private fun computeLocalVisibleIntersection(
+        layer: CanvasLayer,
+        halfLocalW: Float,
+        halfLocalH: Float,
+        visRect: RectF,
+        padLocal: Float,
+        outLocal: RectF
+    ): Boolean {
+        val sx = layer.scaleX.finiteOr(1f).let { if (abs(it) < 0.01f) 0.01f else it }
+        val sy = layer.scaleY.finiteOr(1f).let { if (abs(it) < 0.01f) 0.01f else it }
+        val rad = -Math.toRadians(layer.rotation.finiteOr(0f).toDouble())
+        val cs = cos(rad).toFloat()
+        val sn = sin(rad).toFloat()
+        var minLx = Float.POSITIVE_INFINITY
+        var minLy = Float.POSITIVE_INFINITY
+        var maxLx = Float.NEGATIVE_INFINITY
+        var maxLy = Float.NEGATIVE_INFINITY
+        for (cornerIdx in 0 until 4) {
+            val wx = if ((cornerIdx and 1) == 0) visRect.left else visRect.right
+            val wy = if ((cornerIdx and 2) == 0) visRect.top else visRect.bottom
+            val dx = wx - layer.x
+            val dy = wy - layer.y
+            val lx = (dx * cs - dy * sn) / sx
+            val ly = (dx * sn + dy * cs) / sy
+            if (lx < minLx) minLx = lx
+            if (ly < minLy) minLy = ly
+            if (lx > maxLx) maxLx = lx
+            if (ly > maxLy) maxLy = ly
+        }
+        val l = (minLx - padLocal).coerceIn(-halfLocalW, halfLocalW)
+        val t = (minLy - padLocal).coerceIn(-halfLocalH, halfLocalH)
+        val r = (maxLx + padLocal).coerceIn(-halfLocalW, halfLocalW)
+        val b = (maxLy + padLocal).coerceIn(-halfLocalH, halfLocalH)
+        if (r - l < 4f || b - t < 4f) return false
+        outLocal.set(l, t, r, b)
+        return true
+    }
+
     private fun renderBaseComposition(
         canvas: Canvas,
         state: ProjectState,
@@ -883,7 +985,10 @@ object CanvasRenderer {
         val visibleLayers = groups.flatMap { g ->
             if (!g.base.isVisible) emptyList() else listOf(g.base) + g.clipped.filter { it.isVisible }
         }
-        val needsPixelBuffer = visibleLayers.any { it.blendMode != LayerBlendMode.NORMAL || psFilterOf(it)?.isGlassLiquid() == true }
+        val supportsNativeBlend = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val needsPixelBuffer = visibleLayers.any {
+            psFilterOf(it)?.isGlassLiquid() == true || (!supportsNativeBlend && it.blendMode != LayerBlendMode.NORMAL)
+        }
         val needsNativeBlendIsolation = false
 
         if (needsPixelBuffer) {
@@ -922,10 +1027,12 @@ object CanvasRenderer {
         canvas.clipRect(0f, 0f, w, h)
         renderBackgroundWithEffects(canvas, state, bitmapMaxDim, synchronous)
 
+        val visRect = activeVisibleCanvasRect.get()
         for (group in groups) {
             if (!group.base.isVisible) continue
             val visibleClipped = group.clipped.filter { it.isVisible }
             if (visibleClipped.isEmpty()) {
+                if (!synchronous && isLayerOutsideVisibleRect(group.base, visRect)) continue
                 drawLayerWithBlend(canvas, group.base, w, h, bitmapMaxDim, synchronous)
             } else {
                 drawClippingGroupOnCanvas(canvas, group.base, visibleClipped, w, h, bitmapMaxDim, synchronous)
@@ -1585,7 +1692,7 @@ object CanvasRenderer {
                 }
             }
             is BezierLayer -> {
-                if (layer.nodes.size < 2) {
+                val rawOut = if (layer.nodes.size < 2) {
                     RectF(-hw, -hh, hw, hh)
                 } else {
                     val w = hw * 2f
@@ -1607,10 +1714,22 @@ object CanvasRenderer {
                     }
                     val out = RectF()
                     path.computeBounds(out, true)
-                    val insetPad = if (layer.stroke.enabled) -(layer.stroke.width * 0.5f + 2f) else -2f
-                    out.inset(insetPad, insetPad)
-                    if (out.width() >= 4f && out.height() >= 4f) out else RectF(-hw, -hh, hw, hh)
+                    val strokePad = if (layer.stroke.enabled) layer.stroke.width * 0.5f + 2f else 2f
+                    val pathTextPad = if (layer.textOnPathEnabled) {
+                        layer.pathTextSize.coerceIn(10f, 320f) * 0.85f + abs(layer.pathVOffset) + layer.pathRibbonWidth * 0.5f + 8f
+                    } else 0f
+                    out.inset(-(strokePad + pathTextPad * 0.25f), -(strokePad + pathTextPad))
+                    out
                 }
+                if (rawOut.width() < 24f) {
+                    val cx = rawOut.centerX()
+                    rawOut.left = cx - 12f; rawOut.right = cx + 12f
+                }
+                if (rawOut.height() < 24f) {
+                    val cy = rawOut.centerY()
+                    rawOut.top = cy - 12f; rawOut.bottom = cy + 12f
+                }
+                rawOut
             }
             is ArrowLayer -> {
                 val headHalfH = (layer.headSize.coerceIn(16f, maxOf(16f, (hw * 2f) * 0.9f)) * 0.72f).coerceAtMost(hh)
@@ -2139,14 +2258,17 @@ object CanvasRenderer {
                 continue
             }
 
-            val isTightHit = localX in (tightL - 12f)..(tightR + 12f) &&
-                localY in (tightT - 12f)..(tightB + 12f)
+            val mat3dPad = if (psFilterOf(layer)?.material3d?.enabled == true) {
+                (psFilterOf(layer)!!.material3d.extrusionDepth * 0.35f + 16f).coerceIn(12f, 48f)
+            } else 0f
+            val isTightHit = localX in (tightL - 12f - mat3dPad)..(tightR + 12f + mat3dPad) &&
+                localY in (tightT - 12f - mat3dPad)..(tightB + 12f + mat3dPad)
             if (isTightHit) return layer
 
-            var l = tightL - 24f
-            var r = tightR + 24f
-            var t = tightT - 24f
-            var b = tightB + 24f
+            var l = tightL - 24f - mat3dPad
+            var r = tightR + 24f + mat3dPad
+            var t = tightT - 24f - mat3dPad
+            var b = tightB + 24f + mat3dPad
             if (isSmallExpandable) {
                 val curW = r - l
                 val curH = b - t
@@ -2418,6 +2540,9 @@ object CanvasRenderer {
                 }
                 is GroupLayer -> { /* Folder container; children render in layer order */ }
             }
+            if (layer is ShapeLayer || layer is BezierLayer || layer is ImageLayer) {
+                TextWrapEngine.drawInShapeText(canvas, layer, activeProjectLayers.get() ?: emptyList())
+            }
         } catch (t: Throwable) {
             // Prevent malformed parameters or recycled bitmaps from crashing live preview/export
             android.util.Log.w("CanvasRenderer", "drawLayer failed for ${layer::class.simpleName}", t)
@@ -2641,28 +2766,22 @@ object CanvasRenderer {
             if (layer.fractionsEnabled) append(", 'frac' 1")
         }
         paint.isAntiAlias = true
+        paint.isSubpixelText = true
+        paint.isLinearText = true
         when (layer.antiAliasMode) {
             TextAntiAliasMode.CRISP -> {
-                paint.isSubpixelText = true
-                paint.isLinearText = false
-                paint.isFilterBitmap = false
+                paint.isFilterBitmap = true
                 paint.hinting = Paint.HINTING_ON
             }
             TextAntiAliasMode.SHARP -> {
-                paint.isSubpixelText = false
-                paint.isLinearText = false
                 paint.isFilterBitmap = false
                 paint.hinting = Paint.HINTING_ON
             }
             TextAntiAliasMode.SMOOTH -> {
-                paint.isSubpixelText = true
-                paint.isLinearText = true
                 paint.isFilterBitmap = true
                 paint.hinting = Paint.HINTING_OFF
             }
             TextAntiAliasMode.STRONG -> {
-                paint.isSubpixelText = true
-                paint.isLinearText = true
                 paint.isFilterBitmap = true
                 paint.hinting = Paint.HINTING_ON
             }
@@ -2757,6 +2876,10 @@ object CanvasRenderer {
         val ss = SpannableString.valueOf(sb)
         applyTextFontSpans(ss, layer)
         return ss
+    }
+
+    fun applyTextFontSpansPublic(spannable: android.text.Spannable, layer: TextLayer) {
+        applyTextFontSpans(spannable, layer)
     }
 
     private fun applyTextFontSpans(spannable: android.text.Spannable, layer: TextLayer) {
@@ -3037,8 +3160,8 @@ object CanvasRenderer {
         }
     }
 
-    private fun textVisualKey(layer: TextLayer, maxDim: Int): String {
-        return "txt_base|${layer.id}|$maxDim|${layer.text.hashCode()}|${layer.fontKey}|${layer.fontWeight}|${layer.fontSize}|${layer.width}|${layer.height}|" +
+    private fun textVisualKey(layer: TextLayer, maxDim: Int, scaleQ: Int = 100): String {
+        return "txt_base|${layer.id}|$maxDim|$scaleQ|${layer.text.hashCode()}|${layer.fontKey}|${layer.fontWeight}|${layer.fontSize}|${layer.width}|${layer.height}|" +
             "${layer.color}|${layer.gradient?.hashCode()}|${layer.alignment}|${layer.verticalAlignment}|${layer.textDirection}|${layer.isVerticalText}|" +
             "${layer.kerningMode}|${layer.kerningValue}|${layer.autoLeading}|${layer.horizontalScale}|${layer.verticalScale}|${layer.baselineShift}|" +
             "${layer.allCaps}|${layer.smallCaps}|${layer.isSuperscript}|${layer.isSubscript}|${layer.ligaturesEnabled}|" +
@@ -3089,12 +3212,18 @@ object CanvasRenderer {
             val totalW = baseW + pad * 2f
             val totalH = baseH + pad * 2f
             val maxSide = maxOf(totalW, totalH).coerceAtLeast(1f)
-            val scale = minOf(1f, safeMaxDim.toFloat() / maxSide)
-            val bw = (totalW * scale).roundToInt().coerceIn(32, safeMaxDim)
-            val bh = (totalH * scale).roundToInt().coerceIn(32, safeMaxDim)
+            val vpZoom = (activeViewportZoom.get() ?: 1f).coerceAtLeast(1f)
+            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1f, 4f)
+            val layerMaxScale = maxOf(abs(layer.scaleX.finiteOr(1f)), abs(layer.scaleY.finiteOr(1f))).coerceAtLeast(1f)
+            val desiredScale = (layerMaxScale * vpZoom * dispDensity).coerceIn(2.0f, 8.0f)
             val isSync = synchronous || safeMaxDim > BitmapUtils.MAX_PREVIEW_DIM
+            val tierCap = if (isSync) maxOf(safeMaxDim, DeviceTierManager.maxEffectEdgePx) else DeviceTierManager.maxEffectEdgePx
+            val capDim = tierCap.coerceAtMost(GpuTextureLimits.maxTextureSize)
+            val scale = minOf(desiredScale, capDim.toFloat() / maxSide).coerceAtLeast(0.25f)
+            val bw = (totalW * scale).roundToInt().coerceIn(32, capDim)
+            val bh = (totalH * scale).roundToInt().coerceIn(32, capDim)
 
-            val baseKey = textVisualKey(layer, safeMaxDim)
+            val baseKey = textVisualKey(layer, capDim, (scale * 20f).roundToInt())
             val offBmp = if (!isSync) {
                 BitmapUtils.getProcessedLayer(baseKey) ?: BitmapUtils.safeCreateBitmap(bw, bh).also { created ->
                     val offCanvas = Canvas(created)
@@ -3119,7 +3248,7 @@ object CanvasRenderer {
                 val emb = if (isSync) {
                     EmbossEngine.applyEmboss(processed, layer.emboss)
                 } else {
-                    EmbossEngine.getOrRequestPreview("emb_txt_${layer.id}", baseKey, processed, layer.emboss)
+                    EmbossEngine.getOrRequestPreview("emb_txt_${layer.id}", baseKey, processed, layer.emboss, maxCapPx = capDim)
                 }
                 if (emb !== processed) {
                     locallyCreated?.takeIf { !it.isRecycled }?.recycle()
@@ -3129,9 +3258,9 @@ object CanvasRenderer {
             }
             if (layer.psFilter.isActive()) {
                 val fil = if (isSync) {
-                    PhotoshopFilterEngine.applyFilter(processed, layer.psFilter, bitmapMaxDim)
+                    PhotoshopFilterEngine.applyFilter(processed, layer.psFilter, capDim)
                 } else {
-                    PhotoshopFilterEngine.getOrRequestPreview("txt_${layer.id}", "${baseKey}_${layer.emboss.hashCode()}", processed, layer.psFilter)
+                    PhotoshopFilterEngine.getOrRequestPreview("txt_${layer.id}", "${baseKey}_${layer.emboss.hashCode()}", processed, layer.psFilter, maxCapPx = capDim)
                 }
                 if (fil !== processed) {
                     val finalBmp = if (layer.psFilter.brushMaskEnabled) {
@@ -3172,6 +3301,73 @@ object CanvasRenderer {
                 flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
             }
             canvas.drawBitmap(processed, null, dst, p)
+
+            // Viewport-aware high-DPI tile when zoomed in past full-layer cap (3D Material / Emboss print-sharp at 600%-1600%!)
+            val visRect = activeVisibleCanvasRect.get()
+            if (!isSync && vpZoom > 1.25f && activeZoomSettled.get() == true && visRect != null &&
+                maxSide * desiredScale > capDim * 1.15f && !layer.psFilter.brushMaskEnabled &&
+                layer.rotateX == 0f && layer.rotateY == 0f && layer.perspective.let { !it.enabled || it.isIdentity() }
+            ) {
+                val localVis = scratch.rectF2
+                if (computeLocalVisibleIntersection(layer, totalW / 2f, totalH / 2f, visRect, 48f, localVis)) {
+                    val qL = (floor(localVis.left / 16f) * 16f).coerceIn(-totalW / 2f, totalW / 2f)
+                    val qT = (floor(localVis.top / 16f) * 16f).coerceIn(-totalH / 2f, totalH / 2f)
+                    val qR = (ceil(localVis.right / 16f) * 16f).coerceIn(qL + 16f, totalW / 2f)
+                    val qB = (ceil(localVis.bottom / 16f) * 16f).coerceIn(qT + 16f, totalH / 2f)
+                    localVis.set(qL, qT, qR, qB)
+                    val maxTileCap = DeviceTierManager.maxTileEdgePx
+                    val tileScale = minOf(desiredScale, maxTileCap.toFloat() / maxOf(localVis.width(), localVis.height()).coerceAtLeast(1f)).coerceAtLeast(1.2f)
+                    val tw = (localVis.width() * tileScale).roundToInt().coerceIn(64, maxTileCap)
+                    val th = (localVis.height() * tileScale).roundToInt().coerceIn(64, maxTileCap)
+                    val tileKey = "vptile|${baseKey}|${layer.emboss.hashCode()}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${qL.roundToInt()},${qT.roundToInt()},${qR.roundToInt()},${qB.roundToInt()}|${tw}x${th}"
+                    val cachedTile = viewportEffectTileCache.get(tileKey)
+                    if (cachedTile != null && !cachedTile.isRecycled) {
+                        canvas.drawBitmap(cachedTile, null, localVis, p)
+                    } else if (pendingViewportEffectTiles.putIfAbsent(tileKey, true) == null) {
+                        val layerSnap = layer
+                        val cropSnap = RectF(localVis)
+                        activeViewportEffectJobs["txt_${layer.id}"]?.cancel()
+                        activeViewportEffectJobs["txt_${layer.id}"] = viewportEffectScope.launch {
+                            try {
+                                val tileBase = BitmapUtils.safeCreateBitmap(tw, th)
+                                val tc = Canvas(tileBase)
+                                tc.scale(tw / cropSnap.width().coerceAtLeast(1f), th / cropSnap.height().coerceAtLeast(1f))
+                                tc.translate(-cropSnap.left, -cropSnap.top)
+                                drawTextLayerDirect(tc, layerSnap)
+                                var curTile = tileBase
+                                if (layerSnap.emboss.enabled) {
+                                    val emb = EmbossEngine.applyEmboss(curTile, layerSnap.emboss)
+                                    if (emb !== curTile) {
+                                        if (!curTile.isRecycled) curTile.recycle()
+                                        curTile = emb
+                                    }
+                                }
+                                if (layerSnap.psFilter.isActive()) {
+                                    val fil = PhotoshopFilterEngine.applyFilter(curTile, layerSnap.psFilter, maxTileCap)
+                                    if (fil !== curTile) {
+                                        if (!curTile.isRecycled) curTile.recycle()
+                                        curTile = fil
+                                    }
+                                }
+                                if (!layerSnap.adjustments.isIdentity()) {
+                                    val adj = ProAdjustmentEngine.applyAdjustments(curTile, layerSnap.adjustments, maxTileCap)
+                                    if (adj !== curTile) {
+                                        if (!curTile.isRecycled) curTile.recycle()
+                                        curTile = adj
+                                    }
+                                }
+                                if (!curTile.isRecycled) {
+                                    viewportEffectTileCache.put(tileKey, curTile)
+                                    BitmapUtils.notifyAsyncUpdate()
+                                }
+                            } finally {
+                                pendingViewportEffectTiles.remove(tileKey)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (isSync) {
                 locallyCreated?.takeIf { !it.isRecycled }?.recycle()
             }
@@ -3277,21 +3473,6 @@ object CanvasRenderer {
                             cursorX += wordWidths[wIdx] + gap
                         }
                     }
-                } else if (alignment == TextAlignMode.JUSTIFY_ALL && !isComplexUnicodeScript(trimmed)) {
-                    val clusters = splitVisualClusters(trimmed)
-                    if (clusters.size > 1) {
-                        val cWidths = FloatArray(clusters.size) { idx -> paint.measureText(clusters[idx]) }
-                        val sumC = cWidths.sum()
-                        val gap = ((effAvailW - sumC) / (clusters.size - 1)).coerceAtLeast(0f)
-                        var cursorX = lineIndent
-                        for (idx in clusters.indices) {
-                            canvas.drawText(clusters[idx], cursorX, baseline, paint)
-                            cursorX += cWidths[idx] + gap
-                        }
-                    } else {
-                        val lineW = paint.measureText(trimmed)
-                        canvas.drawText(trimmed, physicalAlignedX(lineW, lineIndent), baseline, paint)
-                    }
                 } else {
                     val lineW = paint.measureText(trimmed)
                     canvas.drawText(trimmed, physicalAlignedX(lineW, lineIndent), baseline, paint)
@@ -3301,11 +3482,15 @@ object CanvasRenderer {
     }
 
     private fun drawTextLayerDirect(canvas: Canvas, layer: TextLayer) {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
         val formatted = buildFormattedText(layer)
         val rawText = formatted.toString()
 
-        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        val fillPaint = scratch.textPaint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG
+        }
         configureTextPaintForLayer(fillPaint, layer, typeface)
         fillPaint.color = layer.color
         if (layer.antiAliasMode == TextAntiAliasMode.STRONG) {
@@ -3340,9 +3525,14 @@ object CanvasRenderer {
             }
             if (layer.shadow.enabled) fillPaint.setShadowLayer(layer.shadow.blurRadius.coerceAtLeast(0.5f), layer.shadow.offsetX, layer.shadow.offsetY, layer.shadow.color)
             val strokePaint = if (layer.stroke.enabled && layer.stroke.width > 0f) {
-                TextPaint(fillPaint).apply {
-                    shader = null; clearShadowLayer(); style = Paint.Style.STROKE
-                    strokeWidth = layer.stroke.width * 2f; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+                scratch.textPaint3.apply {
+                    set(fillPaint)
+                    shader = null
+                    clearShadowLayer()
+                    style = Paint.Style.STROKE
+                    strokeWidth = layer.stroke.width * 2f
+                    strokeJoin = Paint.Join.ROUND
+                    strokeCap = Paint.Cap.ROUND
                     color = layer.stroke.color
                 }
             } else null
@@ -3378,9 +3568,14 @@ object CanvasRenderer {
             if (layer.shadow.enabled) fillPaint.setShadowLayer(layer.shadow.blurRadius.coerceAtLeast(0.5f), layer.shadow.offsetX, layer.shadow.offsetY, layer.shadow.color)
             fillPaint.textAlign = Paint.Align.CENTER
             val strokePaintV = if (layer.stroke.enabled && layer.stroke.width > 0f) {
-                TextPaint(fillPaint).apply {
-                    shader = null; clearShadowLayer(); style = Paint.Style.STROKE
-                    strokeWidth = layer.stroke.width * 2f; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+                scratch.textPaint3.apply {
+                    set(fillPaint)
+                    shader = null
+                    clearShadowLayer()
+                    style = Paint.Style.STROKE
+                    strokeWidth = layer.stroke.width * 2f
+                    strokeJoin = Paint.Join.ROUND
+                    strokeCap = Paint.Cap.ROUND
                     color = layer.stroke.color
                 }
             } else null
@@ -3438,17 +3633,31 @@ object CanvasRenderer {
             Layout.HYPHENATION_FREQUENCY_NONE
         }
         val hw = layer.width / 2f
-        val layoutCacheKey = "${textMeasureCacheKey(layer, includeBoxAlign = false)}|$availW|${layer.fontSpans.hashCode()}"
-        val tempLayout = textLayoutCache.get(layoutCacheKey) ?: StaticLayout.Builder.obtain(
-            SpannableString(spannable), 0, len, AndroidTextPaint(fillPaint), availW
-        )
-            .setAlignment(layoutAlign)
-            .setLineSpacing(0f, effLeading)
-            .setTextDirection(dirHeuristic)
-            .setIncludePad(true)
-            .setHyphenationFrequency(hyphFreq)
-            .build()
-            .also { textLayoutCache.put(layoutCacheKey, it) }
+        val isJustifyMode = layer.alignment == TextAlignMode.JUSTIFY ||
+            layer.alignment == TextAlignMode.JUSTIFY_CENTER ||
+            layer.alignment == TextAlignMode.JUSTIFY_RIGHT ||
+            layer.alignment == TextAlignMode.JUSTIFY_ALL
+        val layoutCacheKey = "${textMeasureCacheKey(layer, includeBoxAlign = false)}|$availW|${layer.fontSpans.hashCode()}|j=$isJustifyMode"
+        val tempLayout = textLayoutCache.get(layoutCacheKey) ?: run {
+            val lp = scratch.textPaint2.apply { set(fillPaint) }
+            val b = StaticLayout.Builder.obtain(
+                SpannableString(spannable), 0, len, lp, availW
+            )
+                .setAlignment(layoutAlign)
+                .setLineSpacing(0f, effLeading)
+                .setTextDirection(dirHeuristic)
+                .setIncludePad(true)
+                .setHyphenationFrequency(hyphFreq)
+            if (isJustifyMode) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    b.setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+                } else {
+                    @Suppress("WrongConstant")
+                    b.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                }
+            }
+            b.build().also { textLayoutCache.put(layoutCacheKey, it) }
+        }
         val unscaledHeight = tempLayout.height.toFloat().coerceAtLeast(lineHeight)
         val scaledContentH = unscaledHeight * vScale
         val boxH = if (layer.areaHeight > 0f) {
@@ -3550,7 +3759,8 @@ object CanvasRenderer {
         }
 
         val strokePaint = if (layer.stroke.enabled && layer.stroke.width > 0f) {
-            AndroidTextPaint(fillPaint).apply {
+            scratch.textPaint3.apply {
+                set(fillPaint)
                 shader = null
                 clearShadowLayer()
                 style = Paint.Style.STROKE
@@ -3576,22 +3786,19 @@ object CanvasRenderer {
                 .setTextDirection(dirHeuristic)
                 .setIncludePad(true)
                 .setHyphenationFrequency(hyphFreq)
-            if (layer.alignment == TextAlignMode.JUSTIFY ||
-                layer.alignment == TextAlignMode.JUSTIFY_CENTER ||
-                layer.alignment == TextAlignMode.JUSTIFY_RIGHT ||
-                layer.alignment == TextAlignMode.JUSTIFY_ALL
-            ) {
+            if (isJustifyMode) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                builder.setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
-            } else {
-                @Suppress("WrongConstant")
-                builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
-            }
+                    builder.setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+                } else {
+                    @Suppress("WrongConstant")
+                    builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                }
             }
             return builder.build()
         }
 
-        val fillLayout = buildStatic(AndroidTextPaint(fillPaint), spannable)
+        val hasCustomSpansOrShader = texShader != null || layer.gradient != null || layer.colorSpans.isNotEmpty() || layer.shadow.enabled
+        val fillLayout = if (!hasCustomSpansOrShader) tempLayout else buildStatic(scratch.textPaint2.apply { set(fillPaint) }, spannable)
 
         if (layer.shadow3dEnabled) {
             val expandFrac = (layer.shadow3dExpand / 100f).coerceIn(0f, 1f)
@@ -3599,13 +3806,17 @@ object CanvasRenderer {
             val ry = (10f + expandFrac * 26f).coerceAtLeast(8f)
             val cy = fillLayout.height / 2f + 14f
             val sAlpha = ((layer.shadow3dOpacity.coerceIn(0f, 100f) / 100f) * 255f).roundToInt().coerceIn(0, 255)
-            val s3Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val s3Paint = scratch.shadowPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                style = Paint.Style.FILL
                 color = (sAlpha shl 24) or (layer.shadow3dColor and 0x00FFFFFF)
                 if (layer.shadow3dBlur > 0.5f) {
                     maskFilter = BlurMaskFilter(layer.shadow3dBlur.coerceIn(0.5f, 40f), BlurMaskFilter.Blur.NORMAL)
                 }
             }
-            canvas.drawOval(RectF(-rx, cy - ry, rx, cy + ry), s3Paint)
+            val ovalRect = scratch.rectF.apply { set(-rx, cy - ry, rx, cy + ry) }
+            canvas.drawOval(ovalRect, s3Paint)
         }
 
         val cfg3d = layer.toLayer3DConfig()
@@ -3618,7 +3829,8 @@ object CanvasRenderer {
         if (has3dText) {
             val steps = (cfg3d.depth * 1.4f).roundToInt().coerceIn(2, 90)
             val autoColor = layer.gradient?.resolvedStops()?.firstOrNull()?.color ?: layer.color
-            val extPaint = AndroidTextPaint(fillPaint).apply {
+            val extPaint = scratch.textPaint4.apply {
+                set(fillPaint)
                 shader = null
                 clearShadowLayer()
                 if (cfg3d.colorMode == 2 && cfg3d.gradient != null) {
@@ -3672,7 +3884,7 @@ object CanvasRenderer {
                 canvas = canvas,
                 layer = layer,
                 spannable = spannable,
-                fillPaint = AndroidTextPaint(fillPaint),
+                fillPaint = scratch.textPaint2.apply { set(fillPaint) },
                 strokePaint = strokePaint,
                 availW = availW.toFloat(),
                 boxH = contentAreaH,
@@ -3692,7 +3904,7 @@ object CanvasRenderer {
                     canvas = canvas,
                     layer = layer,
                     rawText = rawText,
-                    fillPaint = AndroidTextPaint(fillPaint),
+                    fillPaint = scratch.textPaint2.apply { set(fillPaint) },
                     strokePaint = strokePaint,
                     availW = availW.toFloat(),
                     lineHeight = lineHeight,
@@ -3708,7 +3920,7 @@ object CanvasRenderer {
                     )
                 }
                 drawStaticLayoutWithJustify(
-                    canvas, fillLayout, spannable, AndroidTextPaint(fillPaint), availW.toFloat(), layer.alignment,
+                    canvas, fillLayout, spannable, scratch.textPaint2.apply { set(fillPaint) }, availW.toFloat(), layer.alignment,
                     extraComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
                 )
             }
@@ -3726,7 +3938,8 @@ object CanvasRenderer {
                 TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> boxLeft + availW / 2f
                 TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> boxLeft + availW
             }
-            val innerPaint = TextPaint(fillPaint).apply {
+            val innerPaint = scratch.textPaint4.apply {
+                set(fillPaint)
                 textAlign = when (layer.alignment) {
                     TextAlignMode.LEFT, TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL -> Paint.Align.LEFT
                     TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> Paint.Align.CENTER
@@ -4096,36 +4309,41 @@ object CanvasRenderer {
         dirHeuristic: android.text.TextDirectionHeuristic = TextDirectionHeuristics.FIRSTSTRONG_LTR,
         hyphFreq: Int = Layout.HYPHENATION_FREQUENCY_NONE
     ) {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val margin = maxOf(40f, layer.innerShadow.blurRadius.finiteOr(0f) * 2f + maxOf(abs(layer.innerShadow.offsetX.finiteOr(0f)), abs(layer.innerShadow.offsetY.finiteOr(0f))))
         val sc = canvas.saveLayer(-hw - margin, -hh - margin, hw + margin, hh + margin, null)
-        val fillShadowPaint = TextPaint(basePaint).apply {
+        val fillShadowPaint = scratch.textPaint.apply {
+            set(basePaint)
             shader = null
             clearShadowLayer()
             color = layer.innerShadow.color
             style = Paint.Style.FILL
         }
-        val cutoutPaint = TextPaint(basePaint).apply {
+        val cutoutPaint = scratch.textPaint2.apply {
+            set(basePaint)
             shader = null
             clearShadowLayer()
             color = Color.WHITE
             style = Paint.Style.FILL
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            xfermode = scratch.dstOutXfermode
             if (layer.innerShadow.blurRadius > 0.5f) {
                 maskFilter = BlurMaskFilter((layer.innerShadow.blurRadius * 0.65f).coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
             }
         }
-        val clipMaskPaint = TextPaint(basePaint).apply {
+        val clipMaskPaint = scratch.textPaint3.apply {
+            set(basePaint)
             shader = null
             clearShadowLayer()
             color = Color.WHITE
             style = Paint.Style.FILL
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+            xfermode = scratch.dstInXfermode
         }
         val ox = layer.innerShadow.offsetX.finiteOr(0f)
         val oy = layer.innerShadow.offsetY.finiteOr(0f)
         if (spannable != null && availW > 0) {
             fun drawSpanned(paint: TextPaint, dx: Float, dy: Float) {
-                val sl = StaticLayout.Builder.obtain(spannable, 0, spannable.length, AndroidTextPaint(paint).apply { textAlign = Paint.Align.LEFT }, availW)
+                val slPaint = scratch.textPaint4.apply { set(paint); textAlign = Paint.Align.LEFT }
+                val sl = StaticLayout.Builder.obtain(spannable, 0, spannable.length, slPaint, availW)
                     .setAlignment(layoutAlign)
                     .setLineSpacing(0f, effLeading)
                     .setTextDirection(dirHeuristic)
@@ -4603,37 +4821,50 @@ object CanvasRenderer {
                     canvas, bmp, src, dst, paint, layer.layer3d
                 )
                 // Progressive zoomed-in BitmapRegionDecoder crisp tile overlay (non-blocking)
-                if (!isSync && vpZoom > 1.35f && layer.perspective.let { !it.enabled || it.isIdentity() } &&
+                if (!isSync && vpZoom > 1.75f && layer.perspective.let { !it.enabled || it.isIdentity() } &&
                     !layer.layer3d.enabled && adj.isIdentity() && !hasErase &&
                     !layer.psFilter.isActive() && !layer.emboss.enabled
                 ) {
                     val visRect = activeVisibleCanvasRect.get()
-                    val lw = (layer.width * abs(layer.scaleX)).coerceAtLeast(1f)
-                    val lh = (layer.height * abs(layer.scaleY)).coerceAtLeast(1f)
                     val cropW = (crop.right - crop.left).coerceAtLeast(0.001f)
                     val cropH = (crop.bottom - crop.top).coerceAtLeast(0.001f)
+                    val localVis = scratch.rectF3
                     val visNorm = if (visRect != null) {
-                        val lLeft = layer.x - lw / 2f
-                        val lTop = layer.y - lh / 2f
-                        val u0 = ((visRect.left - lLeft) / lw).coerceIn(0f, 1f)
-                        val v0 = ((visRect.top - lTop) / lh).coerceIn(0f, 1f)
-                        val u1 = ((visRect.right - lLeft) / lw).coerceIn(u0, 1f)
-                        val v1 = ((visRect.bottom - lTop) / lh).coerceIn(v0, 1f)
-                        RectF(
-                            crop.left + u0 * cropW,
-                            crop.top + v0 * cropH,
-                            crop.left + u1 * cropW,
-                            crop.top + v1 * cropH
-                        )
+                        if (!computeLocalVisibleIntersection(layer, hw, hh, visRect, 0f, localVis)) {
+                            null
+                        } else {
+                            val u0 = ((localVis.left + hw) / layer.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            val v0 = ((localVis.top + hh) / layer.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            val u1 = ((localVis.right + hw) / layer.width.coerceAtLeast(1f)).coerceIn(u0, 1f)
+                            val v1 = ((localVis.bottom + hh) / layer.height.coerceAtLeast(1f)).coerceIn(v0, 1f)
+                            RectF(
+                                crop.left + u0 * cropW,
+                                crop.top + v0 * cropH,
+                                crop.left + u1 * cropW,
+                                crop.top + v1 * cropH
+                            )
+                        }
                     } else {
                         RectF(crop.left, crop.top, crop.right, crop.bottom)
                     }
-                    if (visNorm.width() > 0.005f && visNorm.height() > 0.005f) {
-                        val rawTileW = lw * vpZoom * (visNorm.width() / cropW)
-                        val rawTileH = lh * vpZoom * (visNorm.height() / cropH)
-                        val targetTileW = if (rawTileW.isFinite()) rawTileW.roundToInt().coerceIn(64, 4096) else 512
-                        val targetTileH = if (rawTileH.isFinite()) rawTileH.roundToInt().coerceIn(64, 4096) else 512
-                        val tileHit = BitmapUtils.getOrRequestZoomRegionTile(layer.imagePath, visNorm, targetTileW, targetTileH)
+                    if (visNorm != null && visNorm.width() > 0.005f && visNorm.height() > 0.005f) {
+                        val lw = (layer.width * abs(layer.scaleX)).coerceAtLeast(1f)
+                        val lh = (layer.height * abs(layer.scaleY)).coerceAtLeast(1f)
+                        val dispDens = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1f, 4f)
+                        val rawTileW = lw * vpZoom * dispDens * (visNorm.width() / cropW)
+                        val rawTileH = lh * vpZoom * dispDens * (visNorm.height() / cropH)
+                        val maxTileEdge = DeviceTierManager.maxTileEdgePx
+                        val targetTileW = if (rawTileW.isFinite()) rawTileW.roundToInt().coerceIn(64, maxTileEdge) else 512
+                        val targetTileH = if (rawTileH.isFinite()) rawTileH.roundToInt().coerceIn(64, maxTileEdge) else 512
+                        val tileHit = if (activeZoomSettled.get() == true) {
+                            BitmapUtils.getOrRequestZoomRegionTile(
+                                path = layer.imagePath,
+                                visibleNormRect = visNorm,
+                                targetScreenPxW = targetTileW,
+                                targetScreenPxH = targetTileH,
+                                currentDisplayMaxDim = maxOf(bmp.width, bmp.height)
+                            )
+                        } else null
                         if (tileHit != null) {
                             val (tileBmp, tileNorm) = tileHit
                             val dL = -hw + ((tileNorm.left - crop.left) / cropW) * layer.width
@@ -4919,11 +5150,12 @@ object CanvasRenderer {
         return out
     }
 
-    private fun shapeVisualKey(layer: ShapeLayer, maxDim: Int): String {
-        return "shp_base|${layer.id}|$maxDim|${layer.shapeType}|${layer.width}|${layer.height}|" +
+    private fun shapeVisualKey(layer: ShapeLayer, maxDim: Int, scaleQ: Int = 100): String {
+        return "shp_base|${layer.id}|$maxDim|$scaleQ|${layer.shapeType}|${layer.width}|${layer.height}|" +
             "${layer.fillColor}|${layer.fillGradient?.hashCode()}|${layer.cornerRadius}|${layer.cornerRadiusPercent}|${layer.texturePath}|" +
             "${layer.textureScale}|${layer.textureMaintainRatio}|${layer.stroke.hashCode()}|${layer.shadow.hashCode()}|" +
-            "${layer.innerShadow.hashCode()}|${layer.depth3d}|${layer.layer3d.hashCode()}|${layer.fillOpacity}|${layer.strokeOpacity}|${layer.strokeBlurRadius}|${layer.strokeGradient.hashCode()}|${layer.strokeCapMode}"
+            "${layer.innerShadow.hashCode()}|${layer.depth3d}|${layer.layer3d.hashCode()}|${layer.fillOpacity}|${layer.strokeOpacity}|" +
+            "${layer.strokeBlurRadius}|${layer.strokeGradient.hashCode()}|${layer.strokeCapMode}|${layer.inShapeText.showShape}"
     }
 
     private fun drawShapeLayer(
@@ -4952,12 +5184,18 @@ object CanvasRenderer {
             val totalW = layer.width.finiteOr(100f).coerceAtLeast(32f) + pad * 2f
             val totalH = layer.height.finiteOr(100f).coerceAtLeast(32f) + pad * 2f
             val maxSide = maxOf(totalW, totalH).coerceAtLeast(1f)
-            val scale = minOf(1f, safeMaxDim.toFloat() / maxSide)
-            val bw = (totalW * scale).roundToInt().coerceIn(32, safeMaxDim)
-            val bh = (totalH * scale).roundToInt().coerceIn(32, safeMaxDim)
+            val vpZoom = (activeViewportZoom.get() ?: 1f).coerceAtLeast(1f)
+            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1f, 4f)
+            val layerMaxScale = maxOf(abs(layer.scaleX.finiteOr(1f)), abs(layer.scaleY.finiteOr(1f))).coerceAtLeast(1f)
+            val desiredScale = (layerMaxScale * vpZoom * dispDensity).coerceIn(2.0f, 8.0f)
             val isSync = synchronous || safeMaxDim > BitmapUtils.MAX_PREVIEW_DIM
+            val tierCap = if (isSync) maxOf(safeMaxDim, DeviceTierManager.maxEffectEdgePx) else DeviceTierManager.maxEffectEdgePx
+            val capDim = tierCap.coerceAtMost(GpuTextureLimits.maxTextureSize)
+            val scale = minOf(desiredScale, capDim.toFloat() / maxSide).coerceAtLeast(0.25f)
+            val bw = (totalW * scale).roundToInt().coerceIn(32, capDim)
+            val bh = (totalH * scale).roundToInt().coerceIn(32, capDim)
 
-            val baseKey = shapeVisualKey(layer, safeMaxDim)
+            val baseKey = shapeVisualKey(layer, capDim, (scale * 20f).roundToInt())
             val offBmp = if (!isSync) {
                 BitmapUtils.getProcessedLayer(baseKey) ?: BitmapUtils.safeCreateBitmap(bw, bh).also { created ->
                     val offCanvas = Canvas(created)
@@ -4982,7 +5220,7 @@ object CanvasRenderer {
                 val emb = if (isSync) {
                     EmbossEngine.applyEmboss(processed, layer.emboss)
                 } else {
-                    EmbossEngine.getOrRequestPreview("emb_shp_${layer.id}", baseKey, processed, layer.emboss)
+                    EmbossEngine.getOrRequestPreview("emb_shp_${layer.id}", baseKey, processed, layer.emboss, maxCapPx = capDim)
                 }
                 if (emb !== processed) {
                     locallyCreated?.takeIf { !it.isRecycled }?.recycle()
@@ -4992,9 +5230,9 @@ object CanvasRenderer {
             }
             if (layer.psFilter.isActive()) {
                 val fil = if (isSync) {
-                    PhotoshopFilterEngine.applyFilter(processed, layer.psFilter, bitmapMaxDim)
+                    PhotoshopFilterEngine.applyFilter(processed, layer.psFilter, capDim)
                 } else {
-                    PhotoshopFilterEngine.getOrRequestPreview("shp_${layer.id}", "${baseKey}_${layer.emboss.hashCode()}", processed, layer.psFilter)
+                    PhotoshopFilterEngine.getOrRequestPreview("shp_${layer.id}", "${baseKey}_${layer.emboss.hashCode()}", processed, layer.psFilter, maxCapPx = capDim)
                 }
                 if (fil !== processed) {
                     val finalBmp = if (layer.psFilter.brushMaskEnabled) {
@@ -5033,6 +5271,72 @@ object CanvasRenderer {
                 flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
             }
             canvas.drawBitmap(processed, null, dst, p)
+
+            val visRect = activeVisibleCanvasRect.get()
+            if (!isSync && vpZoom > 1.25f && activeZoomSettled.get() == true && visRect != null &&
+                maxSide * desiredScale > capDim * 1.15f && !layer.psFilter.brushMaskEnabled &&
+                layer.rotateX == 0f && layer.rotateY == 0f && layer.perspective.let { !it.enabled || it.isIdentity() }
+            ) {
+                val localVis = scratch.rectF2
+                if (computeLocalVisibleIntersection(layer, totalW / 2f, totalH / 2f, visRect, 48f, localVis)) {
+                    val qL = (floor(localVis.left / 16f) * 16f).coerceIn(-totalW / 2f, totalW / 2f)
+                    val qT = (floor(localVis.top / 16f) * 16f).coerceIn(-totalH / 2f, totalH / 2f)
+                    val qR = (ceil(localVis.right / 16f) * 16f).coerceIn(qL + 16f, totalW / 2f)
+                    val qB = (ceil(localVis.bottom / 16f) * 16f).coerceIn(qT + 16f, totalH / 2f)
+                    localVis.set(qL, qT, qR, qB)
+                    val maxTileCap = DeviceTierManager.maxTileEdgePx
+                    val tileScale = minOf(desiredScale, maxTileCap.toFloat() / maxOf(localVis.width(), localVis.height()).coerceAtLeast(1f)).coerceAtLeast(1.2f)
+                    val tw = (localVis.width() * tileScale).roundToInt().coerceIn(64, maxTileCap)
+                    val th = (localVis.height() * tileScale).roundToInt().coerceIn(64, maxTileCap)
+                    val tileKey = "vptile|${baseKey}|${layer.emboss.hashCode()}|${layer.psFilter.hashCode()}|${layer.adjustments.hashCode()}|${qL.roundToInt()},${qT.roundToInt()},${qR.roundToInt()},${qB.roundToInt()}|${tw}x${th}"
+                    val cachedTile = viewportEffectTileCache.get(tileKey)
+                    if (cachedTile != null && !cachedTile.isRecycled) {
+                        canvas.drawBitmap(cachedTile, null, localVis, p)
+                    } else if (pendingViewportEffectTiles.putIfAbsent(tileKey, true) == null) {
+                        val layerSnap = layer
+                        val cropSnap = RectF(localVis)
+                        activeViewportEffectJobs["shp_${layer.id}"]?.cancel()
+                        activeViewportEffectJobs["shp_${layer.id}"] = viewportEffectScope.launch {
+                            try {
+                                val tileBase = BitmapUtils.safeCreateBitmap(tw, th)
+                                val tc = Canvas(tileBase)
+                                tc.scale(tw / cropSnap.width().coerceAtLeast(1f), th / cropSnap.height().coerceAtLeast(1f))
+                                tc.translate(-cropSnap.left, -cropSnap.top)
+                                drawShapeLayerDirect(tc, layerSnap)
+                                var curTile = tileBase
+                                if (layerSnap.emboss.enabled) {
+                                    val emb = EmbossEngine.applyEmboss(curTile, layerSnap.emboss)
+                                    if (emb !== curTile) {
+                                        if (!curTile.isRecycled) curTile.recycle()
+                                        curTile = emb
+                                    }
+                                }
+                                if (layerSnap.psFilter.isActive()) {
+                                    val fil = PhotoshopFilterEngine.applyFilter(curTile, layerSnap.psFilter, maxTileCap)
+                                    if (fil !== curTile) {
+                                        if (!curTile.isRecycled) curTile.recycle()
+                                        curTile = fil
+                                    }
+                                }
+                                if (!layerSnap.adjustments.isIdentity()) {
+                                    val adj = ProAdjustmentEngine.applyAdjustments(curTile, layerSnap.adjustments, maxTileCap)
+                                    if (adj !== curTile) {
+                                        if (!curTile.isRecycled) curTile.recycle()
+                                        curTile = adj
+                                    }
+                                }
+                                if (!curTile.isRecycled) {
+                                    viewportEffectTileCache.put(tileKey, curTile)
+                                    BitmapUtils.notifyAsyncUpdate()
+                                }
+                            } finally {
+                                pendingViewportEffectTiles.remove(tileKey)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (isSync) {
                 locallyCreated?.takeIf { !it.isRecycled }?.recycle()
             }
@@ -5042,6 +5346,7 @@ object CanvasRenderer {
     }
 
     private fun drawShapeLayerDirect(canvas: Canvas, layer: ShapeLayer) {
+        if (layer.inShapeText.enabled && !layer.inShapeText.showShape) return
         val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hw = layer.width.coerceAtLeast(1f) / 2f
         val hh = layer.height.coerceAtLeast(1f) / 2f
@@ -5370,6 +5675,8 @@ object CanvasRenderer {
     }
 
     private fun smoothStrokePoints(pts: List<StrokePoint>, smoothness: Float): List<StrokePoint> {
+        val key = pts.hashCode() * 31 + smoothness.toRawBits()
+        smoothedStrokeCache.get(key)?.let { return it }
         val passes = if (smoothness > 0.7f) 2 else 1
         var cur = pts
         val weight = (smoothness * 0.35f).coerceIn(0.05f, 0.4f)
@@ -5387,6 +5694,7 @@ object CanvasRenderer {
             next.add(cur.last())
             cur = next
         }
+        smoothedStrokeCache.put(key, cur)
         return cur
     }
 
@@ -5421,7 +5729,7 @@ object CanvasRenderer {
             path.close()
         }
 
-        if (layer.shadow.enabled) {
+        if (layer.shadow.enabled && (!layer.inShapeText.enabled || layer.inShapeText.showShape)) {
             val sp = scratch.shadowPaint.apply {
                 reset()
                 flags = Paint.ANTI_ALIAS_FLAG
@@ -5438,7 +5746,7 @@ object CanvasRenderer {
             canvas.restore()
         }
 
-        if (layer.fillEnabled) {
+        if (layer.fillEnabled && (!layer.inShapeText.enabled || layer.inShapeText.showShape)) {
             val fp = scratch.fillPaint.apply {
                 reset()
                 flags = Paint.ANTI_ALIAS_FLAG
@@ -5452,7 +5760,10 @@ object CanvasRenderer {
             canvas.drawPath(path, fp)
         }
 
-        if (layer.stroke.enabled && layer.stroke.width > 0f && (!layer.textOnPathEnabled || layer.pathShowRibbon)) {
+        if (layer.stroke.enabled && layer.stroke.width > 0f &&
+            (!layer.textOnPathEnabled || layer.pathShowRibbon) &&
+            (!layer.inShapeText.enabled || layer.inShapeText.showShape)
+        ) {
             val stP = scratch.strokePaint.apply {
                 reset()
                 flags = Paint.ANTI_ALIAS_FLAG
@@ -5483,9 +5794,9 @@ object CanvasRenderer {
         if (layer.textOnPathEnabled && layer.pathText.isNotBlank() && nodes.size >= 2) {
             val textPaint = scratch.textPaint.apply {
                 reset()
-                flags = Paint.ANTI_ALIAS_FLAG
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG
                 typeface = FontManager.resolveTypeface(layer.pathFontKey, isBold = layer.pathTextBold, isItalic = layer.pathTextItalic)
-                textSize = layer.pathTextSize.coerceIn(10f, 220f)
+                textSize = layer.pathTextSize.coerceIn(10f, 320f)
                 color = layer.pathTextColor
                 letterSpacing = layer.pathLetterSpacing
                 textAlign = Paint.Align.CENTER
@@ -5586,10 +5897,11 @@ object CanvasRenderer {
         rawText: String,
         fillPaint: TextPaint
     ) {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val hw = layer.width.coerceAtLeast(120f) / 2f
         val hh = layer.height.coerceAtLeast(80f) / 2f
         val amp = (hh * 0.65f * (layer.textPathIntensity / 100f)).coerceAtLeast(12f)
-        val path = Path()
+        val path = scratch.path.apply { reset() }
         when (layer.textPathPreset) {
             TextPathPreset.WAVE -> {
                 path.moveTo(-hw, 0f)
@@ -5625,8 +5937,10 @@ object CanvasRenderer {
         }
         val singleLine = rawText.replace('\n', ' ')
         if (layer.stroke.enabled && layer.stroke.width > 0f) {
-            val stP = TextPaint(fillPaint).apply {
-                shader = null; clearShadowLayer()
+            val stP = scratch.textPaint3.apply {
+                set(fillPaint)
+                shader = null
+                clearShadowLayer()
                 style = Paint.Style.STROKE
                 strokeWidth = layer.stroke.width * 2f
                 strokeJoin = Paint.Join.ROUND

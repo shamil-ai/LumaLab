@@ -1,6 +1,7 @@
 package org.lumalab.app.engine
 
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -8,13 +9,16 @@ import android.graphics.RectF
 import android.os.Build
 import android.text.Layout
 import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextDirectionHeuristic
+import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import androidx.core.graphics.PathParser
 import org.lumalab.app.model.BezierLayer
 import org.lumalab.app.model.CanvasLayer
 import org.lumalab.app.model.ImageLayer
+import org.lumalab.app.model.ShapeInTextConfig
 import org.lumalab.app.model.ShapeLayer
 import org.lumalab.app.model.ShapeType
 import org.lumalab.app.model.TextAlignMode
@@ -50,6 +54,12 @@ data class WrapObstacleBox(
 
 object TextWrapEngine {
 
+    private class ScratchWrapPaints {
+        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG)
+        val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG)
+    }
+
+    private val scratchWrap = ThreadLocal.withInitial(::ScratchWrapPaints)
     private val overflowStatusMap = ConcurrentHashMap<String, Boolean>()
 
     fun isLayerOverflowing(layerId: String): Boolean = overflowStatusMap[layerId] == true
@@ -720,5 +730,407 @@ object TextWrapEngine {
 
         while (offset < totalLen && (spannable[offset] == ' ' || spannable[offset] == '\n')) offset++
         return MagazineFlowResult(overflows = offset < totalLen, contentHeightUsed = maxUsedY.coerceAtLeast(lineHeight))
+    }
+
+    // -------------------------------------------------------------------------
+    // IN-SHAPE TEXT CONTAINERS & LINKED MULTI-SHAPE MAGAZINE FLOW (1 -> 2 -> 3)
+    // -------------------------------------------------------------------------
+
+    fun inShapeTextOf(layer: CanvasLayer?): ShapeInTextConfig? = when (layer) {
+        is ShapeLayer -> layer.inShapeText
+        is BezierLayer -> layer.inShapeText
+        is ImageLayer -> layer.inShapeText
+        else -> null
+    }
+
+    fun flowGroupIdOf(layer: CanvasLayer?): String? = when (layer) {
+        is ShapeLayer -> layer.flowGroupId
+        is BezierLayer -> layer.flowGroupId
+        is ImageLayer -> layer.flowGroupId
+        else -> null
+    }
+
+    fun flowOrderOf(layer: CanvasLayer?): Int = when (layer) {
+        is ShapeLayer -> layer.flowOrder
+        is BezierLayer -> layer.flowOrder
+        is ImageLayer -> layer.flowOrder
+        else -> 0
+    }
+
+    fun withInShapeAndFlow(
+        layer: CanvasLayer,
+        inShapeText: ShapeInTextConfig = inShapeTextOf(layer) ?: ShapeInTextConfig(),
+        flowGroupId: String? = flowGroupIdOf(layer),
+        flowOrder: Int = flowOrderOf(layer)
+    ): CanvasLayer = when (layer) {
+        is ShapeLayer -> layer.copy(inShapeText = inShapeText, flowGroupId = flowGroupId, flowOrder = flowOrder)
+        is BezierLayer -> layer.copy(inShapeText = inShapeText, flowGroupId = flowGroupId, flowOrder = flowOrder)
+        is ImageLayer -> layer.copy(inShapeText = inShapeText, flowGroupId = flowGroupId, flowOrder = flowOrder)
+        else -> layer
+    }
+
+    fun resolveLinkedChain(allLayers: List<CanvasLayer>, flowGroupId: String): List<CanvasLayer> {
+        return allLayers
+            .filter { flowGroupIdOf(it) == flowGroupId && it.isVisible }
+            .sortedWith(compareBy<CanvasLayer> { flowOrderOf(it) }.thenBy { allLayers.indexOf(it) })
+    }
+
+    fun resolveChainMasterConfig(chain: List<CanvasLayer>, fallbackLayer: CanvasLayer): ShapeInTextConfig {
+        val master = chain.firstOrNull { (inShapeTextOf(it)?.enabled == true) } ?: chain.firstOrNull() ?: fallbackLayer
+        return inShapeTextOf(master) ?: ShapeInTextConfig()
+    }
+
+    fun buildLayerInteriorPath(layer: CanvasLayer, padding: Float): Path {
+        val w = layer.width.coerceAtLeast(24f)
+        val h = layer.height.coerceAtLeast(24f)
+        val pad = padding.coerceIn(0f, minOf(w, h) * 0.40f)
+        val l = -w * 0.5f + pad
+        val t = -h * 0.5f + pad
+        val r = (w * 0.5f - pad).coerceAtLeast(l + 12f)
+        val b = (h * 0.5f - pad).coerceAtLeast(t + 12f)
+        val iw = r - l
+        val ih = b - t
+        return when (layer) {
+            is ShapeLayer -> {
+                val rawRad = layer.effectiveCornerRadiusPx()
+                val scaleR = minOf(iw / w, ih / h).coerceIn(0.2f, 1f)
+                val adjRad = (rawRad * scaleR - pad * 0.35f).coerceAtLeast(0f)
+                CanvasRenderer.buildShapePath(layer.shapeType, l, t, r, b, adjRad, adjRad)
+            }
+            is BezierLayer -> {
+                val p = Path()
+                val nodes = layer.nodes
+                if (nodes.size >= 3) {
+                    p.moveTo(l + nodes[0].x * iw, t + nodes[0].y * ih)
+                    for (i in 1 until nodes.size) {
+                        val prev = nodes[i - 1]
+                        val cur = nodes[i]
+                        p.cubicTo(
+                            l + prev.c2x * iw, t + prev.c2y * ih,
+                            l + cur.c1x * iw, t + cur.c1y * ih,
+                            l + cur.x * iw, t + cur.y * ih
+                        )
+                    }
+                    val last = nodes.last()
+                    val first = nodes.first()
+                    p.cubicTo(
+                        l + last.c2x * iw, t + last.c2y * ih,
+                        l + first.c1x * iw, t + first.c1y * ih,
+                        l + first.x * iw, t + first.y * ih
+                    )
+                    p.close()
+                } else {
+                    p.addRect(l, t, r, b, Path.Direction.CW)
+                }
+                p
+            }
+            is ImageLayer -> {
+                val p = Path()
+                val cr = (layer.cornerRadius - pad * 0.35f).coerceIn(0f, minOf(iw, ih) * 0.5f)
+                if (cr > 0.5f) p.addRoundRect(RectF(l, t, r, b), cr, cr, Path.Direction.CW)
+                else p.addRect(l, t, r, b, Path.Direction.CW)
+                p
+            }
+            else -> Path().apply { addRect(l, t, r, b, Path.Direction.CW) }
+        }
+    }
+
+    private fun collectLocalObstaclesForContainer(
+        container: CanvasLayer,
+        allLayers: List<CanvasLayer>,
+        excludeFlowGroupId: String?
+    ): List<WrapObstacleBox> {
+        val out = ArrayList<WrapObstacleBox>()
+        val rad = -Math.toRadians(container.rotation.toDouble())
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
+        val invSx = 1f / (container.scaleX.takeIf { abs(it) > 0.01f } ?: 1f)
+        val invSy = 1f / (container.scaleY.takeIf { abs(it) > 0.01f } ?: 1f)
+
+        for (other in allLayers) {
+            if (other.id == container.id || !other.isVisible) continue
+            if (excludeFlowGroupId != null && flowGroupIdOf(other) == excludeFlowGroupId) continue
+            val (wMode, wMargin, imgPath, shpType) = when (other) {
+                is ImageLayer -> listOf(other.textWrapMode, other.textWrapMargin, other.imagePath, null)
+                is ShapeLayer -> listOf(other.textWrapMode, other.textWrapMargin, null, other.shapeType)
+                is VectorLayer -> listOf(other.textWrapMode, other.textWrapMargin, null, null)
+                is BezierLayer -> listOf(other.textWrapMode, other.textWrapMargin, null, null)
+                else -> continue
+            }
+            val mode = wMode as TextWrapMode
+            if (mode == TextWrapMode.NONE) continue
+            val margin = (wMargin as Float).coerceIn(0f, 160f)
+
+            val worldCorners = CanvasRenderer.computeWorldTightCorners(other)
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            for (pt in worldCorners) {
+                val dx = pt.x - container.x
+                val dy = pt.y - container.y
+                val lx = (dx * cosA - dy * sinA) * invSx
+                val ly = (dx * sinA + dy * cosA) * invSy
+                if (lx < minX) minX = lx
+                if (ly < minY) minY = ly
+                if (lx > maxX) maxX = lx
+                if (ly > maxY) maxY = ly
+            }
+            if (maxX > minX && maxY > minY) {
+                out.add(
+                    WrapObstacleBox(
+                        rect = RectF(minX - margin, minY - margin, maxX + margin, maxY + margin),
+                        mode = mode,
+                        margin = margin,
+                        imagePath = imgPath as String?,
+                        shapeType = shpType as ShapeType?,
+                        bezierLayer = other as? BezierLayer,
+                        vectorLayer = other as? VectorLayer
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun buildSpannableForInShape(cfg: ShapeInTextConfig, basePaint: TextPaint): Pair<SpannableString, TextDirectionHeuristic> {
+        val raw = cfg.text
+        val sp = SpannableString(raw)
+        val len = sp.length
+        val proxyTextLayer = TextLayer(
+            text = raw,
+            fontKey = cfg.fontKey,
+            fontSize = cfg.fontSize,
+            color = cfg.color,
+            isBold = cfg.isBold,
+            isItalic = cfg.isItalic,
+            alignment = cfg.alignment,
+            textDirection = cfg.textDirection,
+            lineSpacing = cfg.lineSpacing,
+            letterSpacing = cfg.letterSpacing,
+            fontSpans = cfg.fontSpans,
+            colorSpans = cfg.colorSpans
+        )
+        CanvasRenderer.applyTextFontSpansPublic(sp, proxyTextLayer)
+        CanvasRenderer.applyPhysicalParagraphAlignSpans(sp, cfg.alignment, cfg.textDirection)
+        for (csp in cfg.colorSpans) {
+            val s = csp.start.coerceIn(0, len)
+            val e = csp.end.coerceIn(0, len)
+            if (s < e && csp.color != null) {
+                sp.setSpan(android.text.style.ForegroundColorSpan(csp.color), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        val dirH = when (cfg.textDirection) {
+            TextDirectionMode.LTR -> TextDirectionHeuristics.LTR
+            TextDirectionMode.RTL -> TextDirectionHeuristics.RTL
+            TextDirectionMode.AUTO -> TextDirectionHeuristics.FIRSTSTRONG_LTR
+        }
+        return sp to dirH
+    }
+
+    private data class InShapeLineSpan(
+        val start: Int,
+        val end: Int,
+        val x: Float,
+        val y: Float,
+        val width: Int,
+        val isParaEnd: Boolean
+    )
+
+    fun drawInShapeText(
+        canvas: Canvas,
+        layer: CanvasLayer,
+        allLayers: List<CanvasLayer>
+    ) {
+        val selfCfg = inShapeTextOf(layer) ?: return
+        if (!selfCfg.enabled) return
+
+        val fgid = flowGroupIdOf(layer)
+        val chain = if (!fgid.isNullOrBlank() && allLayers.isNotEmpty()) {
+            resolveLinkedChain(allLayers, fgid).ifEmpty { listOf(layer) }
+        } else {
+            listOf(layer)
+        }
+        val masterCfg = resolveChainMasterConfig(chain, layer)
+        if (masterCfg.text.isEmpty()) {
+            updateOverflowFlag(layer.id, false)
+            return
+        }
+
+        val sw = scratchWrap.get() ?: ScratchWrapPaints()
+        val typeface = FontManager.resolveTypeface(masterCfg.fontKey, masterCfg.isBold, masterCfg.isItalic, 400)
+        val fillPaint = sw.fillPaint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG
+            this.typeface = typeface
+            textSize = masterCfg.fontSize.coerceIn(6f, 360f)
+            color = masterCfg.color
+            isFakeBoldText = masterCfg.isBold && !typeface.isBold
+            textSkewX = if (masterCfg.isItalic && !typeface.isItalic) -0.25f else 0f
+            letterSpacing = if (CanvasRenderer.isComplexUnicodeScript(masterCfg.text)) 0f else masterCfg.letterSpacing.coerceIn(-0.4f, 3f)
+        }
+        val (spannable, dirHeuristic) = buildSpannableForInShape(masterCfg, fillPaint)
+        val totalLen = spannable.length
+        val effLeading = masterCfg.lineSpacing.coerceIn(0.6f, 4f)
+        val fm = fillPaint.fontMetrics
+        val lineHeight = ((fm.descent - fm.ascent) * effLeading).coerceAtLeast(fillPaint.textSize * 0.9f)
+        val layoutAlign = CanvasRenderer.resolveStaticLayoutAlignment(spannable, masterCfg.alignment, masterCfg.textDirection)
+        val useJustify = masterCfg.alignment == TextAlignMode.JUSTIFY ||
+            masterCfg.alignment == TextAlignMode.JUSTIFY_CENTER ||
+            masterCfg.alignment == TextAlignMode.JUSTIFY_RIGHT ||
+            masterCfg.alignment == TextAlignMode.JUSTIFY_ALL
+
+        var charOffset = 0
+        var targetLines: List<InShapeLineSpan> = emptyList()
+        var targetClipPath: Path? = null
+
+        for (frame in chain) {
+            val framePad = inShapeTextOf(frame)?.innerPadding ?: masterCfg.innerPadding
+            val interiorPath = buildLayerInteriorPath(frame, framePad)
+            val flatPts = flattenPath(interiorPath)
+            val hh = frame.height.coerceAtLeast(24f) * 0.5f
+            val yMin = -hh + framePad.coerceIn(0f, hh * 0.8f)
+            val yMax = hh - framePad.coerceIn(0f, hh * 0.8f)
+            val obstacles = if (allLayers.isNotEmpty()) collectLocalObstaclesForContainer(frame, allLayers, fgid) else emptyList()
+
+            val linesForFrame = ArrayList<InShapeLineSpan>()
+            var cursorY = yMin
+            var safety = 0
+            while (charOffset < totalLen && cursorY + lineHeight * 0.82f <= yMax && safety < 600) {
+                safety++
+                if (spannable[charOffset] == '\n') {
+                    charOffset++
+                    cursorY += lineHeight
+                    continue
+                }
+                val lineTop = cursorY
+                val lineBot = cursorY + lineHeight
+
+                var jumped = false
+                for (obs in obstacles) {
+                    if (obs.mode == TextWrapMode.JUMP_OBJECT && lineBot > obs.rect.top && lineTop < obs.rect.bottom) {
+                        cursorY = obs.rect.bottom + 2f
+                        jumped = true
+                        break
+                    }
+                }
+                if (jumped) continue
+
+                val midY = (lineTop + lineBot) * 0.5f
+                var spans = scanlineIntervals(flatPts, midY)
+                for (obs in obstacles) {
+                    if (obs.mode == TextWrapMode.JUMP_OBJECT) continue
+                    val band = computeObstacleBandX(obs, lineTop, lineBot) ?: continue
+                    val nextSpans = ArrayList<Pair<Float, Float>>()
+                    for ((a, b) in spans) {
+                        if (band.second <= a || band.first >= b) {
+                            nextSpans.add(a to b)
+                        } else {
+                            if (band.first > a + 16f) nextSpans.add(a to band.first)
+                            if (band.second < b - 16f) nextSpans.add(band.second to b)
+                        }
+                    }
+                    spans = nextSpans
+                }
+
+                for ((sL, sR) in spans) {
+                    while (charOffset < totalLen && spannable[charOffset] == ' ') charOffset++
+                    if (charOffset >= totalLen || spannable[charOffset] == '\n') break
+                    val spanW = (sR - sL).roundToInt().coerceAtLeast(16)
+                    var nlPos = charOffset
+                    while (nlPos < totalLen && spannable[nlPos] != '\n') nlPos++
+                    if (nlPos <= charOffset) break
+
+                    val probeLayout = StaticLayout.Builder.obtain(spannable, charOffset, nlPos, fillPaint, spanW)
+                        .setAlignment(layoutAlign)
+                        .setLineSpacing(0f, effLeading)
+                        .setTextDirection(dirHeuristic)
+                        .setIncludePad(false)
+                        .setMaxLines(1)
+                        .build()
+                    val lineEnd = probeLayout.getLineEnd(0).coerceIn(charOffset + 1, nlPos)
+                    val isParaEnd = lineEnd >= nlPos
+                    linesForFrame.add(
+                        InShapeLineSpan(
+                            start = charOffset,
+                            end = lineEnd,
+                            x = sL,
+                            y = cursorY,
+                            width = spanW,
+                            isParaEnd = isParaEnd
+                        )
+                    )
+                    charOffset = lineEnd
+                    if (charOffset < totalLen && spannable[charOffset] == '\n') {
+                        charOffset++
+                        break
+                    }
+                }
+                cursorY += lineHeight
+            }
+
+            if (frame.id == layer.id) {
+                targetLines = linesForFrame
+                targetClipPath = interiorPath
+            }
+            if (frame.id != chain.last().id) {
+                updateOverflowFlag(frame.id, false)
+            }
+        }
+
+        while (charOffset < totalLen && (spannable[charOffset] == ' ' || spannable[charOffset] == '\n')) charOffset++
+        updateOverflowFlag(chain.last().id, charOffset < totalLen)
+
+        if (targetLines.isEmpty()) return
+
+        if (masterCfg.shadow.enabled) {
+            fillPaint.setShadowLayer(
+                masterCfg.shadow.blurRadius.coerceAtLeast(0.5f),
+                masterCfg.shadow.offsetX,
+                masterCfg.shadow.offsetY,
+                masterCfg.shadow.color
+            )
+        }
+        val strokePaint = if (masterCfg.stroke.enabled && masterCfg.stroke.width > 0f) {
+            sw.strokePaint.apply {
+                set(fillPaint)
+                shader = null
+                clearShadowLayer()
+                style = Paint.Style.STROKE
+                strokeWidth = masterCfg.stroke.width * 2f
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+                color = masterCfg.stroke.color
+            }
+        } else null
+
+        canvas.save()
+        targetClipPath?.let { canvas.clipPath(it) }
+        for (line in targetLines) {
+            fun buildLineLayout(p: TextPaint): StaticLayout {
+                return StaticLayout.Builder.obtain(spannable, line.start, line.end, p, line.width)
+                    .setAlignment(layoutAlign)
+                    .setLineSpacing(0f, effLeading)
+                    .setTextDirection(dirHeuristic)
+                    .setIncludePad(false)
+                    .apply {
+                        if (useJustify && !line.isParaEnd) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+                            } else {
+                                @Suppress("WrongConstant")
+                                setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                            }
+                        }
+                    }
+                    .build()
+            }
+            canvas.save()
+            canvas.translate(line.x, line.y)
+            strokePaint?.let { sp -> buildLineLayout(sp).draw(canvas) }
+            buildLineLayout(fillPaint).draw(canvas)
+            canvas.restore()
+        }
+        canvas.restore()
     }
 }

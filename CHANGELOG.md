@@ -6,6 +6,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.12] - 2026-12-24
+
+### Released (Complete v1.0.9–v1.0.12 Cumulative Studio Upgrade)
+- **Splash Intro Video (`MainActivity.kt`, `res/raw/logo_animation.mp4`):** Centered `#000000` aspect-ratio-preserving `fitCenter` launch intro with gentle portrait scale boost (`1.42x`), muted playback, `0.8s` tap-to-skip, and async post-splash asset warm-up.
+- **Rebuilt Eraser / Remove Studio (`EraserEngine.kt`, `SubjectCutoutEngine.kt`, `FullScreenEraser.kt`, `ProStudioIcons.kt`):** Unified Screen-to-Bitmap `Matrix` inverse transform, dual cursor reticle + 2x loupe, soft feathered `Manual` + `Repair` with `Smart Edge Lock`, `AI-Auto` (`Auto Subject` | `Logo / Solid BG`), 3-mode `Dark -> Light -> Red Mask` switcher, labeled `Invert` / `Reset` / `Done`, and 8 distinct monochrome tools.
+- **Agentic `+ AI` Studio (`GeminiApiClient.kt`, `LumaAiTools.kt`, `AiStudioEngine.kt`, `AiStudioDialog.kt`):** `gemini-4-hydrogen` / `gemini-helium` / `gemini-3.8-flash` / `gemini-nano-banana-3` with Android Keystore key protection, live `Test Connection & Models`, 6-turn Function Calling across 16 direct canvas/font/color/3D/image tools, and single-tap `Undo AI Edit`.
+- **Universal Infinite-Sharp Zoom (`25%`–`1600%`) & Zero-Lag Engine:** `DeviceTierManager` + `onTrimMemory`, direct vector/blend text rendering, `120ms` settled viewport-tiled 3D/Emboss & EXIF-exact `BitmapRegionDecoder` tiles, and `44dp–48dp` ergonomic touch targets.
+
+## [v1.0.11] - 2026-12-24
+
+### Added & Upgraded (Universal All-Device Engine)
+- **Adaptive Device Profiler & Full-Engine Memory Trimming (`DeviceTierManager.kt`, `LumaLabApplication.kt`, `MainActivity.kt`, `BitmapUtils.kt`, `PhotoshopFilterEngine.kt`, `EmbossEngine.kt`, `ProAdjustmentEngine.kt`, `UniversalLayerEffectRenderer.kt`, `MaskRenderer.kt`, `MetalGlass3DEngine.kt`):**
+  - Asynchronous GPU `GL_MAX_TEXTURE_SIZE` probing (`<= 4096`) with zero Main-Thread stall on cold start.
+  - Unified KB-bounded effect LRU caches across `LOW` (`32 MB` / 1 worker / `1280px` / `1024px` tile), `MID` (`64 MB` / 2 workers / `2048px` / `1536px` tile), and `HIGH` (`112 MB` / 2 workers / `2560px` / `2048px` tile) tiers, with `ComponentCallbacks2.onTrimMemory` hooked cleanly in both `LumaLabApplication` and `MainActivity`.
+- **Infinite-Sharp 25%–1600% Zoom & Viewport-Tiled 3D/Effects (`CanvasRenderer.kt`, `CanvasWorkspace.kt`, `TextWrapEngine.kt`, `LumaViewModel.kt`):**
+  - Resolution-independent direct vector/subpixel text rendering even with native blend modes (API 29+) and up to 120 layers; `25%–1600%` zoom clamping (`updateZoomPercent`) without UI recomposition (`zoomPercentFlow` isolated to `TopZoomControl`).
+  - `120ms` settled viewport-intersection high-DPI rendering for `3D Material` / `Emboss` / `Color Filter` layers (`viewportEffectTileCache`) and EXIF-orientation-exact `BitmapRegionDecoder` tiles (`1.75x+`), both automatically evicted on zoom-out.
+  - Zero-allocation `Canvas.onDraw` & `TextWrapEngine.drawInShapeText` scratch paints, cached `StaticLayout` justify modes, cached smoothed draw strokes, and post-splash async pre-warming.
+- **Ergonomic Touch Targets & Safe-Area Polish (`CanvasWorkspace.kt`, `LightroomSlider.kt`, `LayerDrawer.kt`, `TopGlassBar.kt`, `values-v28/themes.xml`):**
+  - `44dp–48dp` invisible touch targets on sliders, nudge pills, layer checkboxes, row actions, and top bar controls; outward corner handle offsets + interior Move priority for small layers/icons; `shortEdges` display cutout mode and `imePadding()` support.
+
+## [v1.0.10] - 2026-12-24
+
+### Added & Rebuilt
+- **Complete Eraser / Background Remover Rebuild (`EraserEngine.kt`, `SubjectCutoutEngine.kt`, `OfflineBgRemover.kt`, `FullScreenEraser.kt`, `ProStudioIcons.kt`):**
+  - Unified Screen-to-Bitmap `Matrix` inverse transform (applying `Cursor Offset` in screen Y before inverse-mapping) so strokes never drift under zoom/pan, paired with a dual-cursor reticle (touch dot + scaled monochrome target ring + crosshair).
+  - Separate immutable source pixels + 8-bit alpha mask with `Manual` soft feathered brush (`Smooth 0–100%`), `Repair` restore-only brush with **`Smart Edge Lock`** (Sobel + color boundary lock), and 25-step compressed undo/redo.
+  - **`AI-Auto`** 2-chip switcher (**`Auto Subject`** | **`Logo / Solid BG`**) with border-connected flood fill + connected-component protection (protects grey/white interior logo details) + edge decontamination + guided filter.
+  - Clean labeled Top Bar (`← Eraser`, `Cursor Offset`, **`Invert`**, **`Reset`**, **`Done`**), 1-tap 3-mode background switcher (**`Dark` -> `Light` -> `Red Mask`**), interactive mode sliders (`Tolerance`, `Edge Smooth`, `Size`, `Smooth`, `Feather`), and 8 distinct monochrome bottom icons (dropped duplicate stars).
+- **Agentic `+ AI` Studio (`GeminiApiClient.kt`, `LumaAiTools.kt`, `AiStudioEngine.kt`, `AiStudioDialog.kt`, `LumaViewModel.kt`):**
+  - Replaced legacy `gemini-2.5-flash` defaults with **`gemini-4-hydrogen`** (default), **`gemini-helium`**, **`gemini-3.8-flash`**, and **`gemini-3.5-flash-lite`** plus resilient fallback chain and **`gemini-nano-banana-3`** / **`gemini-nano-banana-2.1`** / **`gemini-3.1-flash-image`** / **`gemini-3-pro-image`** native image generation/editing.
+  - Added Android Keystore AES-GCM private key encryption, live **`Test Connection & Models`** (`GET /v1beta/models`) diagnostics, 6-turn Gemini Function Calling across 16 direct canvas/typography/font/color/3D/image tools, single-tap **`Undo AI Edit`**, and strict monochrome `#262626` UI with **`Design Agent` | `Generate Image` | `Edit Image` | `4K Upscale`** quick chips.
+- **Universal All-Device Infinite-Sharp Zoom & Adaptive Engine (`DeviceTierManager.kt`, `BitmapUtils.kt`, `CanvasRenderer.kt`, `CanvasWorkspace.kt`, `TopGlassBar.kt`, `LumaDialogs.kt`):**
+  - Automatic `LOW` (`32 MB` / 1 worker / `1280px`), `MID` (`64 MB` / 2 workers / `2048px`), and `HIGH` (`112 MB` / 2 workers / `2560px`) RAM tier profiling hooked into `ComponentCallbacks2.onTrimMemory`.
+  - Infinite-resolution direct vector & subpixel text draw (`25%`–`1600%` zoom), viewport frustum culling, hoisted zero-allocation `Paint`/`TextPaint`, `120ms` settled viewport-aware 3D high-DPI rendering, progressive `1.75x+` `BitmapRegionDecoder` region tiles (released on zoom-out), optional haptic snap feedback, 2-finger pinch/undo guard, and post-splash async asset warm-up.
+
+## [v1.0.9] - 2026-12-24
+
+### Added
+- **Bundled Full-Screen Launch Intro Video Splash (`MainActivity.kt`, `res/raw/logo_animation.mp4`):** Pure `#000000` edge-to-edge muted `TextureView` + `MediaPlayer` launch intro (never pauses background music) with pre-warmed editor, `200ms` crossfade, `0.8s` tap-to-skip, and `4.5s` safety guard.
+- **Linked Multi-Shape Magazine Text Flow (`text frame`) & Dual `In / Out` Object Text Wrap (`LumaModels.kt`, `TextWrapEngine.kt`, `TextWrapAndColumnsPanels.kt`, `BottomGlassDock.kt`, `LayerDrawer.kt`, `ProjectSerializer.kt`):** Dedicated `text frame` tool in Elements; `Out` (Wrap Outside) / `In` (Flow Inside Shape) 2-tab switcher on Shape/Image/Bezier `text wrap` with `Inner Padding`, `Fill / Show Shape`, full typography + Multi-Font Spans, `+ Linked Frame`, `Link Flow (1->2->3)` (also in `LayerDrawer` Multi-Select), and canvas chain badges (`1`, `2`, `3`) hidden during export.
+
+### Fixed & Upgraded
+- **Path-Text (`Text on Path`) Resize Fix (`CanvasWorkspace.kt`, `CanvasRenderer.kt`, `LumaViewModel.kt`):** Captured immutable starting bounds & `>= 24f` axis clamps so resizing a `BezierLayer` with `Text on Path` never collapses flat or squashes glyphs.
+- **3D Material Drag & Letter-Split Fix + Ultra-Sharp High-DPI Canvas (`CanvasWorkspace.kt`, `CanvasRenderer.kt`, `PhotoshopFilterEngine.kt`, `MetalGlass3DEngine.kt`):** Body-drag priority on small text boxes + 60fps matrix-only drag; `measureMinWordWidth` & `JUSTIFY_ALL` fix eliminating `"N     ew"` splitting; and 2x–5x supersampled high-DPI rendering (up to `2048px`/`2560px`) with `150ms` debounced zoom crispness.
+
+### Removed
+- Removed `text path`, `text wrap`, `columns`, and `to path` from the Text (`A`) toolbar (keeping `Text on Path` inside the Pen Tool).
+- Removed `mockup` (`MockupStudioDialog`, `MockupStudioEngine`) and all video/animation editing & MP4 export options (`PosterAnimatorEngine`, `AnimationStudioDialog`, `+ AI` animate commands, `TopGlassBar` & `ExportBottomSheet` MP4 triggers).
+
 ## [v1.0.8] - 2026-12-24
 
 ### Added

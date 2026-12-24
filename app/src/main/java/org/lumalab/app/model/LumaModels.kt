@@ -1134,7 +1134,8 @@ data class GridConfig(
     val horizontalGuides: List<Float> = listOf(0.25f, 0.5f, 0.75f),
     val verticalGuides: List<Float> = listOf(0.25f, 0.5f, 0.75f),
     val isMagnetSnapEnabled: Boolean = false,
-    val showPrintBleed: Boolean = false
+    val showPrintBleed: Boolean = false,
+    val isHapticSnapEnabled: Boolean = true
 )
 
 enum class PerspectiveMode(val label: String) {
@@ -1325,6 +1326,28 @@ enum class TextListStyle(val label: String) {
     BULLET("Bullet"),
     NUMBERED("Numbered")
 }
+
+@Immutable
+data class ShapeInTextConfig(
+    val enabled: Boolean = false,
+    val text: String = "Tap Edit to type or paste your paragraph. Overflow text flows automatically into linked frames (1 -> 2 -> 3).",
+    val fontKey: String = "system:sans-regular",
+    val fontSize: Float = 26f,
+    val color: Int = 0xFFFFFFFF.toInt(),
+    val gradient: GradientConfig? = null,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val alignment: TextAlignMode = TextAlignMode.LEFT,
+    val textDirection: TextDirectionMode = TextDirectionMode.AUTO,
+    val lineSpacing: Float = 1.18f,
+    val letterSpacing: Float = 0f,
+    val innerPadding: Float = 18f,
+    val showShape: Boolean = true,
+    val fontSpans: List<TextFontSpan> = emptyList(),
+    val colorSpans: List<TextColorSpan> = emptyList(),
+    val shadow: ShadowConfig = ShadowConfig(),
+    val stroke: StrokeConfig = StrokeConfig()
+)
 
 @Immutable
 data class TextLayer(
@@ -1584,6 +1607,9 @@ data class ImageLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
+    val flowGroupId: String? = null,
+    val flowOrder: Int = 0,
     val eraserStrokes: List<DrawStroke> = emptyList(),
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
@@ -1664,6 +1690,9 @@ data class ShapeLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
+    val flowGroupId: String? = null,
+    val flowOrder: Int = 0,
     val colorOverlay: Int? = null,
     val colorOverlayGradient: GradientConfig? = null,
     val colorOverlayAlpha: Float = 1f,
@@ -1767,6 +1796,9 @@ data class DrawingLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
+    val flowGroupId: String? = null,
+    val flowOrder: Int = 0,
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
     override val clipZoom: Float = 1f,
@@ -1877,6 +1909,9 @@ data class BezierLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
+    val flowGroupId: String? = null,
+    val flowOrder: Int = 0,
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
     override val clipZoom: Float = 1f,
@@ -1975,6 +2010,9 @@ data class ArrowLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
+    val flowGroupId: String? = null,
+    val flowOrder: Int = 0,
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
     override val clipZoom: Float = 1f,
@@ -2056,6 +2094,9 @@ data class VectorLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
+    val flowGroupId: String? = null,
+    val flowOrder: Int = 0,
     val colorOverlay: Int? = null,
     val colorOverlayGradient: GradientConfig? = null,
     val colorOverlayAlpha: Float = 1f,

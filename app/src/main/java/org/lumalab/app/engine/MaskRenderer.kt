@@ -27,6 +27,28 @@ object MaskRenderer {
     private val scratchMaskPool = ArrayList<Bitmap>(4)
     private val scratchMaskBlitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            maskBitmapCache.evictAll()
+            subjectAlphaCache.evictAll()
+            synchronized(scratchPoolLock) {
+                scratchMaskPool.forEach { if (!it.isRecycled) it.recycle() }
+                scratchMaskPool.clear()
+            }
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            subjectAlphaCache.evictAll()
+            maskBitmapCache.trimToSize(16)
+            synchronized(scratchPoolLock) {
+                while (scratchMaskPool.size > 1) {
+                    val b = scratchMaskPool.removeAt(0)
+                    if (!b.isRecycled) b.recycle()
+                }
+            }
+        }
+    }
+
     private fun obtainScratchMaskBitmap(w: Int, h: Int): Bitmap? {
         synchronized(scratchPoolLock) {
             val idx = scratchMaskPool.indexOfFirst { !it.isRecycled && it.isMutable && it.width == w && it.height == h }

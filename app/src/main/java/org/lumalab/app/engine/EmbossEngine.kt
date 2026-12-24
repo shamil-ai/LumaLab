@@ -66,9 +66,19 @@ object EmbossEngine {
         }
     """
 
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val embossCache = LruCache<String, Bitmap>(24)
-    private val embossInstantCache = LruCache<String, Bitmap>(16)
+    private val engineScope = CoroutineScope(SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
+    private val embossCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 2).coerceIn(6 * 1024, 28 * 1024)) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    private val embossInstantCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>(2 * 1024) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
     private val lastReady = ConcurrentHashMap<String, Bitmap>()
     private val pendingKeys = ConcurrentHashMap<String, String>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -76,11 +86,28 @@ object EmbossEngine {
     private val _embossRevision = MutableStateFlow(0)
     val embossRevision: StateFlow<Int> = _embossRevision.asStateFlow()
 
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            embossCache.evictAll()
+            embossInstantCache.evictAll()
+            lastReady.clear()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            embossInstantCache.evictAll()
+            embossCache.trimToSize(embossCache.maxSize() / 3)
+            if (DeviceTierManager.isLowRamTier) lastReady.clear()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            embossCache.trimToSize(embossCache.maxSize() / 2)
+        }
+    }
+
     fun getOrRequestPreview(
         targetKey: String,
         sourceKey: String,
         sourceBitmap: Bitmap,
-        config: EmbossConfig
+        config: EmbossConfig,
+        maxCapPx: Int = DeviceTierManager.maxEffectEdgePx
     ): Bitmap {
         if (!config.enabled || sourceBitmap.isRecycled || sourceBitmap.width <= 0 || sourceBitmap.height <= 0) {
             return sourceBitmap
@@ -95,8 +122,9 @@ object EmbossEngine {
             activeJobs[targetKey]?.cancel()
             val safeSrc = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
             val maxSide = maxOf(safeSrc.width, safeSrc.height).coerceAtLeast(1)
-            val scaled = if (maxSide > 1280) {
-                val r = 1280f / maxSide.toFloat()
+            val cap = maxCapPx.coerceIn(256, DeviceTierManager.maxEffectEdgePx)
+            val scaled = if (maxSide > cap) {
+                val r = cap.toFloat() / maxSide.toFloat()
                 Bitmap.createScaledBitmap(
                     safeSrc,
                     (safeSrc.width * r).roundToInt().coerceAtLeast(1),
@@ -113,7 +141,7 @@ object EmbossEngine {
                 try {
                     delay(35)
                     if (!isActive || pendingKeys[targetKey] != fullKey) return@launch
-                    val out = withContext(Dispatchers.Default) {
+                    val out = withContext(DeviceTierManager.effectWorkerDispatcher) {
                         applyEmboss(scaled, config)
                     }
                     if (isActive && pendingKeys[targetKey] == fullKey && !out.isRecycled) {

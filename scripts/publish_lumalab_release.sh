@@ -13,7 +13,6 @@ REPO="shamil-ai/LumaLab"
 APK_NAME="LumaLab-${TAG}.apk"
 BUILT_APK="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
 HISTORY_DIR="$HOME/lumalab_release_history"
-DOWNLOAD_DIR="/storage/emulated/0/Download"
 STAGE_DIR="$REPO_DIR/.release_tmp"
 mkdir -p "$STAGE_DIR" "$HISTORY_DIR"
 export TMPDIR="$STAGE_DIR"
@@ -188,7 +187,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 git add -A
 git reset -- '*.apk' '*.jks' '*.keystore' '*.lpatch' '.release_tmp' '.release_tmp/*' 2>/dev/null || true
 if ! git diff --cached --quiet; then
-    git commit -m "Release ${TAG}: Monochrome Studio #262626, Photoshop Lasso/Select Eraser, Wrap In/Out, Magazine Columns, 20-Scene Mockup Studio & Pen-Editable Image Trace"
+    git commit -m "Release ${TAG}: Universal All-Device Engine (Infinite-Sharp 1600% Zoom, Viewport-Tiled 3D & Zero-Lag UX)"
 fi
 git tag -f "$TAG"
 git push origin "$BRANCH"
@@ -388,31 +387,33 @@ done
 cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
 ### മലയാളം
-- **മോണോക്രോം സ്റ്റുഡിയോ തീം (`#262626`):** ആപ്പിലുടനീളമുള്ള നീല നിറങ്ങൾ മാറ്റി പ്രൊഫഷണൽ `#262626` ചാർക്കോൾ + ശുദ്ധ വെള്ള (`#FFFFFF`) മോണോക്രോം സ്റ്റുഡിയോ തീമും പുതിയ ആപ്പ് ലോഗോയും നൽകി.
-- **Photoshop Lasso & Select ടൂളുകൾ (Eraser-ൽ):** `AI-Auto | Lasso | Auto-Color | Select | Magic | Manual | Repair | Zoom` ബാറിൽ Freehand / Polygonal / Magnetic Lasso, GrabCut Object Select, Quick Selection, Magic Wand, `Erase In / Out / Invert / Feather` എന്നിവ.
-- **Dual Text Wrap (`Wrap In` / `Wrap Out`) & Magazine Columns:** PNG/Shape/Bezier ഒബ്ജക്റ്റുകൾക്ക് ചുറ്റും അല്ലെങ്കിൽ കസ്റ്റം ആകൃതികൾക്കുള്ളിൽ ടെക്സ്റ്റ് ഒഴുകുന്ന സംവിധാനം; മലയാളം/അറബിക്/ഇംഗ്ലീഷ് പിന്തുണയുള്ള 1–4 കോളം മാഗസിൻ ടെക്സ്റ്റ് ഫ്ലോയും Auto-Fit സൗകര്യവും.
-- **20-Scene Mockup Studio & Pen-Editable Vector Trace:** Logo, Product, Print, Device വിഭാഗങ്ങളിലായി 20 റിയലിസ്റ്റിക് മോക്കപ്പുകൾ (`mockup` ടൂൾ + 2048px Download HD) കൂടാതെ `color trace`/`line trace` ചെയ്ത എല്ലാ വെക്ടറുകളുടെയും നോഡുകൾ നേരിട്ട് Pen Tool-ൽ എഡിറ്റ് ചെയ്യാം (`edit nodes`).
+- **ലോഞ്ച് ഇൻട്രോ വീഡിയോ സ്പ്ലാഷ് (`#000000`):** ആപ്പ് തുറക്കുമ്പോൾ പശ്ചാത്തല സംഗീതം നിർത്താതെ തന്നെ 3-സെക്കൻഡ് LumaLab ലോഗോ ആനിമേഷൻ ഫുൾ-സ്ക്രീനിൽ പ്ലേ ചെയ്ത് തയ്യാറായ എഡിറ്ററിലേക്ക് സ്മൂത്തായി കടക്കുന്നു.
+- **ലിങ്ക്ഡ് ഷേപ്പ് ടെക്സ്റ്റ് ഫ്രെയിമുകൾ (`text frame`) & `In / Out` വാപ്പ്:** Elements ടാബിലെ `text frame` വഴി `1 → 2 → 3` ഫ്രെയിമുകളിലേക്ക് ടെക്സ്റ്റ് ഒഴുകുന്നു; Path-Text റീസൈസ് ബഗും 3D Material ഡ്രാഗ് & `N     ew` സ്പ്ലിറ്റ് ബഗും പരിഹരിച്ചു.
+- **പൂർണ്ണമായി പുതുക്കിയ Eraser / BG Remove സ്റ്റുഡിയോ:** സൂം/പാൻ ചെയ്താലും തെന്നിപ്പോകാത്ത മാട്രിക്സ് ബ്രഷ് ട്രാക്കിംഗ്, `Smart Edge Lock`-ഓടുകൂടിയ `Repair`, ലോഗോകളിലെ ചാര/വെള്ള ഭാഗങ്ങൾ സംരക്ഷിക്കുന്ന **`Logo / Solid BG`** & **`Auto Subject`**, `Dark -> Light -> Red Mask` പ്രിവ്യൂ, വ്യതിരിക്തമായ 8 മോണോക്രോം ഐക്കണുകൾ, വ്യക്തമായ `Invert` / `Reset` ബട്ടണുകൾ.
+- **പുതിയ 2026 Agentic `+ AI` (Gemini Hydrogen & Nano Banana 3):** `gemini-4-hydrogen`, `gemini-helium`, `gemini-3.8-flash` & **`gemini-nano-banana-3`** ഉപയോഗിച്ച് നിങ്ങൾ ആവശ്യപ്പെടുന്ന മലയാളം ഫോണ്ടുകളും നിറങ്ങളും ലേഔട്ടുകളും ക്യാൻവാസിൽ നേരിട്ട് നിർമ്മിക്കുന്നു (`Undo AI Edit` സഹിതം).
+- **25%–1600% Infinite-Sharp സൂം & Low-RAM 60-120fps എഞ്ചിൻ:** എല്ലാ ഫോണുകൾക്കും അനുയോജ്യമായ `DeviceTierManager` (3GB മുതൽ 12GB+ RAM വരെ), പ്ലെയിൻ ടെക്സ്റ്റ്/വെക്റ്ററുകൾക്ക് പരിധിയില്ലാത്ത വ്യക്തത, Viewport-tiled 3D Material, `BitmapRegionDecoder` 1.75x+ സൂം ഡീറ്റെയിൽ, ഹാപ്റ്റിക് സ്നാപ്പ് ടിക്ക്.
 
 <!-- LANG:EN -->
 ### English
-- **Monochrome Studio Re-Theme (`#262626`):** Replaced all bright blue surfaces, CTAs, sliders, checkboxes, selection bounding boxes, launcher icons, and docs logo with a sleek `#262626` matte charcoal & `#FFFFFF` monochrome studio aesthetic.
-- **Photoshop-Grade `Lasso` & `Select` inside Eraser:** Full 8-mode bottom strip (`AI-Auto | Lasso | Auto-Color | Select | Magic | Manual | Repair | Zoom`) with Freehand / Polygonal / Magnetic Lasso, GrabCut Object Selection, Quick Selection Brush, Magic Wand, Selection Brush, animated marching ants, and `Erase In / Erase Out / Invert / Feather`.
-- **Dual Text Wrap (`Wrap In` & `Wrap Out`) + Magazine Columns:** Paragraph text wraps around PNG alpha contours & canvas shapes (`Wrap Out`) or flows inside custom shape boxes (`Wrap In`), plus draggable 1–4 column auto-flowing magazine frames with divider rules, column balance, and `Auto-Fit Font Size`.
-- **20-Scene Logo/Product Mockup Studio & Pen-Editable Image Trace:** Direct `mockup` tool with 20 procedural scenes (`Logo`, `Product`, `Print`, `Device`), interactive scale/offset/lighting controls, `Download HD`, and cubic-Bezier Pen Node editing (`edit nodes` & `Prev/Next Path`) for all traced images.
+- **Bundled Launch Intro Video Splash & Clean Graphic Studio:** Pure `#000000` muted launch intro (`logo_animation.mp4`) crossfading smoothly into the pre-warmed editor; removed unwanted `text path`/`text wrap`/`columns`/`to path` text clutter, `mockup`, and all video/MP4 editing options.
+- **Linked Multi-Shape Text Flow (`text frame`), Dual `In / Out` Wrap, Path-Text & 3D Fixes:** Added `text frame` (`1 → 2 → 3` dynamic overflow flow across any shape combination) + `In / Out` object wrap; fixed `Text on Path` resize collapse and 3D Material drag/split bugs.
+- **Rebuilt Eraser / Remove Engine:** Unified screen-to-bitmap inverse `Matrix` + dual crosshair reticle, `Manual` soft brush, `Repair` with **`Smart Edge Lock`**, **`AI-Auto`** (`Auto Subject` | `Logo / Solid BG` protecting grey/white logo parts + guided filter + color decontamination), 1-tap `Dark -> Light -> Red Mask` switcher, labeled `Invert` / `Reset` top actions, and 8 distinct monochrome tools.
+- **Agentic `+ AI` Studio (Gemini Hydrogen / Helium + Nano Banana 3):** Replaced legacy `gemini-2.5-flash` defaults with **`gemini-4-hydrogen`**, `gemini-helium`, `gemini-3.8-flash`, and **`gemini-nano-banana-3`** image engine; supports 6-turn Gemini Function Calling across 16 direct canvas/font/color/3D/image tools, live `Test Connection & Models`, Android Keystore key protection, `Undo AI Edit`, and strict `#262626` monochrome UI.
+- **Universal All-Device Engine (`25%`–`1600%` Infinite-Sharp Zoom):** `DeviceTierManager` (`LOW 32MB`/`MID 64MB`/`HIGH 112MB` RAM budgets + `onTrimMemory`), resolution-independent direct vector/subpixel text draw, frustum culling, `120ms` settled 3D viewport tiles, `1.75x+` `BitmapRegionDecoder` region streaming, toggleable haptic snap ticks, and 2-finger pinch/undo guard.
 
 <!-- LANG:AR -->
 ### العربية
-- **مظهر ستوديو أحادي اللون (`#262626`):** استبدال جميع درجات الأزرق بمظهر احترافي رمادي داكن `#262626` وأبيض ناصع، مع تحديث شعار التطبيق.
-- **أدوات Lasso و Select الاحترافية داخل الممحاة:** التحديد الحر والمضلع والمغناطيسي وتحديد العناصر GrabCut والعصا السحرية مع أوامر `Erase In / Erase Out / Invert / Feather`.
-- **التفاف النص الثنائي وأعمدة المجلات:** تدفق النص حول العناصر أو داخل الأشكال المخصصة مع دعم كامل للعربية RTL والمالايالامية، وإطارات نصية متعددة الأعمدة (1–4).
-- **استوديو الموكاب (20 مشهداً) وتحرير عقد المسارات المتتبعة:** أداة `mockup` مباشرة للشعارات والمنتجات والأجهزة بدقة HD، وتحويل تتبع الصور مباشرة إلى عقد Bezier قابلة للتعديل بأداة القلم (`edit nodes`).
+- **شاشة فيديو افتتاحية (`#000000`) وتبسيط الأدوات:** عرض شعار LumaLab دون إيقاف الموسيقى مع إزالة `mockup` وخيارات الفيديو MP4 والأدوات المكررة من شريط النص.
+- **إطارات النصوص المترابطة (`text frame`) وإصلاح `Text on Path` و`3D Material`:** تدفق النص تلقائياً عبر الإطارات المرتبطة (`1 → 2 → 3`) وإصلاح تحجيم نص المسار وتوقف سحب النصوص ثلاثية الأبعاد.
+- **إعادة بناء أداة الممحاة بالكامل:** تحويل دقيق للإحداثيات بدون انزلاق، فرشاة `Repair` مع **`Smart Edge Lock`**، وضع **`Auto Subject`** و**`Logo / Solid BG`** لحماية تفاصيل الشعارات، معاينة `Dark -> Light -> Red Mask` و8 أيقونات أحادية اللون واضحة.
+- **استوديو `+ AI` الوكيل (`gemini-4-hydrogen` و`Nano Banana 3`) وتكبير 1600%:** استدعاء دوال Gemini المباشر للتحكم بالخطوط والألوان والطبقات وتوليد الصور، مع محرك `DeviceTierManager` ورسم المتجهات المباشر بدقة فائقة على جميع الأجهزة.
 
 <!-- LANG:HI -->
 ### हिन्दी
-- **मोनोक्रोम स्टूडियो थीम (`#262626`):** पूरे ऐप, बटनों, स्लाइडर, लोगो और डॉक्स से नीले रंग हटाकर शार्प `#262626` चारकोल और `#FFFFFF` स्टूडियो लुक।
-- **इरेज़र में Photoshop Lasso और Select टूल:** Freehand, Polygonal, Magnetic Lasso, GrabCut Object Selection, Quick Select, Magic Wand और `Erase In / Erase Out / Invert / Feather`।
-- **डुअल टेक्स्ट रैप (`Wrap In / Out`) और मैगज़ीन कॉलम:** इमेज/शेप के चारों ओर या अंदर टेक्स्ट फ्लो, साथ ही 1–4 कॉलम ड्रैगेबल एरिया टेक्स्ट और `Auto-Fit`।
-- **20-सीन मॉकअप स्टूडियो और Pen-Editable इमेज ट्रेस:** Logo, Product, Print, Device मॉकअप सीधे कैनवास से (`Download HD`), और सभी ट्रेस किए गए वेक्टर सीधे `edit nodes` से एडिटेबल।
+- **लॉन्च इंट्रो स्प्लैश (`#000000`) व साफ़ ग्राफ़िक टूलबार:** बिना बैकग्राउंड म्यूज़िक रोके इंट्रो वीडियो, तथा `mockup`, अतिरिक्त टेक्स्ट विकल्प और सभी वीडियो/MP4 क्लटर हटाए गए।
+- **लिंक्ड टेक्स्ट फ़्रेम (`text frame`), `In/Out` रैप व 3D/Path फ़िक्स:** `1 → 2 → 3` मल्टी-शेप टेक्स्ट फ़्लो, `Text on Path` रीसाइज़ फ़िक्स और 3D मटीरियल ड्रैग/स्प्लिट समाधान।
+- **नया Eraser / BG Remove स्टूडियो:** सटीक मैट्रिक्स कर्सर मैपिंग, `Repair` + **`Smart Edge Lock`**, **`Auto Subject` | `Logo / Solid BG`** कटआउट, `Dark -> Light -> Red Mask` स्विचर, `Invert`/`Reset` व 8 अलग मोनोक्रोम आइकन।
+- **Agentic `+ AI` (`gemini-4-hydrogen` + `Nano Banana 3`) व 1600% शार्प ज़ूम:** 16 डायरेक्ट कैनवास/फ़ॉन्ट टूल्स, `Test Connection & Models`, `Undo AI Edit`, `DeviceTierManager` और सभी डिवाइस पर 60-120fps वेक्टर-शार्प ज़ूम।
 
 ---
 **Release Info:** `__APK_NAME__` · `__NEW_MB__ MB` · Updated `__IST_TIME__` · SHA-256: `__NEW_SHORT12__…`
@@ -442,7 +443,7 @@ with open(notes_path, "r", encoding="utf-8") as f:
     body = f.read()
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump({
-        "name": f"LumaLab {tag} — Monochrome Studio #262626, Lasso/Select, Wrap/Columns, Mockup Studio & Pen Trace",
+        "name": f"LumaLab {tag} — Rebuilt Eraser, Agentic AI & Infinite-Sharp Zoom",
         "body": body,
         "draft": False,
         "make_latest": "true"
@@ -454,17 +455,12 @@ EDIT_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-time
     "https://api.github.com/repos/${REPO}/releases/${REL_ID}")"
 if [ "$EDIT_CODE" != "200" ]; then
     gh release edit "$TAG" --repo "$REPO" \
-        --title "LumaLab ${TAG} — Monochrome Studio #262626, Lasso/Select, Wrap/Columns, Mockup Studio & Pen Trace" \
+        --title "LumaLab ${TAG} — Rebuilt Eraser, Agentic AI & Infinite-Sharp Zoom" \
         --notes-file "$NOTES_FILE" \
         --latest --draft=false
 fi
 
-echo "=== [8/9] GitHub Upload Verified! Exporting APK to Phone Download Folder ==="
-cp -f "$BUILT_APK" "${DOWNLOAD_DIR}/${APK_NAME}"
-cp -f "$BUILT_APK" "${DOWNLOAD_DIR}/LumaLab-debug.apk"
-cp -f "$CHECKSUMS_PATH" "${DOWNLOAD_DIR}/checksums.sha256"
-(cd "$DOWNLOAD_DIR" && sha256sum -c checksums.sha256)
-
+echo "=== [8/9] GitHub Upload Verified! Updating Delta History Archive (GitHub-Only Publish) ==="
 # Save new APK into ~/lumalab_release_history and keep newest 6
 cp -f "$BUILT_APK" "${HISTORY_DIR}/${NEW_SHORT8}.apk"
 mapfile -t HIST_ALL < <(ls -1t "$HISTORY_DIR"/*.apk 2>/dev/null || true)
@@ -484,6 +480,5 @@ printf "%b" "$PATCH_REPORT"
 echo "GitHub Release URL: https://github.com/${REPO}/releases/latest"
 echo "Direct APK URL: https://github.com/${REPO}/releases/download/${TAG}/${APK_NAME}"
 echo "GitLab Status: $GITLAB_STATUS"
-echo "Local Downloads:"
-ls -lh "${DOWNLOAD_DIR}/${APK_NAME}" "${DOWNLOAD_DIR}/LumaLab-debug.apk" "${DOWNLOAD_DIR}/checksums.sha256"
+echo "Delta History:"
 ls -lh "$HISTORY_DIR"

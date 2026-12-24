@@ -49,9 +49,7 @@ fun ExportBottomSheet(
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onShare: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean) -> Unit,
-    onExport: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean) -> Unit,
-    onOpenMockupStudio: () -> Unit = {},
-    onOpenAnimationStudio: () -> Unit = {}
+    onExport: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean) -> Unit
 ) {
     var selectedCategory by remember { mutableStateOf(ExportCategory.IMAGE) }
     var selectedFormat by remember { mutableStateOf(ExportFormat.PNG) }
@@ -149,32 +147,6 @@ fun ExportBottomSheet(
                         Text("Export As", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF262626))
-                                .border(1.dp, Color(0xFF4D4D4D), RoundedCornerShape(6.dp))
-                                .clickable { onDismiss(); onOpenMockupStudio() }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(LumaLabIcons.TemplateStore, null, tint = Color.White, modifier = Modifier.size(13.dp))
-                            Text("Mockup", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF1E1B2E))
-                                .border(1.dp, Color(0xFF3B2F5E), RoundedCornerShape(6.dp))
-                                .clickable { onDismiss(); onOpenAnimationStudio() }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(LumaLabIcons.VideoPlay, null, tint = Color(0xFFC084FC), modifier = Modifier.size(13.dp))
-                            Text("MP4", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
                         Box(modifier = Modifier.size(28.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
                             PixelLabIcon(R.drawable.pl_cancel, "Close", LumaColors.TextSecondary, Modifier.size(14.dp))
                         }

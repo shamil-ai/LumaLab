@@ -67,7 +67,7 @@ fun LightroomSlider(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(58.dp)
             .pointerInput(valueRange, defaultValue) {
                 detectTapGestures(
                     onDoubleTap = {
@@ -103,19 +103,14 @@ fun LightroomSlider(
             )
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
-
         Row(
-            modifier = Modifier.fillMaxWidth().height(26.dp),
+            modifier = Modifier.fillMaxWidth().height(40.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF242424))
-                    .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
+                    .size(width = 36.dp, height = 40.dp)
                     .clickable {
                         val next = if (allowUnboundedInput && safeVal !in curRange) safeVal - step
                         else (clamped - step).coerceIn(curRange.start, curRange.endInclusive)
@@ -124,13 +119,22 @@ fun LightroomSlider(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Text("-", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF242424))
+                        .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("-", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
             }
 
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(24.dp)
+                    .fillMaxHeight()
                     .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                     .pointerInput(valueRange, defaultValue) {
                         val pad = 9.dp.toPx()
@@ -222,10 +226,7 @@ fun LightroomSlider(
 
             Box(
                 modifier = Modifier
-                    .size(24.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF242424))
-                    .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
+                    .size(width = 36.dp, height = 40.dp)
                     .clickable {
                         val next = if (allowUnboundedInput && safeVal !in curRange) safeVal + step
                         else (clamped + step).coerceIn(curRange.start, curRange.endInclusive)
@@ -234,7 +235,16 @@ fun LightroomSlider(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Text("+", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF242424))
+                        .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("+", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

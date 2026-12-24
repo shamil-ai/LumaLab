@@ -154,6 +154,7 @@ fun SlideOutLayerDrawer(
     onMoveLayerToGroup: (String, String?) -> Unit = { _, _ -> },
     onUpdateLayerBlendMode: (String, LayerBlendMode) -> Unit = { _, _ -> },
     onUpdateLayerOpacity: (String, Float, Boolean) -> Unit = { _, _, _ -> },
+    onLinkTextFrames: (Set<String>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -688,6 +689,32 @@ fun SlideOutLayerDrawer(
                                         onBatchDelete(ids)
                                         onExitMultiSelect()
                                     }
+                                }
+                            }
+                            val linkableCount = validMultiIds.count { id ->
+                                val l = layerMap[id]
+                                l is ShapeLayer || l is BezierLayer || l is ImageLayer
+                            }
+                            if (linkableCount >= 2) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF262626))
+                                        .border(1.dp, Color.White, RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            guardSelection { ids ->
+                                                onLinkTextFrames(ids)
+                                                onExitMultiSelect()
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(LumaLabIcons.Link, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Link Flow (1->2->3)", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1636,7 +1663,8 @@ private fun PixelLabLayerRow(
             if (multiSelectMode) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .width(44.dp)
+                        .fillMaxHeight()
                         .clickable(onClick = onToggleCheck),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1664,13 +1692,15 @@ private fun PixelLabLayerRow(
                 }
             } else {
                 Row(
+                    modifier = Modifier.fillMaxHeight(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     if (layer.parentGroupId != null) {
                         Box(
                             modifier = Modifier
-                                .size(22.dp)
+                                .width(26.dp)
+                                .fillMaxHeight()
                                 .clickable(onClick = onRemoveFromFolder),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1685,7 +1715,8 @@ private fun PixelLabLayerRow(
                     // 1. Lock button (Bright Red #EF4444 when locked)
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .width(26.dp)
+                            .fillMaxHeight()
                             .clickable(onClick = onToggleLock),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1699,7 +1730,8 @@ private fun PixelLabLayerRow(
                     // 2. Visibility Eye
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .width(26.dp)
+                            .fillMaxHeight()
                             .clickable(onClick = onToggleVisibility),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1713,7 +1745,8 @@ private fun PixelLabLayerRow(
                     // 3. Edit (Pencil) -> compact popover menu
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .width(26.dp)
+                            .fillMaxHeight()
                             .clickable { showContextMenu = true },
                         contentAlignment = Alignment.Center
                     ) {

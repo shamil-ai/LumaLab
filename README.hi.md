@@ -34,7 +34,7 @@
 </div>
 
 > [!TIP]
-> **इंस्टॉल करने के लिए तैयार हैं?** `LumaLab-v1.0.8.apk` डाउनलोड करने और `checksums.sha256` से सत्यापित करने के लिए सीधे [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) पर जाएँ।
+> **इंस्टॉल करने के लिए तैयार हैं?** `LumaLab-v1.0.12.apk` डाउनलोड करने और `checksums.sha256` से सत्यापित करने के लिए सीधे [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) पर जाएँ।
 
 ---
 
@@ -43,7 +43,7 @@
 ज़्यादातर मोबाइल डिज़ाइन ऐप्स प्रो-ग्रेड टाइपोग्राफ़ी, वेक्टर पाथ और लेयर्ड एक्सपोर्ट को सब्सक्रिप्शन, केवल क्लाउड प्रोसेसिंग या परेशान करने वाले वॉटरमार्क के पीछे लॉक कर देते हैं। **LumaLab** उन क्रिएटर्स के लिए बनाया गया है जो सीधे Android पर डेस्कटॉप-स्तरीय सटीकता चाहते हैं:
 
 - **100% ऑफ़लाइन-फ़र्स्ट स्टूडियो:** मल्टी-लेयर कैनवास रेंडरिंग, OpenCV एडजस्टमेंट्स, ML Kit सेगमेंटेशन, SVG वेक्टराइज़ेशन और Tesseract OCR सब कुछ आपके डिवाइस पर लोकल रूप से चलता है—न अनिवार्य इंटरनेट कनेक्शन की ज़रूरत और न ही जबरन क्लाउड अपलोड।
-- **शून्य वॉटरमार्क और शून्य पेवॉल:** उच्च-रिज़ॉल्यूशन `PNG`, `JPEG`, `WEBP`, `PDF` (`DeviceCMYK` सहित), `SVG`, `EPS`, `AI`, `PSD`, `PSB`, `MP4` और `.plp` / `.lb` प्रोजेक्ट्स को पूरी तरह साफ़ एक्सपोर्ट करें।
+- **शून्य वॉटरमार्क और शून्य पेवॉल:** उच्च-रिज़ॉल्यूशन `PNG`, `JPEG`, `WEBP`, `PDF` (`DeviceCMYK` सहित), `SVG`, `EPS`, `AI`, `PSD`, `PSB` और `.plp` / `.lb` प्रोजेक्ट्स को पूरी तरह साफ़ एक्सपोर्ट करें।
 - **लिपि-सम्मानजनक टाइपोग्राफ़ी:** **मलयालम**, **अरबी (RTL)**, **इंडिक** और **लैटिन** लिपियों के लिए विशेष रूप से निर्मित लाइन ब्रेकिंग और शेपिंग—न टूटे हुए संयुक्ताक्षर और न ही अलग हुए मात्रा-चिह्न।
 
 ---
@@ -51,8 +51,12 @@
 <a name="features"></a>
 ## मुख्य विशेषताएँ
 
-- **यूनिफाइड v1.0.7 अपडेट व 60fps स्मूदनेस:** सभी 713 मूल मलयालम टाइपोग्राफी एसेट्स और साफ़ सेंटर्ड आइकन बहाल, `My` टैब में मल्टी-सेलेक्ट PNG/SVG इम्पोर्ट, मिनिमल बॉटम टूलबार (`Auto Remove BG` इरेज़र ड्रॉअर में, `Clip Mask` लेयर ड्रॉअर में, और `4K Upscale` व `Animation -> MP4` सीधे **+ AI** कमांड से) तथा 60fps डायरेक्ट GPU फ़ास्ट-पाथ।
-- **अल्टीमेट प्रो अपग्रेड (`v1.0.6`):** पोस्टर बैकग्राउंड लाइब्रेरी और टेक्स्ट-रिमूवल एक्सट्रैक्टर, सभी विज़ुअल लेयर्स पर यूनिवर्सल फ़िल्टर, 4K टाइल्ड अपस्केलर, ऑफ़लाइन 1-टैप BG रिमूवर, वेक्टर QR व UPI जनरेटर, ब्रांड किट, कलर पैलेट एक्सट्रैक्टर, टेक्स्ट-टू-पाथ व कर्व टेक्स्ट प्रीसेट, बल्क CSV PDF जनरेटर, स्मार्ट PDF साइज टारगेट + 3mm प्रिंट ब्लीड, 4 मॉकअप प्रीव्यू, ऑटो-सेव क्रैश रिकवरी, मैजिक रीसाइज़, टेम्पलेट स्टोर और H.264 MP4 एनीमेशन एक्सपोर्ट।
+- **v1.0.12 प्रोडक्शन रिलीज़:** सेंटर्ड `#000000` लॉन्च इंट्रो वीडियो (`1.42x` पोर्ट्रेट स्केल बूस्ट), नया Eraser स्टूडियो (`Smart Edge Lock`, `Logo / Solid BG` | `Auto Subject`, 8 अलग मोनोक्रोम टूल्स), Agentic `+ AI` (`gemini-4-hydrogen` व `gemini-nano-banana-3` + 16 डायरेक्ट टूल्स व `Undo AI Edit`), और `25%–1600%` इनफ़िनिट-शार्प ज़ूम।
+- **v1.0.11 यूनिवर्सल ऑल-डिवाइस इंजन:** बिना रुकावट `DeviceTierManager` व पूर्ण `onTrimMemory`, `25%–1600%` वेक्टर-शार्प ज़ूम, `120ms` viewport-tiled 3D/Emboss व EXIF-सटीक `BitmapRegionDecoder`, ज़ीरो-रीकंपोज़िशन ज़ूम, `44dp–48dp` टच टारगेट और डिस्प्ले-कटआउट सेफ-एरिया सपोर्ट।
+- **v1.0.10 अपडेट:** नया Eraser स्टूडियो (`Smart Edge Lock`, `Logo / Solid BG` | `Auto Subject`, `Dark -> Light -> Red Mask`, 8 अलग मोनोक्रोम आइकन); `gemini-4-hydrogen` व `gemini-nano-banana-3` आधारित Agentic `+ AI` (16 डायरेक्ट टूल्स + `Undo AI Edit`); तथा सभी डिवाइस पर 25%–1600% शार्प ज़ूम और 60–120fps परफॉर्मेंस के लिए `DeviceTierManager`.
+- **v1.0.9 अपडेट:** म्यूटेड `#000000` लॉन्च इंट्रो वीडियो स्प्लैश (`logo_animation.mp4`), लिंक्ड शेप टेक्स्ट फ़्रेम (`text frame` + `1→2→3` + `In / Out` रैप), `Text on Path` रीसाइज़ फ़िक्स, 3D मटीरियल ड्रैग व हाई-DPI कैनवास क्वालिटी, तथा मॉकअप व वीडियो/MP4 क्लटर हटाया गया।
+- **यूनिफाइड v1.0.7 अपडेट व 60fps स्मूदनेस:** सभी 713 मूल मलयालम टाइपोग्राफी एसेट्स और साफ़ सेंटर्ड आइकन बहाल, `My` टैब में मल्टी-सेलेक्ट PNG/SVG इम्पोर्ट, मिनिमल बॉटम टूलबार (`Auto Remove BG` इरेज़र ड्रॉअर में, `Clip Mask` लेयर ड्रॉअर में, और `4K Upscale` सीधे **+ AI** कमांड से) तथा 60fps डायरेक्ट GPU फ़ास्ट-पाथ।
+- **अल्टीमेट प्रो अपग्रेड (`v1.0.6`):** पोस्टर बैकग्राउंड लाइब्रेरी और टेक्स्ट-रिमूवल एक्सट्रैक्टर, सभी विज़ुअल लेयर्स पर यूनिवर्सल फ़िल्टर, 4K टाइल्ड अपस्केलर, ऑफ़लाइन 1-टैप BG रिमूवर, वेक्टर QR व UPI जनरेटर, ब्रांड किट, कलर पैलेट एक्सट्रैक्टर, टेक्स्ट-टू-पाथ व कर्व टेक्स्ट प्रीसेट, बल्क CSV PDF जनरेटर, स्मार्ट PDF साइज टारगेट + 3mm प्रिंट ब्लीड, ऑटो-सेव क्रैश रिकवरी, मैजिक रीसाइज़, टेम्पलेट स्टोर।
 
 - **लेयर फोल्डर बॉक्स, Play Store स्मार्ट अपडेटर, PDF लिंक और 60fps इंजन (`v1.0.4`):** `Select (N)` बार में **Folder** बटन (`Create New Folder` / `Add to Folder`), स्पष्ट नीले चेकबॉक्स, असली ग्रुप थंबनेल, `▸`/`▾` फोल्डर एक्सपैंड और **Remove from Folder**, सभी लेयर्स पर क्लिक करने योग्य `link` टूल + रियल PDF `/Link` एक्सपोर्ट, लेयर बदलने पर Persistent Active Tool, `Update Now (size)` / `Later` और डायरेक्ट WhatsApp सपोर्ट (`+91 6238986403`)।
 - **मल्टी-फ़ॉर्मेट प्रोजेक्ट ब्राउज़र:** फ़ॉर्मेट फ़िल्टर टैब और तेज़ `RGB_565` थंबनेल कैशिंग के साथ `.lb`, `.plp`, `.psd`, `.psb`, `.ai`, `.eps` और `.svg` फ़ाइलों को सपोर्ट करने वाला एकीकृत वर्कस्पेस ब्राउज़र।
@@ -128,30 +132,30 @@ flowchart TD
 ## शुरुआत और डाउनलोड
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.8%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.12%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 रिलीज़ एसेट्स (`v1.0.4`)
+### 📦 रिलीज़ एसेट्स (`v1.0.12`)
 
 | एसेट | आकार | सीधा डाउनलोड |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.4.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK डाउनलोड करें](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk) |
+| 📱 **`LumaLab-v1.0.12.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK डाउनलोड करें](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk) |
 | ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1`) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum डाउनलोड करें](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP डाउनलोड करें](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.4.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ डाउनलोड करें](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.4.tar.gz) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum डाउनलोड करें](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP डाउनलोड करें](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ डाउनलोड करें](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.tar.gz) |
 
 > **सहायता या नए फीचर के लिए संपर्क करें:** **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403))
 
 1. GitHub पर [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) अनुभाग खोलें।
-2. **`LumaLab-v1.0.4.apk`** डाउनलोड करें (और फ़ाइल की अखंडता सत्यापित करने के लिए वैकल्पिक रूप से `checksums.sha256` डाउनलोड करें)।
+2. **`LumaLab-v1.0.12.apk`** डाउनलोड करें (और फ़ाइल की अखंडता सत्यापित करने के लिए वैकल्पिक रूप से `checksums.sha256` डाउनलोड करें)।
 3. चेकसम सत्यापित करें (वैकल्पिक):
    ```bash
    sha256sum -c checksums.sha256
    ```
-4. अपने Android (`arm64-v8a`) डिवाइस पर `LumaLab-v1.0.4.apk` इंस्टॉल करें।
+4. अपने Android (`arm64-v8a`) डिवाइस पर `LumaLab-v1.0.12.apk` इंस्टॉल करें।
 5. *(वैकल्पिक)* `LumaLab/` के अंतर्गत मौजूदा `.plp`, `.psd`, `.ai`, `.svg` प्रोजेक्ट्स और कस्टम फ़ॉन्ट्स ब्राउज़ करने के लिए पूछे जाने पर ऐप के अंदर **All Files Access** की अनुमति दें।
 
 ---
@@ -165,7 +169,7 @@ flowchart TD
 | **ऑफ़लाइन OCR (`tessdata`)** | ऑफ़लाइन टेक्स्ट पहचान के लिए प्रशिक्षित भाषा डेटा | ~11 MB |
 | **3D, स्टिकर्स और प्रो ओवरले** | 2048px फ़्रेम, डिवाइडर, फ़्लेयर्स, हाफ़टोन, लाइट लीक्स, 3D मटीरियल, टेक्स्ट स्टाइल और थंबनेल | ~30 MB |
 | **स्टूडियो बैकग्राउंड और प्रीसेट** | लॉसलेस डिथर्ड स्टूडियो बैकड्रॉप्स और स्टार्टर `.lb` टेम्पलेट्स | ~5 MB |
-| **कुल डीबग APK / इंस्टॉल्ड** | पैकेज्ड `LumaLab-v1.0.4.apk` / डिवाइस पर एक्सट्रैक्टेड आकार | **~165 MB APK / ~210 MB इंस्टॉल्ड** |
+| **कुल डीबग APK / इंस्टॉल्ड** | पैकेज्ड `LumaLab-v1.0.12.apk` / डिवाइस पर एक्सट्रैक्टेड आकार | **~165 MB APK / ~210 MB इंस्टॉल्ड** |
 
 ---
 

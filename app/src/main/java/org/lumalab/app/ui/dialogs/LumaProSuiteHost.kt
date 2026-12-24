@@ -22,10 +22,8 @@ enum class ProSuiteDialogType {
     BRAND_KIT,
     OFFLINE_BG_REMOVE,
     BULK_GENERATOR,
-    MOCKUP_STUDIO,
     MAGIC_RESIZE,
-    TEMPLATE_STORE,
-    ANIMATION_STUDIO
+    TEMPLATE_STORE
 }
 
 @Composable
@@ -156,18 +154,6 @@ fun LumaProSuiteHost(
         ProSuiteDialogType.BULK_GENERATOR -> {
             BulkGeneratorDialog(project = project, onDismiss = onDismiss)
         }
-        ProSuiteDialogType.MOCKUP_STUDIO -> {
-            MockupStudioDialog(
-                project = project,
-                onApplyToCanvas = { bmp ->
-                    vm.applyMockupBitmap(bmp, replaceSelected = project.selectedLayer is ImageLayer)
-                },
-                onAddAsLayer = { bmp ->
-                    vm.applyMockupBitmap(bmp, replaceSelected = false)
-                },
-                onDismiss = onDismiss
-            )
-        }
         ProSuiteDialogType.MAGIC_RESIZE -> {
             MagicResizeDialog(
                 currentW = project.canvasWidth,
@@ -182,15 +168,6 @@ fun LumaProSuiteHost(
             TemplateStoreDialog(
                 onOpenTemplate = { loaded ->
                     vm.loadDirectProjectState(loaded, loaded.projectName)
-                },
-                onDismiss = onDismiss
-            )
-        }
-        ProSuiteDialogType.ANIMATION_STUDIO -> {
-            AnimationStudioDialog(
-                project = project,
-                onUpdateLayerAnim = { lid, anim, dur, del ->
-                    vm.updateLayerAnimation(lid, anim, dur, del)
                 },
                 onDismiss = onDismiss
             )

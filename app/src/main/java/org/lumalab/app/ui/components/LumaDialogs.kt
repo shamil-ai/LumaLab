@@ -2240,11 +2240,14 @@ fun StorageFilePickerDialog(
 fun GridSettingsDialog(
     initialH: Int,
     initialV: Int,
+    initialHapticSnap: Boolean = true,
+    onToggleHapticSnap: () -> Unit = {},
     onDismiss: () -> Unit,
     onConfirm: (Int, Int) -> Unit
 ) {
     var hText by remember(initialH) { mutableStateOf(initialH.toString()) }
     var vText by remember(initialV) { mutableStateOf(initialV.toString()) }
+    var hapticSnap by remember(initialHapticSnap) { mutableStateOf(initialHapticSnap) }
 
     RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = false) {
         Box(
@@ -2260,8 +2263,8 @@ fun GridSettingsDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF12151C))
-                    .border(1.dp, Color(0xFF2D3342), RoundedCornerShape(12.dp))
+                    .background(Color(0xFF181818))
+                    .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(12.dp))
             ) {
                 Text(
                     text = "Grid Settings",
@@ -2288,6 +2291,28 @@ fun GridSettingsDialog(
                         onValueChange = { vText = it.filter { c -> c.isDigit() } },
                         label = "Number of vertical guides"
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF202020))
+                            .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(8.dp))
+                            .clickable {
+                                hapticSnap = !hapticSnap
+                                onToggleHapticSnap()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Haptic tick on magnet / angle snap", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (hapticSnap) "ON" else "OFF",
+                            color = if (hapticSnap) Color.White else Color(0xFF9E9E9E),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
                 PixelLabDialogActions(
                     onCancel = onDismiss,

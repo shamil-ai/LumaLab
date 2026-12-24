@@ -46,8 +46,8 @@ enum class AiProvider(
         needsKey = false
     ),
     GEMINI(
-        "Google Gemini", "FREE TIER", "gemini-2.5-flash",
-        listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"),
+        "Google Gemini", "FREE TIER", "gemini-4-hydrogen",
+        listOf("gemini-4-hydrogen", "gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
         "https://generativelanguage.googleapis.com/v1beta",
         "https://aistudio.google.com/apikey"
     ),
@@ -59,7 +59,7 @@ enum class AiProvider(
     ),
     OPENROUTER(
         "OpenRouter", "FREE + PAID", "openrouter/free",
-        listOf("openrouter/free", "google/gemini-2.5-flash", "anthropic/claude-3.5-sonnet", "openai/gpt-4o-mini"),
+        listOf("openrouter/free", "google/gemini-3.8-flash", "anthropic/claude-3.5-sonnet", "openai/gpt-4o-mini"),
         "https://openrouter.ai/api/v1/chat/completions",
         "https://openrouter.ai/keys"
     ),
@@ -461,7 +461,8 @@ data class AiChatMessage(
     val isError: Boolean = false,
     val actionType: String? = null,
     val actionBitmapPath: String? = null,
-    val actionTargetLayerId: String? = null
+    val actionTargetLayerId: String? = null,
+    val canUndoEdit: Boolean = false
 )
 
 sealed interface AiDesignAction {
@@ -554,7 +555,7 @@ object AiStudioEngine {
         if (m.isBlank()) return prov.defaultModel
         return when {
             prov == AiProvider.OPENROUTER && m.equals("google/gemini-2.0-flash-exp:free", true) -> "openrouter/free"
-            prov == AiProvider.GEMINI && m.contains("gemini-1.5", true) -> "gemini-2.5-flash"
+            prov == AiProvider.GEMINI && (m.contains("gemini-1.5", true) || m.contains("gemini-2.", true)) -> "gemini-4-hydrogen"
             else -> m
         }
     }
@@ -594,25 +595,28 @@ object AiStudioEngine {
                 val low = id.lowercase()
                 if (listOf("embedding", "aqa", "tts", "audio", "imagen", "veo", "robotics", "computer-use", "live", "deep-research").any { it in low }) continue
                 if (wantImageGen) {
-                    if ("image" !in low) continue
+                    if ("image" !in low && "nano-banana" !in low) continue
                     val sc = when {
-                        "2.5-flash-image" in low -> 100
-                        "3" in low && "image" in low -> 95
-                        "flash" in low -> 80
+                        "nano-banana-3" in low -> 100
+                        "nano-banana-2.1" in low -> 96
+                        "3.1-flash-image" in low -> 92
+                        "3-pro-image" in low -> 88
+                        "flash" in low -> 78
                         else -> 50
                     }
                     scored.add(sc to id)
                 } else {
                     if ("image" in low || "gemini" !in low) continue
                     var sc = when {
-                        low == "gemini-2.5-flash" -> 100
-                        "gemini-3" in low && "flash" in low -> 96
-                        low == "gemini-2.5-flash-lite" -> 92
-                        low == "gemini-2.0-flash" -> 88
-                        low == "gemini-2.5-pro" -> 84
-                        "flash-lite" in low -> 76
-                        "flash" in low -> 72
-                        "pro" in low -> 60
+                        low == "gemini-4-hydrogen" -> 100
+                        low == "gemini-helium" -> 96
+                        low == "gemini-3.8-flash" -> 92
+                        low == "gemini-3.5-flash-lite" -> 88
+                        "hydrogen" in low -> 84
+                        "helium" in low -> 82
+                        "gemini-3" in low -> 78
+                        "flash-lite" in low -> 72
+                        "flash" in low -> 68
                         else -> 40
                     }
                     if ("exp" in low) sc -= 12
@@ -710,7 +714,7 @@ object AiStudioEngine {
         val bgProv = runCatching { BgRemoveProvider.valueOf((sp.getString("bg_provider", BgRemoveProvider.REMOVE_BG.name) ?: BgRemoveProvider.REMOVE_BG.name)) }.getOrDefault(BgRemoveProvider.REMOVE_BG)
         return AiConfig(
             provider = prov,
-            apiKey = sp.getString("api_key_${prov.name}", "") ?: "",
+            apiKey = if (prov == AiProvider.GEMINI) GeminiApiClient.loadGeminiApiKey(context) else sp.getString("api_key_${prov.name}", "") ?: "",
             model = sanitizeSavedModel(prov, sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel),
             customBaseUrl = sp.getString("custom_url_${prov.name}", "") ?: "",
             autoFailover = sp.getBoolean("auto_failover", true),
@@ -726,16 +730,23 @@ object AiStudioEngine {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return cur.copy(
             provider = prov,
-            apiKey = sp.getString("api_key_${prov.name}", "") ?: "",
+            apiKey = if (prov == AiProvider.GEMINI) GeminiApiClient.loadGeminiApiKey(context) else sp.getString("api_key_${prov.name}", "") ?: "",
             model = sanitizeSavedModel(prov, sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel),
             customBaseUrl = sp.getString("custom_url_${prov.name}", "") ?: ""
         )
     }
 
     fun saveConfig(context: Context, cfg: AiConfig) {
+        if (cfg.provider == AiProvider.GEMINI) {
+            GeminiApiClient.saveGeminiApiKey(context, cfg.apiKey)
+        }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("provider", cfg.provider.name)
-            .putString("api_key_${cfg.provider.name}", cfg.apiKey.trim())
+            .apply {
+                if (cfg.provider != AiProvider.GEMINI) {
+                    putString("api_key_${cfg.provider.name}", cfg.apiKey.trim())
+                }
+            }
             .putString("model_${cfg.provider.name}", cfg.model.trim().ifBlank { cfg.provider.defaultModel })
             .putString("custom_url_${cfg.provider.name}", cfg.customBaseUrl.trim())
             .putBoolean("auto_failover", cfg.autoFailover)
@@ -1311,7 +1322,7 @@ CRITICAL RULES:
         val candidates = LinkedHashSet<String>()
         if (live.isEmpty() || primaryModel in live) candidates.add(primaryModel)
         candidates.addAll(live)
-        candidates.addAll(listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.5-pro"))
+        candidates.addAll(GeminiApiClient.CHAT_AGENT_MODELS)
 
         val userParts = JSONArray().apply {
             if (imgB64 != null) put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", imgB64)))
@@ -1475,32 +1486,11 @@ CRITICAL RULES:
         runCatching {
             when {
                 config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank() -> {
-                    val imgModels = (discoverLiveGeminiModels("https://generativelanguage.googleapis.com/v1beta", config.apiKey, wantImageGen = true) + listOf("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation")).distinct()
-                    var outBmp: Bitmap? = null
-                    var lastErr: Throwable? = null
-                    for (im in imgModels) {
-                        try {
-                            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$im:generateContent?key=${config.apiKey.trim()}")
-                            val body = JSONObject().apply {
-                                put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-                                put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
-                            }
-                            val resp = postJson(url, body.toString(), emptyMap())
-                            val parts = JSONObject(resp).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                            var b64: String? = null
-                            for (i in 0 until parts.length()) {
-                                val p = parts.getJSONObject(i)
-                                val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
-                                if (inline != null && inline.has("data")) { b64 = inline.getString("data"); break }
-                            }
-                            if (b64 != null) {
-                                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                outBmp = decodeAiBytesSafe(bytes)
-                                if (outBmp != null) break
-                            }
-                        } catch (t: Throwable) { lastErr = t }
-                    }
-                    outBmp ?: throw (lastErr ?: IllegalStateException("Gemini Image returned no image"))
+                    GeminiApiClient.generateOrEditImageNative(
+                        apiKey = config.apiKey,
+                        prompt = prompt,
+                        baseUrl = config.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
+                    ).getOrThrow()
                 }
                 config.provider == AiProvider.OPENAI && config.apiKey.isNotBlank() -> {
                     val url = URL("https://api.openai.com/v1/images/generations")
@@ -1563,40 +1553,12 @@ CRITICAL RULES:
 
     suspend fun editImageWithGemini(config: AiConfig, source: Bitmap, instruction: String): Result<Bitmap> = withContext(Dispatchers.IO) {
         if (config.apiKey.isBlank()) return@withContext Result.failure(IllegalStateException("NO_GEMINI_KEY"))
-        runCatching {
-            val imgB64 = bitmapToBase64Jpeg(source, 1024f, 88)
-            val imgModels = (discoverLiveGeminiModels("https://generativelanguage.googleapis.com/v1beta", config.apiKey, wantImageGen = true) + listOf("gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation")).distinct()
-            var outBmp: Bitmap? = null
-            var lastErr: Throwable? = null
-            for (im in imgModels) {
-                try {
-                    val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$im:generateContent?key=${config.apiKey.trim()}")
-                    val partsArr = JSONArray().apply {
-                        put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", imgB64)))
-                        put(JSONObject().put("text", instruction))
-                    }
-                    val body = JSONObject().apply {
-                        put("contents", JSONArray().put(JSONObject().put("parts", partsArr)))
-                        put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
-                    }
-                    val resp = postJson(url, body.toString(), emptyMap())
-                    val respParts = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
-                        .getJSONObject("content").getJSONArray("parts")
-                    var b64: String? = null
-                    for (i in 0 until respParts.length()) {
-                        val p = respParts.getJSONObject(i)
-                        val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
-                        if (inline != null && inline.has("data")) { b64 = inline.getString("data"); break }
-                    }
-                    if (b64 != null) {
-                        val bytes = Base64.decode(b64, Base64.DEFAULT)
-                        outBmp = decodeAiBytesSafe(bytes)
-                        if (outBmp != null) break
-                    }
-                } catch (t: Throwable) { lastErr = t }
-            }
-            outBmp ?: throw (lastErr ?: IllegalStateException("Gemini Edit returned no image"))
-        }
+        GeminiApiClient.generateOrEditImageNative(
+            apiKey = config.apiKey,
+            prompt = instruction,
+            sourceBitmap = source,
+            baseUrl = config.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
+        )
     }
 
     /**

@@ -70,12 +70,15 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.lumalab.app.engine.AiCutoutMode
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.BrushStampCache
+import org.lumalab.app.engine.EraserEngine
 import org.lumalab.app.engine.EraserSelectionEngine
 import org.lumalab.app.engine.OpenCvEraseEngine
 import org.lumalab.app.engine.MaskRenderer
 import org.lumalab.app.engine.SelectionCombineMode
+import org.lumalab.app.engine.SubjectCutoutEngine
 import org.lumalab.app.model.LocalMaskAdjustment
 import org.lumalab.app.model.LrMaskType
 import org.lumalab.app.ui.icons.LumaLabIcons
@@ -88,7 +91,7 @@ import kotlin.math.*
 private enum class EraserProMode(val label: String) {
     AI_AUTO("AI-Auto"),
     LASSO("Lasso"),
-    AUTO_COLOR("Auto-Color"),
+    AUTO_COLOR("Color"),
     SELECT("Select"),
     MAGIC("Magic"),
     MANUAL("Manual"),
@@ -112,8 +115,8 @@ private enum class SelectSubTool(val label: String) {
 private enum class EraserBgStyle(val label: String) {
     DARK_CHECK("Dark"),
     LIGHT_CHECK("Light"),
+    RED("Red Mask"),
     BLACK("Black"),
-    RED("Red"),
     WHITE("White"),
     GREEN("Green")
 }
@@ -168,7 +171,7 @@ fun FullScreenEraserEditor(
     }
     var frameTick by remember { mutableIntStateOf(0) }
 
-    // Up to 30 compressed alpha snapshots in memory (< 150 KB each)
+    // Up to 25 compressed alpha snapshots in memory (< 150 KB each)
     val undoStack = remember { mutableStateListOf<ByteArray>() }
     val redoStack = remember { mutableStateListOf<ByteArray>() }
 
@@ -184,11 +187,20 @@ fun FullScreenEraserEditor(
     val cursorOffsetPx = with(density) { cursorOffsetDp.dp.toPx() }
     var manualSize by remember { mutableFloatStateOf(24f) } // 5..300
     var manualSmooth by remember { mutableFloatStateOf(25f) } // 0..100 soft blur-fade
-    var repairSize by remember { mutableFloatStateOf(50f) } // 5..100
+    var repairSize by remember { mutableFloatStateOf(50f) } // 5..150
     var repairSmooth by remember { mutableFloatStateOf(25f) } // 0..100 soft blur-fade
-    var magicSize by remember { mutableFloatStateOf(50f) } // 10..1000
+    var repairEdgeLock by remember { mutableStateOf(true) }
+    var magicSize by remember { mutableFloatStateOf(50f) } // 10..500
+    var magicEdgeSmooth by remember { mutableIntStateOf(2) } // 0..5
     var autoColorThreshold by remember { mutableFloatStateOf(50f) } // 0..100
+    var autoColorEdgeSmooth by remember { mutableIntStateOf(1) } // 0..5
     var autoColorContiguous by remember { mutableStateOf(true) }
+    var aiCutoutMode by remember(safeSource) {
+        mutableStateOf(
+            if (SubjectCutoutEngine.detectIsSolidBgGraphic(safeSource)) AiCutoutMode.LOGO_SOLID_BG
+            else AiCutoutMode.AUTO_SUBJECT
+        )
+    }
     var aiEdgeRefine by remember { mutableIntStateOf(2) } // 0..5
     var isProcessing by remember { mutableStateOf(false) }
 
@@ -232,6 +244,9 @@ fun FullScreenEraserEditor(
     val imgW = w * totalScale
     val imgH = h * totalScale
     val imgOrigin = Offset((viewSize.width - imgW) / 2f + userPan.x, (viewSize.height - imgH) / 2f + userPan.y)
+    val (_, invTransformMatrix) = remember(imgOrigin.x, imgOrigin.y, totalScale) {
+        EraserEngine.buildForwardAndInverse(imgOrigin.x, imgOrigin.y, totalScale)
+    }
 
     fun syncWorkingBitmapFromMask(mask: ByteArray) {
         val px = IntArray(w * h)
@@ -245,7 +260,7 @@ fun FullScreenEraserEditor(
     }
 
     fun pushUndoSnapshot(rawMask: ByteArray) {
-        if (undoStack.size >= 30) undoStack.removeAt(0)
+        while (undoStack.size >= EraserEngine.MAX_UNDO_STEPS) undoStack.removeAt(0)
         undoStack.add(OpenCvEraseEngine.compressMask(rawMask))
         redoStack.clear()
     }
@@ -270,26 +285,16 @@ fun FullScreenEraserEditor(
 
     BackHandler { requestBackExit() }
 
-    fun runAiAutoCut() {
+    fun runAiAutoCut(modeOverride: AiCutoutMode = aiCutoutMode) {
         if (isProcessing) return
         scope.launch {
             isProcessing = true
             pushUndoSnapshot(alphaMask)
-            val feather = (aiEdgeRefine.toFloat() * 0.9f).coerceIn(0f, 6f)
-            val nextMask = if (org.lumalab.app.LumaLabApplication.isOpenCvReady) {
-                val res = org.lumalab.app.engine.OfflineBgRemover.removeBackground(safeSource, feather)
-                val outBmp = res.getOrNull()
-                if (outBmp != null && !outBmp.isRecycled) {
-                    val px = IntArray(w * h)
-                    outBmp.getPixels(px, 0, w, 0, 0, w, h)
-                    if (outBmp !== safeSource) outBmp.recycle()
-                    ByteArray(w * h) { ((px[it] ushr 24) and 0xFF).toByte() }
-                } else {
-                    OpenCvEraseEngine.runOfflineAiAutoSegmentation(safeSource, (aiEdgeRefine / 5f) * 85f)
-                }
-            } else {
-                OpenCvEraseEngine.runOfflineAiAutoSegmentation(safeSource, (aiEdgeRefine / 5f) * 85f)
-            }
+            val nextMask = SubjectCutoutEngine.extractAlphaMask(
+                source = safeSource,
+                mode = modeOverride,
+                edgeRefine = aiEdgeRefine
+            )
             syncWorkingBitmapFromMask(nextMask)
             isProcessing = false
         }
@@ -343,6 +348,7 @@ fun FullScreenEraserEditor(
 
     val curOrigin by rememberUpdatedState(imgOrigin)
     val curScale by rememberUpdatedState(totalScale)
+    val curInvMatrix by rememberUpdatedState(invTransformMatrix)
     val curMode by rememberUpdatedState(activeMode)
     val curLassoTool by rememberUpdatedState(activeLassoTool)
     val curSelectTool by rememberUpdatedState(activeSelectTool)
@@ -356,8 +362,11 @@ fun FullScreenEraserEditor(
     val curManualSmooth by rememberUpdatedState(manualSmooth)
     val curRepairSize by rememberUpdatedState(repairSize)
     val curRepairSmooth by rememberUpdatedState(repairSmooth)
+    val curRepairEdgeLock by rememberUpdatedState(repairEdgeLock)
     val curMagicSize by rememberUpdatedState(magicSize)
+    val curMagicEdgeSmooth by rememberUpdatedState(magicEdgeSmooth)
     val curAutoThresh by rememberUpdatedState(autoColorThreshold)
+    val curAutoEdgeSmooth by rememberUpdatedState(autoColorEdgeSmooth)
     val curAutoContig by rememberUpdatedState(autoColorContiguous)
 
     val studioActive = Color(0xFF262626)
@@ -415,51 +424,49 @@ fun FullScreenEraserEditor(
                 Text("Cursor Offset", color = Color(0xFFBDBDBD), fontSize = 11.sp, maxLines = 1)
             }
 
-            // Lightroom 8-Mask Panel button (Select Subject, Sky, Gradients, Color/Lum/Depth)
-            Box(
+            // Invert (inverts active selection if present, else inverts current cutout mask)
+            Column(
                 modifier = Modifier
-                    .size(38.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (showEraserMaskMenu) studioActive else Color.Transparent)
-                    .border(1.dp, if (showEraserMaskMenu) studioActiveBorder else Color.Transparent, RoundedCornerShape(4.dp))
-                    .clickable {
+                    .clickable(enabled = !isProcessing) {
                         showSmoothFinishBar = false
-                        showEraserMaskMenu = !showEraserMaskMenu
-                    },
-                contentAlignment = Alignment.Center
+                        val curSel = selectionMask
+                        if (curSel != null) {
+                            selectionMask = EraserSelectionEngine.invertSelectionMask(curSel)
+                            selectionTick++
+                        } else {
+                            pushUndoSnapshot(alphaMask)
+                            syncWorkingBitmapFromMask(EraserEngine.invertAlphaMask(originalPixels, alphaMask))
+                        }
+                    }
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    ProStudioIcons.MaskButtonIcon,
-                    "Add New Mask",
-                    tint = Color.White,
-                    modifier = Modifier.size(21.dp)
-                )
+                Icon(LumaLabIcons.InvertIcon, "Invert", tint = Color.White, modifier = Modifier.size(19.dp))
+                Text("Invert", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
 
-            // Selection Mode dotted box shortcut -> opens Select mode
-            Box(
+            // Reset (restores full original image alpha cleanly with undo support)
+            Column(
                 modifier = Modifier
-                    .size(38.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (activeMode == EraserProMode.SELECT || activeMode == EraserProMode.LASSO) studioActive else Color.Transparent)
-                    .border(1.dp, if (activeMode == EraserProMode.SELECT || activeMode == EraserProMode.LASSO) studioActiveBorder else Color.Transparent, RoundedCornerShape(4.dp))
-                    .clickable {
+                    .clickable(enabled = !isProcessing) {
                         showSmoothFinishBar = false
-                        if (activeMode != EraserProMode.SELECT && activeMode != EraserProMode.LASSO) {
-                            activeMode = EraserProMode.SELECT
-                            showSubToolStrip = true
-                        } else {
-                            showSubToolStrip = !showSubToolStrip
-                        }
-                    },
-                contentAlignment = Alignment.Center
+                        pushUndoSnapshot(alphaMask)
+                        selectionMask = null
+                        selectionTick++
+                        lassoPoints = emptyList()
+                        objDragRect = null
+                        finalSmoothLevel = 0
+                        syncWorkingBitmapFromMask(EraserEngine.buildOriginalAlphaMask(originalPixels))
+                    }
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    LumaLabIcons.SelectionDottedBox,
-                    "Selection Mode",
-                    tint = Color.White,
-                    modifier = Modifier.size(21.dp)
-                )
+                Icon(ProStudioIcons.EraserReset, "Reset", tint = Color.White, modifier = Modifier.size(19.dp))
+                Text("Reset", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
 
             // Done (✓) + label underneath
@@ -607,6 +614,50 @@ fun FullScreenEraserEditor(
                         Text(lbl, color = Color.White, fontSize = 10.5.sp, fontWeight = if (act) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
+                SelectionActionBtn("Masks", ProStudioIcons.MaskButtonIcon, showEraserMaskMenu) {
+                    showEraserMaskMenu = !showEraserMaskMenu
+                }
+            }
+        }
+
+        // 2-Chip AI-Auto Mode Switcher (Auto Subject | Logo / Solid BG)
+        if (!showSmoothFinishBar && activeMode == EraserProMode.AI_AUTO) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF1A1A1A))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AiCutoutMode.entries.forEach { m ->
+                    val active = aiCutoutMode == m
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (active) studioActive else Color(0xFF141414))
+                            .border(1.dp, if (active) Color.White else Color(0xFF3A3A3A), RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isProcessing) {
+                                aiCutoutMode = m
+                                runAiAutoCut(m)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            if (m == AiCutoutMode.AUTO_SUBJECT) ProStudioIcons.EraserAiSubject else ProStudioIcons.EraserDropper,
+                            null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(m.label, color = Color.White, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                SelectionActionBtn("Masks", ProStudioIcons.MaskButtonIcon, showEraserMaskMenu) {
+                    showEraserMaskMenu = !showEraserMaskMenu
+                }
             }
         }
 
@@ -638,13 +689,15 @@ fun FullScreenEraserEditor(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
 
-                        fun scrToBmp(pos: Offset): PointF {
-                            val adjY = pos.y - curOffsetPx
-                            return PointF(
-                                ((pos.x - curOrigin.x) / curScale).coerceIn(0f, w - 1f),
-                                ((adjY - curOrigin.y) / curScale).coerceIn(0f, h - 1f)
-                            )
-                        }
+                        val ptScratch = FloatArray(2)
+                        fun scrToBmp(pos: Offset): PointF = EraserEngine.screenToBitmap(
+                            screenPos = pos,
+                            cursorOffsetScreenPx = curOffsetPx,
+                            inverseMatrix = curInvMatrix,
+                            bmpW = w,
+                            bmpH = h,
+                            scratchPts = ptScratch
+                        )
 
                         if (curMode == EraserProMode.LASSO) {
                             val firstBmp = scrToBmp(down.position)
@@ -952,7 +1005,16 @@ fun FullScreenEraserEditor(
                                             threshold = curAutoThresh,
                                             contiguous = curAutoContig
                                         )
-                                        syncWorkingBitmapFromMask(nextMask)
+                                        val polished = if (curAutoEdgeSmooth > 0) {
+                                            withContext(Dispatchers.Default) {
+                                                val bmp = OpenCvEraseEngine.applyFinalSmoothEdges(originalPixels, nextMask, w, h, curAutoEdgeSmooth)
+                                                val px = IntArray(w * h)
+                                                bmp.getPixels(px, 0, w, 0, 0, w, h)
+                                                if (!bmp.isRecycled) bmp.recycle()
+                                                ByteArray(w * h) { ((px[it] ushr 24) and 0xFF).toByte() }
+                                            }
+                                        } else nextMask
+                                        syncWorkingBitmapFromMask(polished)
                                         isProcessing = false
                                     }
                                 }
@@ -964,19 +1026,32 @@ fun FullScreenEraserEditor(
                                     EraserProMode.REPAIR -> curRepairSize
                                     else -> curMagicSize
                                 } / 2f
-                                val feather = when (curMode) {
-                                    EraserProMode.MANUAL -> curManualSmooth.coerceIn(0f, 98f) / 100f
-                                    EraserProMode.REPAIR -> curRepairSmooth.coerceIn(0f, 98f) / 100f
-                                    else -> 0.25f
+                                val smoothPct = when (curMode) {
+                                    EraserProMode.MANUAL -> curManualSmooth.coerceIn(0f, 98f)
+                                    EraserProMode.REPAIR -> curRepairSmooth.coerceIn(0f, 98f)
+                                    else -> (curMagicEdgeSmooth * 18f).coerceIn(0f, 90f)
                                 }
+                                val edgeSensitivity = (35f + curMagicEdgeSmooth * 11f).coerceIn(20f, 90f)
                                 val sampleCol = originalPixels[firstBmp.y.roundToInt().coerceIn(0, h - 1) * w + firstBmp.x.roundToInt().coerceIn(0, w - 1)]
                                 val gradMap = sobelGrad
 
                                 // Paint first point
                                 if (curMode == EraserProMode.MAGIC && gradMap != null) {
-                                    OpenCvEraseEngine.stampMagicBrush(workingBmp, originalPixels, gradMap, alphaMask, sampleCol, null, firstBmp, radiusPx, 58f)
+                                    OpenCvEraseEngine.stampMagicBrush(workingBmp, originalPixels, gradMap, alphaMask, sampleCol, null, firstBmp, radiusPx, edgeSensitivity)
                                 } else {
-                                    OpenCvEraseEngine.stampInterpolatedBrush(workingBmp, originalPixels, alphaMask, null, firstBmp, radiusPx, feather, isRestore, stampCache = stampCache)
+                                    EraserEngine.stampBrush(
+                                        workingBitmap = workingBmp,
+                                        originalPixels = originalPixels,
+                                        alphaMask = alphaMask,
+                                        sobelGrad = gradMap,
+                                        prevPt = null,
+                                        currPt = firstBmp,
+                                        brushRadiusPx = radiusPx,
+                                        smoothPercent = smoothPct,
+                                        isRestore = isRestore,
+                                        smartEdgeLock = isRestore && curRepairEdgeLock,
+                                        stampCache = stampCache
+                                    )
                                 }
                                 frameTick++
 
@@ -1021,17 +1096,19 @@ fun FullScreenEraserEditor(
                                     for (pt in allNewPts) {
                                         val mid = PointF((p1.x + pt.x) * 0.5f, (p1.y + pt.y) * 0.5f)
                                         if (curMode == EraserProMode.MAGIC && gradMap != null) {
-                                            OpenCvEraseEngine.stampMagicBrush(workingBmp, originalPixels, gradMap, alphaMask, sampleCol, p1, pt, radiusPx, 58f)
+                                            OpenCvEraseEngine.stampMagicBrush(workingBmp, originalPixels, gradMap, alphaMask, sampleCol, p1, pt, radiusPx, edgeSensitivity)
                                         } else {
-                                            OpenCvEraseEngine.stampInterpolatedBrush(
+                                            EraserEngine.stampBrush(
                                                 workingBitmap = workingBmp,
                                                 originalPixels = originalPixels,
                                                 alphaMask = alphaMask,
+                                                sobelGrad = gradMap,
                                                 prevPt = p0,
                                                 currPt = mid,
                                                 brushRadiusPx = radiusPx,
-                                                featherFrac = feather,
+                                                smoothPercent = smoothPct,
                                                 isRestore = isRestore,
+                                                smartEdgeLock = isRestore && curRepairEdgeLock,
                                                 ctrlPt = p1,
                                                 stampCache = stampCache
                                             )
@@ -1185,24 +1262,11 @@ fun FullScreenEraserEditor(
                 if (cur != null && fingerScr != null && !showSmoothFinishBar) {
                     val targetScr = Offset(imgOrigin.x + cur.x * totalScale, imgOrigin.y + cur.y * totalScale)
 
-                    // Monochrome finger anchor indicator (circle + thin crosshair ticks + center dot)
-                    if (cursorOffsetPx > 6f) {
-                        val anchorR = 9.dp.toPx()
-                        val tick = 4.dp.toPx()
-                        drawCircle(Color.White, radius = anchorR, center = fingerScr, style = Stroke(1.8.dp.toPx()))
-                        drawCircle(Color.White, radius = 2.5.dp.toPx(), center = fingerScr)
-                        drawLine(Color.White, Offset(fingerScr.x - anchorR - tick, fingerScr.y), Offset(fingerScr.x - anchorR + 2f, fingerScr.y), 1.4.dp.toPx())
-                        drawLine(Color.White, Offset(fingerScr.x + anchorR - 2f, fingerScr.y), Offset(fingerScr.x + anchorR + tick, fingerScr.y), 1.4.dp.toPx())
-                        drawLine(Color.White, Offset(fingerScr.x, fingerScr.y - anchorR - tick), Offset(fingerScr.x, fingerScr.y - anchorR + 2f), 1.4.dp.toPx())
-                        drawLine(Color.White, Offset(fingerScr.x, fingerScr.y + anchorR - 2f), Offset(fingerScr.x, fingerScr.y + anchorR + tick), 1.4.dp.toPx())
-                    }
+                    // Touch Dot right under user's finger
+                    drawCircle(Color(0xFF262626), radius = 5.dp.toPx(), center = fingerScr)
+                    drawCircle(Color.White, radius = 3.2.dp.toPx(), center = fingerScr)
 
-                    // Active target reticle
-                    val reticleColor = when (activeMode) {
-                        EraserProMode.REPAIR -> Color.White
-                        EraserProMode.LASSO, EraserProMode.SELECT -> Color(0xFFE5E5E5)
-                        else -> Color(0xFFEF4444)
-                    }
+                    // Active Brush Target Ring (#FFFFFF outer + #262626 inner hairline + crosshair center)
                     val brushScreenR = when (activeMode) {
                         EraserProMode.AUTO_COLOR, EraserProMode.LASSO -> 14.dp.toPx()
                         EraserProMode.SELECT -> if (activeSelectTool == SelectSubTool.QUICK_SELECT || activeSelectTool == SelectSubTool.SEL_BRUSH) {
@@ -1213,13 +1277,14 @@ fun FullScreenEraserEditor(
                         EraserProMode.MAGIC -> (magicSize / 2f * totalScale).coerceAtLeast(6f)
                         else -> 12.dp.toPx()
                     }
-                    drawCircle(reticleColor, radius = brushScreenR, center = targetScr, style = Stroke(2.dp.toPx()))
-                    if (activeMode == EraserProMode.AUTO_COLOR) {
-                        val cross = brushScreenR + 5.dp.toPx()
-                        drawLine(reticleColor, Offset(targetScr.x - cross, targetScr.y), Offset(targetScr.x + cross, targetScr.y), 1.6.dp.toPx())
-                        drawLine(reticleColor, Offset(targetScr.x, targetScr.y - cross), Offset(targetScr.x, targetScr.y + cross), 1.6.dp.toPx())
-                    }
-                    drawCircle(reticleColor, radius = 2.5.dp.toPx(), center = targetScr)
+                    drawCircle(Color.White, radius = brushScreenR, center = targetScr, style = Stroke(2.4.dp.toPx()))
+                    drawCircle(Color(0xFF262626), radius = (brushScreenR - 1.dp.toPx()).coerceAtLeast(2f), center = targetScr, style = Stroke(1.0.dp.toPx()))
+                    val chArm = (brushScreenR * 0.45f).coerceIn(4.dp.toPx(), 10.dp.toPx())
+                    drawLine(Color(0xFF262626), Offset(targetScr.x - chArm, targetScr.y), Offset(targetScr.x + chArm, targetScr.y), 2.4.dp.toPx())
+                    drawLine(Color(0xFF262626), Offset(targetScr.x, targetScr.y - chArm), Offset(targetScr.x, targetScr.y + chArm), 2.4.dp.toPx())
+                    drawLine(Color.White, Offset(targetScr.x - chArm, targetScr.y), Offset(targetScr.x + chArm, targetScr.y), 1.2.dp.toPx())
+                    drawLine(Color.White, Offset(targetScr.x, targetScr.y - chArm), Offset(targetScr.x, targetScr.y + chArm), 1.2.dp.toPx())
+                    drawCircle(Color.White, radius = 2.2.dp.toPx(), center = targetScr)
 
                     // Top-left 2x Loupe (auto-hides to top-right if finger approaches)
                     val loupeRadius = 50.dp.toPx()
@@ -1255,7 +1320,8 @@ fun FullScreenEraserEditor(
                             dstOffset = IntOffset((loupeCenter.x - loupeRadius).roundToInt(), (loupeCenter.y - loupeRadius).roundToInt()),
                             dstSize = IntSize((loupeRadius * 2).roundToInt(), (loupeRadius * 2).roundToInt())
                         )
-                        drawCircle(reticleColor, radius = 3.5.dp.toPx(), center = loupeCenter, style = Stroke(1.6.dp.toPx()))
+                        drawCircle(Color(0xFF262626), radius = 4.5.dp.toPx(), center = loupeCenter, style = Stroke(2.2.dp.toPx()))
+                        drawCircle(Color.White, radius = 3.5.dp.toPx(), center = loupeCenter, style = Stroke(1.3.dp.toPx()))
                     }
                     drawCircle(Color.White, radius = loupeRadius, center = loupeCenter, style = Stroke(2.2.dp.toPx()))
                 }
@@ -1467,12 +1533,18 @@ fun FullScreenEraserEditor(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Left: BgColor swatch (tap to open Black/Dark/Light/Red/Green/White bar)
+                // Left: 1-tap 3-mode Background Preview Switcher (Dark -> Light -> Red Mask)
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
                         .background(if (showBgColorBar) studioActive else Color.Transparent)
-                        .clickable { showBgColorBar = !showBgColorBar }
+                        .clickable {
+                            bgStyle = when (bgStyle) {
+                                EraserBgStyle.DARK_CHECK -> EraserBgStyle.LIGHT_CHECK
+                                EraserBgStyle.LIGHT_CHECK -> EraserBgStyle.RED
+                                else -> EraserBgStyle.DARK_CHECK
+                            }
+                        }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1480,7 +1552,7 @@ fun FullScreenEraserEditor(
                     Canvas(
                         modifier = Modifier
                             .size(26.dp)
-                            .border(1.dp, if (showBgColorBar) Color.White else Color(0xFF757575))
+                            .border(1.dp, Color(0xFF757575))
                     ) {
                         when (bgStyle) {
                             EraserBgStyle.DARK_CHECK -> drawEraserChecker(Offset.Zero, size.width, size.height, size.width / 4f, Color(0xFF888888), Color(0xFF424242))
@@ -1491,24 +1563,10 @@ fun FullScreenEraserEditor(
                             EraserBgStyle.GREEN -> drawRect(Color(0xFF00C853))
                         }
                     }
-                    Text(bgStyle.label, color = Color.White, fontSize = 10.sp, maxLines = 1)
+                    Text(bgStyle.label, color = Color.White, fontSize = 9.5.sp, maxLines = 1)
                 }
 
-                // Quick Smooth Edge (0..5) toggle pill for manual contour smoothing
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(if (finalSmoothLevel > 0) studioActive else Color(0xFF222222))
-                        .border(1.dp, if (finalSmoothLevel > 0) Color.White else Color(0xFF444444), RoundedCornerShape(4.dp))
-                        .clickable { showSmoothFinishBar = true }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text("$finalSmoothLevel", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text("Edge", color = Color(0xFFBDBDBD), fontSize = 9.sp)
-                }
-
-                // Center: Dynamic Mode Slider
+                // Center: Dynamic Mode Sliders (No confusing static Edge (0) box)
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                     when (activeMode) {
                         EraserProMode.AI_AUTO -> {
@@ -1527,12 +1585,12 @@ fun FullScreenEraserEditor(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(LumaLabIcons.AiAutoBrackets, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Icon(ProStudioIcons.EraserAiSubject, null, tint = Color.White, modifier = Modifier.size(15.dp))
                                     Text("Auto Cut", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                                 MiddleBlueSlider(
                                     valueText = "$aiEdgeRefine",
-                                    label = "Edge Refine",
+                                    label = "Edge / Feather",
                                     value = aiEdgeRefine.toFloat(),
                                     range = 0f..5f,
                                     matBlue = matBlue,
@@ -1541,47 +1599,66 @@ fun FullScreenEraserEditor(
                             }
                         }
                         EraserProMode.LASSO -> {
-                            if (activeLassoTool == LassoSubTool.MAGNETIC) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (activeLassoTool == LassoSubTool.MAGNETIC) {
+                                    MiddleBlueSlider(
+                                        valueText = "${magneticSnapRadius.roundToInt()} px",
+                                        label = "Magnetic Snap",
+                                        value = magneticSnapRadius,
+                                        range = 6f..36f,
+                                        matBlue = matBlue,
+                                        modifier = Modifier.weight(1f)
+                                    ) { magneticSnapRadius = it }
+                                }
                                 MiddleBlueSlider(
-                                    valueText = "${magneticSnapRadius.roundToInt()} px",
-                                    label = "Magnetic Snap Radius",
-                                    value = magneticSnapRadius,
-                                    range = 6f..36f,
+                                    valueText = "${selectionFeatherPx.roundToInt()} px",
+                                    label = "Feather",
+                                    value = selectionFeatherPx,
+                                    range = 0f..25f,
                                     matBlue = matBlue,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { magneticSnapRadius = it }
-                            } else {
-                                Text(
-                                    text = when (activeLassoTool) {
-                                        LassoSubTool.FREEHAND -> "Draw freeform loop around area to select"
-                                        LassoSubTool.POLYGONAL -> "Tap vertices; tap start point or Close to finish"
-                                        LassoSubTool.MAGNETIC -> "Trace edge to snap magnetically"
-                                    },
-                                    color = Color(0xFFD4D4D4),
-                                    fontSize = 11.sp,
-                                    maxLines = 2
-                                )
+                                    modifier = Modifier.weight(1f)
+                                ) { selectionFeatherPx = it }
                             }
                         }
                         EraserProMode.SELECT -> {
                             when (activeSelectTool) {
                                 SelectSubTool.OBJECT_SELECT -> {
-                                    Text(
-                                        text = "Drag a rectangle around any subject to auto-select",
-                                        color = Color(0xFFD4D4D4),
-                                        fontSize = 11.sp,
-                                        maxLines = 2
-                                    )
-                                }
-                                SelectSubTool.QUICK_SELECT, SelectSubTool.SEL_BRUSH -> {
                                     MiddleBlueSlider(
-                                        valueText = "${selectBrushSize.roundToInt()} px",
-                                        label = if (activeSelectTool == SelectSubTool.QUICK_SELECT) "Quick Select Brush" else "Selection Brush",
-                                        value = selectBrushSize,
-                                        range = 8f..160f,
+                                        valueText = "${selectionFeatherPx.roundToInt()} px",
+                                        label = "Feather (Drag box to select)",
+                                        value = selectionFeatherPx,
+                                        range = 0f..25f,
                                         matBlue = matBlue,
                                         modifier = Modifier.fillMaxWidth()
-                                    ) { selectBrushSize = it }
+                                    ) { selectionFeatherPx = it }
+                                }
+                                SelectSubTool.QUICK_SELECT, SelectSubTool.SEL_BRUSH -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        MiddleBlueSlider(
+                                            valueText = "${selectBrushSize.roundToInt()} px",
+                                            label = "Size",
+                                            value = selectBrushSize,
+                                            range = 8f..160f,
+                                            matBlue = matBlue,
+                                            modifier = Modifier.weight(1f)
+                                        ) { selectBrushSize = it }
+                                        MiddleBlueSlider(
+                                            valueText = "${selectionFeatherPx.roundToInt()} px",
+                                            label = "Feather",
+                                            value = selectionFeatherPx,
+                                            range = 0f..25f,
+                                            matBlue = matBlue,
+                                            modifier = Modifier.weight(1f)
+                                        ) { selectionFeatherPx = it }
+                                    }
                                 }
                                 SelectSubTool.MAGIC_WAND -> {
                                     Row(
@@ -1597,6 +1674,14 @@ fun FullScreenEraserEditor(
                                             matBlue = matBlue,
                                             modifier = Modifier.weight(1f)
                                         ) { magicWandTolerance = it }
+                                        MiddleBlueSlider(
+                                            valueText = "${selectionFeatherPx.roundToInt()} px",
+                                            label = "Feather",
+                                            value = selectionFeatherPx,
+                                            range = 0f..25f,
+                                            matBlue = matBlue,
+                                            modifier = Modifier.weight(0.85f)
+                                        ) { selectionFeatherPx = it }
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(4.dp))
@@ -1619,12 +1704,20 @@ fun FullScreenEraserEditor(
                             ) {
                                 MiddleBlueSlider(
                                     valueText = "${autoColorThreshold.roundToInt()}",
-                                    label = "Threshold of Similar Color",
+                                    label = "Tolerance",
                                     value = autoColorThreshold,
                                     range = 0f..100f,
                                     matBlue = matBlue,
                                     modifier = Modifier.weight(1f)
                                 ) { autoColorThreshold = it }
+                                MiddleBlueSlider(
+                                    valueText = "$autoColorEdgeSmooth",
+                                    label = "Edge Smooth",
+                                    value = autoColorEdgeSmooth.toFloat(),
+                                    range = 0f..5f,
+                                    matBlue = matBlue,
+                                    modifier = Modifier.weight(0.85f)
+                                ) { autoColorEdgeSmooth = it.roundToInt().coerceIn(0, 5) }
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
@@ -1638,14 +1731,28 @@ fun FullScreenEraserEditor(
                             }
                         }
                         EraserProMode.MAGIC -> {
-                            MiddleBlueSlider(
-                                valueText = "${magicSize.roundToInt()}",
-                                label = "Magic Size",
-                                value = magicSize,
-                                range = 10f..1000f,
-                                matBlue = matBlue,
-                                modifier = Modifier.fillMaxWidth()
-                            ) { magicSize = it }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                MiddleBlueSlider(
+                                    valueText = "${magicSize.roundToInt()}",
+                                    label = "Magic Size",
+                                    value = magicSize,
+                                    range = 10f..500f,
+                                    matBlue = matBlue,
+                                    modifier = Modifier.weight(1f)
+                                ) { magicSize = it }
+                                MiddleBlueSlider(
+                                    valueText = "$magicEdgeSmooth",
+                                    label = "Edge Smooth",
+                                    value = magicEdgeSmooth.toFloat(),
+                                    range = 0f..5f,
+                                    matBlue = matBlue,
+                                    modifier = Modifier.weight(0.85f)
+                                ) { magicEdgeSmooth = it.roundToInt().coerceIn(0, 5) }
+                            }
                         }
                         EraserProMode.MANUAL -> {
                             Row(
@@ -1662,7 +1769,7 @@ fun FullScreenEraserEditor(
                                     modifier = Modifier.weight(1f)
                                 ) { manualSize = it }
                                 MiddleBlueSlider(
-                                    valueText = "${manualSmooth.roundToInt()}",
+                                    valueText = "${manualSmooth.roundToInt()}%",
                                     label = "Smooth",
                                     value = manualSmooth,
                                     range = 0f..100f,
@@ -1676,42 +1783,65 @@ fun FullScreenEraserEditor(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 MiddleBlueSlider(
                                     valueText = "${repairSize.roundToInt()}",
                                     label = "Size",
                                     value = repairSize,
-                                    range = 5f..100f,
+                                    range = 5f..150f,
                                     matBlue = matBlue,
                                     modifier = Modifier.weight(1f)
                                 ) { repairSize = it }
                                 MiddleBlueSlider(
-                                    valueText = "${repairSmooth.roundToInt()}",
+                                    valueText = "${repairSmooth.roundToInt()}%",
                                     label = "Smooth",
                                     value = repairSmooth,
                                     range = 0f..100f,
                                     matBlue = matBlue,
                                     modifier = Modifier.weight(1f)
                                 ) { repairSmooth = it }
-                                SoftBlurPreviewDot(smoothPercent = repairSmooth)
+                                Column(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (repairEdgeLock) studioActive else Color(0xFF222222))
+                                        .border(1.dp, if (repairEdgeLock) Color.White else Color(0xFF444444), RoundedCornerShape(4.dp))
+                                        .clickable { repairEdgeLock = !repairEdgeLock }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text("Edge", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    Text(if (repairEdgeLock) "LOCK" else "FREE", color = if (repairEdgeLock) Color.White else Color(0xFF999999), fontSize = 8.5.sp)
+                                }
                             }
                         }
                         EraserProMode.ZOOM -> {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("${(userZoom * 100f).roundToInt()}%", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                MiddleBlueSlider(
+                                    valueText = "$finalSmoothLevel",
+                                    label = "Edge / Feather",
+                                    value = finalSmoothLevel.toFloat(),
+                                    range = 0f..5f,
+                                    matBlue = matBlue,
+                                    modifier = Modifier.weight(1f)
+                                ) { lvl ->
+                                    finalSmoothLevel = lvl.roundToInt().coerceIn(0, 5)
+                                    if (finalSmoothLevel > 0) showSmoothFinishBar = true
+                                }
+                                Text("${(userZoom * 100f).roundToInt()}%", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(0xFF424242))
+                                        .background(Color(0xFF262626))
+                                        .border(1.dp, Color(0xFF737373), RoundedCornerShape(4.dp))
                                         .clickable { userZoom = 1f; userPan = Offset.Zero }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .padding(horizontal = 9.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Reset Zoom", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("1x Fit", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1741,20 +1871,15 @@ fun FullScreenEraserEditor(
                     val active = activeMode == mode
                     val hasSub = mode == EraserProMode.LASSO || mode == EraserProMode.SELECT
                     val mIcon = when (mode) {
-                        EraserProMode.AI_AUTO -> LumaLabIcons.AiAutoBrackets
+                        EraserProMode.AI_AUTO -> ProStudioIcons.EraserAiSubject
                         EraserProMode.LASSO -> when (activeLassoTool) {
                             LassoSubTool.FREEHAND -> ProStudioIcons.LassoFreehand
                             LassoSubTool.POLYGONAL -> ProStudioIcons.LassoPolygonal
                             LassoSubTool.MAGNETIC -> ProStudioIcons.LassoMagnetic
                         }
-                        EraserProMode.AUTO_COLOR -> LumaLabIcons.AutoColorStar
-                        EraserProMode.SELECT -> when (activeSelectTool) {
-                            SelectSubTool.OBJECT_SELECT -> ProStudioIcons.ObjectSelection
-                            SelectSubTool.QUICK_SELECT -> ProStudioIcons.QuickSelection
-                            SelectSubTool.MAGIC_WAND -> ProStudioIcons.MagicWand
-                            SelectSubTool.SEL_BRUSH -> ProStudioIcons.SelectionBrush
-                        }
-                        EraserProMode.MAGIC -> LumaLabIcons.MagicCircleStar
+                        EraserProMode.AUTO_COLOR -> ProStudioIcons.EraserDropper
+                        EraserProMode.SELECT -> ProStudioIcons.EraserSelectBox
+                        EraserProMode.MAGIC -> ProStudioIcons.EraserMagicWand
                         EraserProMode.MANUAL -> LumaLabIcons.ManualEraserBlock
                         EraserProMode.REPAIR -> LumaLabIcons.RepairBrush
                         EraserProMode.ZOOM -> LumaLabIcons.Zoom

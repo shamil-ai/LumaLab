@@ -51,10 +51,12 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -69,6 +71,7 @@ import kotlinx.coroutines.withContext
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.BlendModeEngine
 import org.lumalab.app.engine.CanvasRenderer
+import org.lumalab.app.engine.DeviceTierManager
 import org.lumalab.app.engine.EmbossEngine
 import org.lumalab.app.engine.FontManager
 import org.lumalab.app.engine.GpuTextureLimits
@@ -169,6 +172,7 @@ fun CanvasWorkspace(
     onEndGesture: () -> Unit,
     onTransformLayer: (x: Float?, y: Float?, scaleX: Float?, scaleY: Float?, rotation: Float?) -> Unit,
     onUpdateShapeGeometry: (x: Float, y: Float, width: Float, height: Float, cornerRadius: Float, cornerRadiusPercent: Float?) -> Unit = { _, _, _, _, _, _ -> },
+    onUpdateBezierGeometry: (x: Float, y: Float, width: Float, height: Float, scaleX: Float, scaleY: Float) -> Unit = { _, _, _, _, _, _ -> },
     onUpdateTextBox: (width: Float?, fontSize: Float?, areaHeight: Float?) -> Unit = { _, _, _ -> },
     onCommitTextCornerResize: (x: Float, y: Float, ratio: Float, anchorCornerIndex: Int) -> Unit = { _, _, _, _ -> },
     onCommitDrawStroke: (DrawStroke) -> Unit,
@@ -177,6 +181,7 @@ fun CanvasWorkspace(
     onCancelEraseLoupe: () -> Unit = {},
     liveTransform: LiveTransformPreview? = null,
     liveTransformFlow: kotlinx.coroutines.flow.StateFlow<LiveTransformPreview?>? = null,
+    onTwoFingerUndo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -199,20 +204,29 @@ fun CanvasWorkspace(
     var staticRenderKey by remember(project.projectId) { mutableStateOf<Any?>(null) }
     var zoomedStaticBitmap by remember(project.projectId) { mutableStateOf<AndroidBitmap?>(null) }
     var zoomedStaticRect by remember(project.projectId) { mutableStateOf<android.graphics.RectF?>(null) }
-    var zoomedStaticKey by remember(project.projectId) { mutableStateOf<Any?>(null) }
+    var zoomedStaticContentKey by remember(project.projectId) { mutableStateOf<Any?>(null) }
+    var zoomedStaticRevision by remember(project.projectId) { mutableIntStateOf(-1) }
+    var zoomedStaticZoomPct by remember(project.projectId) { mutableIntStateOf(-1) }
     val staticBlitPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG) }
     val scratchRectF = remember { android.graphics.RectF() }
     val scratchTileDstRectF = remember { android.graphics.RectF() }
     val scratchRect = remember { android.graphics.Rect() }
     val scratchFreehandPath = remember { Path() }
     var isZoomPanGestureActive by remember(project.projectId) { mutableStateOf(false) }
+    var isZoomSettled by remember(project.projectId) { mutableStateOf(true) }
     var refinedZoomRevision by remember { mutableIntStateOf(0) }
     LaunchedEffect(project.projectId) {
         snapshotFlow { isZoomPanGestureActive to userZoom }
             .distinctUntilChanged()
             .collect { (active, z) ->
-                if (!active && z > 1.05f) {
+                isZoomSettled = false
+                if (!active) {
+                    if (z <= 1.75f) {
+                        BitmapUtils.evictZoomTiles()
+                        CanvasRenderer.evictViewportEffectTiles()
+                    }
                     delay(120)
+                    isZoomSettled = true
                     refinedZoomRevision++
                 }
             }
@@ -229,6 +243,10 @@ fun CanvasWorkspace(
     var liveShapeHeight by remember { mutableFloatStateOf(0f) }
     var liveShapeCornerRadius by remember { mutableFloatStateOf(0f) }
     var liveShapeCornerPct by remember { mutableStateOf<Float?>(null) }
+    var liveBezierWidth by remember { mutableFloatStateOf(0f) }
+    var liveBezierHeight by remember { mutableFloatStateOf(0f) }
+    var liveBezierScaleX by remember { mutableFloatStateOf(1f) }
+    var liveBezierScaleY by remember { mutableFloatStateOf(1f) }
     var activePerspPin by remember { mutableStateOf(ActiveHandle.NONE) }
     var activeWarpMeshIdx by remember { mutableIntStateOf(-1) }
     var livePerspDragScreen by remember { mutableStateOf<Offset?>(null) }
@@ -250,6 +268,8 @@ fun CanvasWorkspace(
                 liveTextHeight = 0f
                 liveShapeWidth = 0f
                 liveShapeHeight = 0f
+                liveBezierWidth = 0f
+                liveBezierHeight = 0f
                 dragCacheBuildJob?.cancel()
                 dragCache = null
                 onEndGesture()
@@ -276,14 +296,29 @@ fun CanvasWorkspace(
             staticRenderKey = null
             zoomedStaticBitmap = null
             zoomedStaticRect = null
-            zoomedStaticKey = null
+            zoomedStaticContentKey = null
+            zoomedStaticRevision = -1
+            zoomedStaticZoomPct = -1
         }
     }
 
     val density = LocalDensity.current
-    val handleHitRadiusPx = with(density) { 26.dp.toPx() }
+    val haptic = LocalHapticFeedback.current
+    val handleHitRadiusPx = with(density) { 24.dp.toPx() }
     val minTouchTargetPx = with(density) { 44.dp.toPx() }
     val snapThresholdPx = with(density) { 12.dp.toPx() }
+    val shapeDashEffect = remember(density) {
+        PathEffect.dashPathEffect(with(density) { floatArrayOf(6.dp.toPx(), 4.dp.toPx()) }, 0f)
+    }
+    val bleedDashEffect = remember(density) {
+        PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+    }
+    val linkDashEffect = remember(density) {
+        PathEffect.dashPathEffect(with(density) { floatArrayOf(5.dp.toPx(), 4.dp.toPx()) }, 0f)
+    }
+    val smallLayerWThreshPx = with(density) { 56.dp.toPx() }
+    val smallLayerHThreshPx = with(density) { 44.dp.toPx() }
+    val smallCornerOffsetPx = with(density) { 12.dp.toPx() }
     val rulerThickPx = with(density) { 20.dp.toPx() }
     val rulerHitPx = with(density) { 28.dp.toPx() }
     val rulerCornerPx = with(density) { 24.dp.toPx() }
@@ -387,6 +422,7 @@ fun CanvasWorkspace(
     val currentLiquifyBrush by rememberUpdatedState(liquifyBrushNorm)
     val currentLiquifyStrength by rememberUpdatedState(liquifyStrength)
     val currentPerspectiveMode by rememberUpdatedState(isPerspectiveEditMode)
+    val currentTwoFingerUndo by rememberUpdatedState(onTwoFingerUndo)
     val previewRevision by ProAdjustmentEngine.previewRevision.collectAsState()
     val filterRevision by PhotoshopFilterEngine.filterRevision.collectAsState()
     val embossRevision by EmbossEngine.embossRevision.collectAsState()
@@ -477,10 +513,9 @@ fun CanvasWorkspace(
         if (staticBufRing[settleSlot] === staticCanvasBitmap) settleSlot = (settleSlot + 1) % 3
         staticBufIdx = settleSlot + 1
         val displayedSnap = staticCanvasBitmap
-        val builtBmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        val builtBmp = kotlinx.coroutines.withContext(DeviceTierManager.effectWorkerDispatcher) {
             val maxSide = maxOf(renderProj.canvasWidth, renderProj.canvasHeight).coerceAtLeast(1)
-            val adaptiveCap = if (BitmapUtils.isLowRamDevice) 1440 else 2048
-            val cap = GpuTextureLimits.maxTextureSize.coerceAtMost(adaptiveCap).toFloat()
+            val cap = DeviceTierManager.maxEffectEdgePx.toFloat()
             val s = (cap / maxSide).coerceAtMost(1f)
             val bw = (renderProj.canvasWidth * s).roundToInt().coerceAtLeast(32)
             val bh = (renderProj.canvasHeight * s).roundToInt().coerceAtLeast(32)
@@ -496,9 +531,10 @@ fun CanvasWorkspace(
             CanvasRenderer.renderProject(
                 canvas = off,
                 state = renderProj,
-                bitmapMaxDim = BitmapUtils.MAX_PREVIEW_DIM,
+                bitmapMaxDim = DeviceTierManager.maxEffectEdgePx,
                 synchronous = false,
-                viewportZoom = fitScale.coerceAtLeast(1f)
+                viewportZoom = maxOf(1f, fitScale * density.density * 0.65f),
+                displayDensity = density.density
             )
             offBmp
         }
@@ -509,17 +545,25 @@ fun CanvasWorkspace(
 
     // Async off-main-thread high-detail viewport tile when zoomed > 1.25x (never blocks Canvas.onDraw!)
     LaunchedEffect(renderContentKey, refinedZoomRevision, isZoomPanGestureActive, viewportSize) {
-        if (userZoom <= 1.25f || isZoomPanGestureActive || project.layers.size > 18 || viewportSize.width <= 0 || viewportSize.height <= 0) {
-            if (userZoom <= 1.05f) {
+        if (userZoom <= 1.25f || isZoomPanGestureActive || viewportSize.width <= 0 || viewportSize.height <= 0) {
+            if (userZoom <= 1.25f) {
                 zoomedStaticBitmap = null
                 zoomedStaticRect = null
-                zoomedStaticKey = null
+                zoomedStaticContentKey = null
+                zoomedStaticRevision = -1
+                zoomedStaticZoomPct = -1
             }
             return@LaunchedEffect
         }
         val renderProj = if (hideTracedId != null) {
             project.copy(layers = project.layers.map { if (it.id == hideTracedId) it.withCommon(isVisible = false) else it })
         } else project
+        if (CanvasRenderer.canRenderDirectVectorFast(renderProj)) {
+            zoomedStaticBitmap = null
+            zoomedStaticRect = null
+            zoomedStaticContentKey = null
+            return@LaunchedEffect
+        }
         val cwF = renderProj.canvasWidth.toFloat().coerceAtLeast(1f)
         val chF = renderProj.canvasHeight.toFloat().coerceAtLeast(1f)
         val totalScaleSnap = curTotalScale()
@@ -532,30 +576,36 @@ fun CanvasWorkspace(
             ((viewportSize.height.toFloat() - artOriginSnap.y) * invScale).coerceIn(0f, chF)
         )
         if (visRect.width() < 8f || visRect.height() < 8f) return@LaunchedEffect
-        val keySnap = listOf(renderContentKey, refinedZoomRevision, (userZoom * 100f).roundToInt())
+        val revSnap = refinedZoomRevision
+        val zoomPctSnap = (userZoom * 100f).roundToInt()
         val curZoom = userZoom
-        val built = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            val outW = (visRect.width() * totalScaleSnap).roundToInt().coerceIn(64, viewportSize.width.coerceAtMost(2048))
-            val outH = (visRect.height() * totalScaleSnap).roundToInt().coerceIn(64, viewportSize.height.coerceAtMost(2048))
+        val built = kotlinx.coroutines.withContext(DeviceTierManager.effectWorkerDispatcher) {
+            val tileMax = DeviceTierManager.maxTileEdgePx
+            val outW = (visRect.width() * totalScaleSnap).roundToInt().coerceIn(64, minOf(viewportSize.width, tileMax))
+            val outH = (visRect.height() * totalScaleSnap).roundToInt().coerceIn(64, minOf(viewportSize.height, tileMax))
             val bmp = AndroidBitmap.createBitmap(outW, outH, AndroidBitmap.Config.ARGB_8888)
             val c = android.graphics.Canvas(bmp)
             c.scale(outW / visRect.width().coerceAtLeast(1f), outH / visRect.height().coerceAtLeast(1f))
             c.translate(-visRect.left, -visRect.top)
-            val zoomMaxDim = (maxOf(renderProj.canvasWidth, renderProj.canvasHeight) * curZoom)
-                .roundToInt().coerceIn(BitmapUtils.MAX_PREVIEW_DIM, GpuTextureLimits.maxTextureSize.coerceAtMost(4096))
+            val zoomMaxDim = (maxOf(renderProj.canvasWidth, renderProj.canvasHeight) * curZoom * density.density)
+                .roundToInt().coerceIn(DeviceTierManager.maxTileEdgePx, DeviceTierManager.maxEffectEdgePx)
             CanvasRenderer.renderProject(
                 canvas = c,
                 state = renderProj,
                 bitmapMaxDim = zoomMaxDim,
                 synchronous = false,
                 viewportZoom = curZoom,
-                visibleCanvasRect = visRect
+                visibleCanvasRect = visRect,
+                displayDensity = density.density,
+                isZoomSettled = true
             )
             bmp
         }
         zoomedStaticBitmap = built
         zoomedStaticRect = visRect
-        zoomedStaticKey = keySnap
+        zoomedStaticContentKey = renderContentKey
+        zoomedStaticRevision = revSnap
+        zoomedStaticZoomPct = zoomPctSnap
     }
 
     val dragCacheContentKey = remember(
@@ -761,12 +811,7 @@ fun CanvasWorkspace(
         val safePanY = if (panDelta.y.isFinite()) panDelta.y else 0f
         val safeCentX = if (centroid.x.isFinite()) centroid.x else vpNow.width / 2f
         val safeCentY = if (centroid.y.isFinite()) centroid.y else vpNow.height / 2f
-        val newZoom = (oldZoom * safeFactor).coerceIn(1.0f, 8.0f)
-        if (newZoom <= 1.0f && safeFactor < 0.999f) {
-            userZoom = 1.0f
-            userPan = Offset.Zero
-            return
-        }
+        val newZoom = (oldZoom * safeFactor).coerceIn(0.25f, 16.0f)
         val ratio = if (oldZoom > 0.0001f) newZoom / oldZoom else 1f
         val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
         val focal = Offset(safeCentX - vpCenter.x, safeCentY - vpCenter.y)
@@ -777,14 +822,18 @@ fun CanvasWorkspace(
         val boundY = maxOf(vpNow.height * 0.25f, (scaledH - vpNow.height * 0.35f) * 0.5f + 48f)
 
         userZoom = newZoom
-        userPan = Offset(
-            x = ((userPan.x - focal.x) * ratio + focal.x + safePanX).coerceIn(-boundX, boundX),
-            y = ((userPan.y - focal.y) * ratio + focal.y + safePanY).coerceIn(-boundY, boundY)
-        )
+        userPan = if (newZoom <= 1.0f && abs(newZoom - 1.0f) < 0.03f && safePanX == 0f && safePanY == 0f) {
+            Offset.Zero
+        } else {
+            Offset(
+                x = ((userPan.x - focal.x) * ratio + focal.x + safePanX).coerceIn(-boundX, boundX),
+                y = ((userPan.y - focal.y) * ratio + focal.y + safePanY).coerceIn(-boundY, boundY)
+            )
+        }
     }
 
     fun animateZoomTo(targetZoom: Float, focalScreen: Offset? = null) {
-        val clamped = targetZoom.coerceIn(1.0f, 8.0f)
+        val clamped = targetZoom.coerceIn(0.25f, 16.0f)
         val vpNow = currentViewport
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         zoomAnimJob?.cancel()
@@ -1301,7 +1350,10 @@ fun CanvasWorkspace(
                         val candidates = ArrayList<Pair<ActiveHandle, Offset>>(7)
                         candidates.add(ActiveHandle.ROTATE to rotateHandlePt)
                         if (selected is TextLayer) {
-                            candidates.add(ActiveHandle.TEXT_FONT_SIZE to corners[3])
+                            val (cornerHandlePt, _) = computeOutwardCornerHandle(
+                                corners, 3, wScreen, hScreen, smallLayerWThreshPx, smallLayerHThreshPx, smallCornerOffsetPx
+                            )
+                            candidates.add(ActiveHandle.TEXT_FONT_SIZE to cornerHandlePt)
                             if (hScreen >= 20.dp.toPx()) {
                                 candidates.add(ActiveHandle.TEXT_BOX_WIDTH to rightMid)
                             }
@@ -1309,7 +1361,10 @@ fun CanvasWorkspace(
                                 candidates.add(ActiveHandle.TEXT_BOX_HEIGHT to bottomMid)
                             }
                         } else if (selected is ShapeLayer) {
-                            candidates.add(ActiveHandle.RESIZE_CORNER to corners[2])
+                            val (cornerHandlePt, _) = computeOutwardCornerHandle(
+                                corners, 2, wScreen, hScreen, smallLayerWThreshPx, smallLayerHThreshPx, smallCornerOffsetPx
+                            )
+                            candidates.add(ActiveHandle.RESIZE_CORNER to cornerHandlePt)
                             val edgeMin = 20.dp.toPx()
                             val crossMin = 14.dp.toPx()
                             if (wScreen >= edgeMin && hScreen >= crossMin) {
@@ -1321,7 +1376,10 @@ fun CanvasWorkspace(
                                 candidates.add(ActiveHandle.RESIZE_RIGHT to rightMid)
                             }
                         } else {
-                            candidates.add(ActiveHandle.RESIZE_CORNER to corners[2])
+                            val (cornerHandlePt, _) = computeOutwardCornerHandle(
+                                corners, 2, wScreen, hScreen, smallLayerWThreshPx, smallLayerHThreshPx, smallCornerOffsetPx
+                            )
+                            candidates.add(ActiveHandle.RESIZE_CORNER to cornerHandlePt)
                             val edgeMin = 28.dp.toPx()
                             val crossMin = 18.dp.toPx()
                             if (hScreen >= edgeMin && wScreen >= crossMin) {
@@ -1339,6 +1397,16 @@ fun CanvasWorkspace(
                             if (d <= bestDist) {
                                 bestDist = d
                                 bestHandle = hEnum
+                            }
+                        }
+                        // Body-drag priority: when touching the interior body of any small layer (text/icon/shape),
+                        // let MOVE win over edge/corner handles unless the finger is right on the handle dot.
+                        if (bestHandle != ActiveHandle.NONE && bestHandle != ActiveHandle.ROTATE) {
+                            val bodyCenter = Offset((corners[0].x + corners[2].x) * 0.5f, (corners[0].y + corners[2].y) * 0.5f)
+                            val distToCenter = hypot(downScreen.x - bodyCenter.x, downScreen.y - bodyCenter.y)
+                            val isSmallBox = hScreen < smallLayerHThreshPx || wScreen < smallLayerWThreshPx
+                            if (isSmallBox && distToCenter < bestDist && bestDist > 10.dp.toPx()) {
+                                bestHandle = ActiveHandle.NONE
                             }
                         }
                         if (bestHandle != ActiveHandle.NONE) {
@@ -1418,6 +1486,20 @@ fun CanvasWorkspace(
                     val startWidth = target?.width ?: 400f
                     val startShapeHeight = (target as? ShapeLayer)?.height ?: (target?.height ?: 100f)
                     val startShapeCornerPct = (target as? ShapeLayer)?.effectiveCornerRadiusPercent() ?: 0f
+                    val startBezierWidth = if (target is BezierLayer) (target.width * abs(target.scaleX)).coerceAtLeast(24f) else 24f
+                    val startBezierHeight = if (target is BezierLayer) (target.height * abs(target.scaleY)).coerceAtLeast(24f) else 24f
+                    val startBezierBoxCorners = if (target is BezierLayer) {
+                        val bhw = startBezierWidth * 0.5f
+                        val bhh = startBezierHeight * 0.5f
+                        val bRad = Math.toRadians(target.rotation.toDouble())
+                        val bCos = cos(bRad).toFloat()
+                        val bSin = sin(bRad).toFloat()
+                        fun bRot(lx: Float, ly: Float) = Offset(
+                            target.x + lx * bCos - ly * bSin,
+                            target.y + lx * bSin + ly * bCos
+                        )
+                        listOf(bRot(-bhw, -bhh), bRot(bhw, -bhh), bRot(bhw, bhh), bRot(-bhw, bhh))
+                    } else null
                     val startFontSize = (target as? TextLayer)?.fontSize ?: 84f
                     val startTextHeight = (target as? TextLayer)?.let {
                         maxOf(it.height, CanvasRenderer.measureTextLayerHeight(it))
@@ -1518,13 +1600,14 @@ fun CanvasWorkspace(
                     val cornerDiagVec: Offset
                     val cornerDiagLenSq: Float
                     val cornerStartTouchProj: Float
+                    val cornerSource = if (target is BezierLayer) startBezierBoxCorners else tightCornersCanvas
                     if (target != null && (mode == ActiveHandle.RESIZE_CORNER || mode == ActiveHandle.TEXT_FONT_SIZE) &&
-                        tightCornersCanvas != null && tightCornersCanvas.size == 4
+                        cornerSource != null && cornerSource.size == 4
                     ) {
                         val dragIdx = if (mode == ActiveHandle.TEXT_FONT_SIZE) 3 else 2
                         val ancIdx = (dragIdx + 2) % 4
-                        val anc = tightCornersCanvas[ancIdx]
-                        val drg = tightCornersCanvas[dragIdx]
+                        val anc = cornerSource[ancIdx]
+                        val drg = cornerSource[dragIdx]
                         val dVec = drg - anc
                         val dLenSq = (dVec.x * dVec.x + dVec.y * dVec.y).coerceAtLeast(16f)
                         val tVec = downCanvas - anc
@@ -1563,6 +1646,11 @@ fun CanvasWorkspace(
                     var prevPressedCount = 1
                     var smoothedPinchCentroid: Offset? = null
                     var skipTransitionFrames = 0
+                    val gestureStartMs = android.os.SystemClock.uptimeMillis()
+                    var twoFingerPanDist = 0f
+                    var prevSnappedV: Float? = null
+                    var prevSnappedH: Float? = null
+                    var prevCardinalSnap: Float? = null
 
                     try {
                     while (true) {
@@ -1576,18 +1664,14 @@ fun CanvasWorkspace(
                             prevPressedCount = pressedCount
                         }
 
-                        // Seamless 2-finger pinch-zoom & pan ONLY when Zoom Mode is ON; completely locked when OFF!
+                        // 2-finger guard: prevent accidental single-finger nudge when placing 2 fingers down!
+                        // When Zoom Mode is ON -> pinch-zoom & pan cleanly; when OFF -> support quick 2-finger Undo tap!
                         if (pressedCount >= 2) {
-                            if (!currentZoomMode) {
-                                event.changes.forEach { it.consume() }
-                                continue
-                            }
                             if (!multiTouchLocked) {
                                 multiTouchLocked = true
-                                isZoomPanGestureActive = true
-                                zoomAnimJob?.cancel()
+                                val quickSecondFinger = (android.os.SystemClock.uptimeMillis() - gestureStartMs) < 260L
                                 if (isDirectTransformMode && liveGestureLayerId != null) {
-                                    if (moved && target != null) {
+                                    if (moved && target != null && !quickSecondFinger) {
                                         if (mode == ActiveHandle.TEXT_FONT_SIZE && target is TextLayer) {
                                             val ratio = (abs(liveScaleX) / abs(startScaleX).coerceAtLeast(0.001f)).coerceAtLeast(0.03f)
                                             onCommitTextCornerResize(liveX, liveY, ratio, 1)
@@ -1599,6 +1683,8 @@ fun CanvasWorkspace(
                                             onUpdateTextBox(null, null, liveTextHeight)
                                         } else if (target is ShapeLayer && liveShapeWidth > 0f && liveShapeHeight > 0f) {
                                             onUpdateShapeGeometry(liveX, liveY, liveShapeWidth, liveShapeHeight, liveShapeCornerRadius, liveShapeCornerPct)
+                                        } else if (target is BezierLayer && liveBezierWidth > 0f && liveBezierHeight > 0f) {
+                                            onUpdateBezierGeometry(liveX, liveY, liveBezierWidth, liveBezierHeight, liveBezierScaleX, liveBezierScaleY)
                                         } else {
                                             onTransformLayer(liveX, liveY, liveScaleX, liveScaleY, liveRotation)
                                         }
@@ -1609,10 +1695,23 @@ fun CanvasWorkspace(
                                     liveTextHeight = 0f
                                     liveShapeWidth = 0f
                                     liveShapeHeight = 0f
+                                    liveBezierWidth = 0f
+                                    liveBezierHeight = 0f
                                     dragCache = null
                                     moved = false
+                                    snapVerticalPos = null
+                                    snapHorizontalPos = null
                                 }
                                 mode = ActiveHandle.NONE
+                                if (currentZoomMode) {
+                                    isZoomPanGestureActive = true
+                                    zoomAnimJob?.cancel()
+                                }
+                            }
+                            if (!currentZoomMode) {
+                                twoFingerPanDist += event.calculatePan().getDistance()
+                                event.changes.forEach { it.consume() }
+                                continue
                             }
                             if (skipTransitionFrames > 0) {
                                 skipTransitionFrames--
@@ -1665,6 +1764,11 @@ fun CanvasWorkspace(
                                     liveShapeHeight = if (isShapeEdge) startShapeHeight else 0f
                                     liveShapeCornerRadius = if (isShapeEdge) (target as ShapeLayer).effectiveCornerRadiusPx() else 0f
                                     liveShapeCornerPct = if (isShapeEdge) startShapeCornerPct else null
+                                    val isBezierResize = target is BezierLayer && (mode == ActiveHandle.RESIZE_CORNER || mode == ActiveHandle.RESIZE_RIGHT || mode == ActiveHandle.RESIZE_BOTTOM)
+                                    liveBezierWidth = if (isBezierResize) startBezierWidth else 0f
+                                    liveBezierHeight = if (isBezierResize) startBezierHeight else 0f
+                                    liveBezierScaleX = if (startScaleX < 0f) -1f else 1f
+                                    liveBezierScaleY = if (startScaleY < 0f) -1f else 1f
                                     liveGestureLayerId = target.id
                                     val warm = preparedDragCache
                                     if (warm != null && warm.layerId == target.id && warm.contentKey == dragCacheContentKey &&
@@ -1906,6 +2010,13 @@ fun CanvasWorkspace(
                                         lockedSnapV = null
                                         lockedSnapH = null
                                     }
+                                    if (gCfg.isHapticSnapEnabled) {
+                                        if ((snappedV != null && snappedV != prevSnappedV) || (snappedH != null && snappedH != prevSnappedH)) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                    prevSnappedV = snappedV
+                                    prevSnappedH = snappedH
                                     snapVerticalPos = snappedV
                                     snapHorizontalPos = snappedH
                                     if (liveGestureLayerId == target.id) {
@@ -1940,7 +2051,7 @@ fun CanvasWorkspace(
                                     val localDx = deltaCanvas.x * axisXx + deltaCanvas.y * axisXy
                                     val absSx = abs(startScaleX).coerceAtLeast(0.05f)
                                     val absSy = abs(startScaleY).coerceAtLeast(0.05f)
-                                    val minBoxW = maxOf(target.fontSize * 1.15f, 36f)
+                                    val minBoxW = maxOf(CanvasRenderer.measureMinWordWidth(target), target.fontSize * 1.4f, 48f)
                                     val nextW = (startWidth + localDx / absSx).coerceAtLeast(minBoxW)
                                     val nextH = CanvasRenderer.measureTextLayerHeight(target.copy(width = nextW))
                                     val shiftLocalX = (nextW - startWidth) * absSx * 0.5f
@@ -1997,7 +2108,27 @@ fun CanvasWorkspace(
                                         onUpdateTextBox(nextW, null, null)
                                     }
                                 }
-                                ActiveHandle.RESIZE_CORNER -> if (target != null && cornerAnchorCanvas != null) {
+                                ActiveHandle.RESIZE_CORNER -> if (target is BezierLayer && cornerAnchorCanvas != null) {
+                                    val curCanvas = toCanvas(curScreen)
+                                    val curVec = curCanvas - cornerAnchorCanvas
+                                    val curProj = (curVec.x * cornerDiagVec.x + curVec.y * cornerDiagVec.y) / cornerDiagLenSq
+                                    val minRatio = maxOf(24f / startBezierWidth.coerceAtLeast(24f), 24f / startBezierHeight.coerceAtLeast(24f))
+                                    val ratio = (curProj / cornerStartTouchProj).coerceIn(minRatio, 30f)
+                                    val nextW = (startBezierWidth * ratio).coerceAtLeast(24f)
+                                    val nextH = (startBezierHeight * ratio).coerceAtLeast(24f)
+                                    val effRatio = nextW / startBezierWidth.coerceAtLeast(24f)
+                                    val nextX = cornerAnchorCanvas.x + (startLayerX - cornerAnchorCanvas.x) * effRatio
+                                    val nextY = cornerAnchorCanvas.y + (startLayerY - cornerAnchorCanvas.y) * effRatio
+                                    val sgnX = if (startScaleX < 0f) -1f else 1f
+                                    val sgnY = if (startScaleY < 0f) -1f else 1f
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY
+                                        liveBezierWidth = nextW; liveBezierHeight = nextH
+                                        liveBezierScaleX = sgnX; liveBezierScaleY = sgnY
+                                    } else {
+                                        onUpdateBezierGeometry(nextX, nextY, nextW, nextH, sgnX, sgnY)
+                                    }
+                                } else if (target != null && cornerAnchorCanvas != null) {
                                     val curCanvas = toCanvas(curScreen)
                                     val curVec = curCanvas - cornerAnchorCanvas
                                     val curProj = (curVec.x * cornerDiagVec.x + curVec.y * cornerDiagVec.y) / cornerDiagLenSq
@@ -2055,6 +2186,22 @@ fun CanvasWorkspace(
                                         liveShapeCornerRadius = nextCR; liveShapeCornerPct = startShapeCornerPct
                                     } else {
                                         onUpdateShapeGeometry(nextX, nextY, nextW, startShapeHeight, nextCR, startShapeCornerPct)
+                                    }
+                                } else if (target is BezierLayer) {
+                                    val deltaCanvas = (curScreen - downScreen) / curScaleNow
+                                    val localDx = deltaCanvas.x * axisXx + deltaCanvas.y * axisXy
+                                    val nextW = (startBezierWidth + localDx).coerceAtLeast(24f)
+                                    val shiftLocalX = (nextW - startBezierWidth) * 0.5f
+                                    val nextX = startLayerX + axisXx * shiftLocalX
+                                    val nextY = startLayerY + axisXy * shiftLocalX
+                                    val sgnX = if (startScaleX < 0f) -1f else 1f
+                                    val sgnY = if (startScaleY < 0f) -1f else 1f
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY
+                                        liveBezierWidth = nextW; liveBezierHeight = startBezierHeight
+                                        liveBezierScaleX = sgnX; liveBezierScaleY = sgnY
+                                    } else {
+                                        onUpdateBezierGeometry(nextX, nextY, nextW, startBezierHeight, sgnX, sgnY)
                                     }
                                 } else if (target != null) {
                                     val deltaCanvas = (curScreen - downScreen) / curScaleNow
@@ -2137,6 +2284,22 @@ fun CanvasWorkspace(
                                     } else {
                                         onUpdateShapeGeometry(nextX, nextY, nextW, startShapeHeight, nextCR, startShapeCornerPct)
                                     }
+                                } else if (target is BezierLayer) {
+                                    val deltaCanvas = (curScreen - downScreen) / curScaleNow
+                                    val localDx = deltaCanvas.x * axisXx + deltaCanvas.y * axisXy
+                                    val nextW = (startBezierWidth + localDx).coerceAtLeast(24f)
+                                    val shiftLocalX = (nextW - startBezierWidth) * 0.5f
+                                    val nextX = startLayerX + axisXx * shiftLocalX
+                                    val nextY = startLayerY + axisXy * shiftLocalX
+                                    val sgnX = if (startScaleX < 0f) -1f else 1f
+                                    val sgnY = if (startScaleY < 0f) -1f else 1f
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY
+                                        liveBezierWidth = nextW; liveBezierHeight = startBezierHeight
+                                        liveBezierScaleX = sgnX; liveBezierScaleY = sgnY
+                                    } else {
+                                        onUpdateBezierGeometry(nextX, nextY, nextW, startBezierHeight, sgnX, sgnY)
+                                    }
                                 } else if (target != null) {
                                     val deltaCanvas = (curScreen - downScreen) / curScaleNow
                                     val localDx = -(deltaCanvas.x * axisXx + deltaCanvas.y * axisXy)
@@ -2217,6 +2380,22 @@ fun CanvasWorkspace(
                                         liveShapeCornerRadius = nextCR; liveShapeCornerPct = startShapeCornerPct
                                     } else {
                                         onUpdateShapeGeometry(nextX, nextY, startWidth, nextH, nextCR, startShapeCornerPct)
+                                    }
+                                } else if (target is BezierLayer) {
+                                    val deltaCanvas = (curScreen - downScreen) / curScaleNow
+                                    val localDy = deltaCanvas.x * axisYx + deltaCanvas.y * axisYy
+                                    val nextH = (startBezierHeight + localDy).coerceAtLeast(24f)
+                                    val shiftLocalY = (nextH - startBezierHeight) * 0.5f
+                                    val nextX = startLayerX + axisYx * shiftLocalY
+                                    val nextY = startLayerY + axisYy * shiftLocalY
+                                    val sgnX = if (startScaleX < 0f) -1f else 1f
+                                    val sgnY = if (startScaleY < 0f) -1f else 1f
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX; liveY = nextY
+                                        liveBezierWidth = startBezierWidth; liveBezierHeight = nextH
+                                        liveBezierScaleX = sgnX; liveBezierScaleY = sgnY
+                                    } else {
+                                        onUpdateBezierGeometry(nextX, nextY, startBezierWidth, nextH, sgnX, sgnY)
                                     }
                                 } else if (target != null) {
                                     val deltaCanvas = (curScreen - downScreen) / curScaleNow
@@ -2307,9 +2486,14 @@ fun CanvasWorkspace(
                                     val deltaDeg = curAngle - startPointerAngle
                                     var nextRot = (startRot + deltaDeg) % 360f
                                     val cardinals = floatArrayOf(-180f, -90f, 0f, 90f, 180f, 270f)
+                                    var snappedCard: Float? = null
                                     for (c in cardinals) {
-                                        if (abs(nextRot - c) < 2.2f) { nextRot = c; break }
+                                        if (abs(nextRot - c) < 2.2f) { nextRot = c; snappedCard = c; break }
                                     }
+                                    if (currentGridCfg.isHapticSnapEnabled && snappedCard != null && snappedCard != prevCardinalSnap) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    prevCardinalSnap = snappedCard
                                     val effDeltaRad = Math.toRadians((nextRot - startRot).toDouble())
                                     val dCos = cos(effDeltaRad).toFloat()
                                     val dSin = sin(effDeltaRad).toFloat()
@@ -2513,7 +2697,12 @@ fun CanvasWorkspace(
                         }
                     }
 
-                    if (mode == ActiveHandle.MASK_BRUSH_STROKE) {
+                    if (multiTouchLocked && !currentZoomMode) {
+                        val elapsed = android.os.SystemClock.uptimeMillis() - gestureStartMs
+                        if (elapsed < 280L && twoFingerPanDist < 14f) {
+                            currentTwoFingerUndo()
+                        }
+                    } else if (mode == ActiveHandle.MASK_BRUSH_STROKE) {
                         onPaintRasterMaskStroke(lastBrushNorm.x, lastBrushNorm.y, lastBrushNorm.x, lastBrushNorm.y, true)
                     } else if (mode == ActiveHandle.FILTER_BRUSH_STROKE) {
                         onPaintFilterBrushStroke(lastBrushNorm.x, lastBrushNorm.y, lastBrushNorm.x, lastBrushNorm.y, true)
@@ -2572,6 +2761,10 @@ fun CanvasWorkspace(
                             val committedShapeH = liveShapeHeight
                             val committedShapeCR = liveShapeCornerRadius
                             val committedShapeCRPct = liveShapeCornerPct
+                            val committedBezierW = liveBezierWidth
+                            val committedBezierH = liveBezierHeight
+                            val committedBezierSX = liveBezierScaleX
+                            val committedBezierSY = liveBezierScaleY
                             if (moved && target != null && liveGestureLayerId == target.id) {
                                 if (mode == ActiveHandle.TEXT_FONT_SIZE && target is TextLayer) {
                                     val ratio = (abs(liveScaleX) / abs(startScaleX).coerceAtLeast(0.001f)).coerceAtLeast(0.03f)
@@ -2584,6 +2777,8 @@ fun CanvasWorkspace(
                                     onUpdateTextBox(null, null, liveTextHeight)
                                 } else if (target is ShapeLayer && liveShapeWidth > 0f && liveShapeHeight > 0f) {
                                     onUpdateShapeGeometry(liveX, liveY, liveShapeWidth, liveShapeHeight, liveShapeCornerRadius, liveShapeCornerPct)
+                                } else if (target is BezierLayer && liveBezierWidth > 0f && liveBezierHeight > 0f) {
+                                    onUpdateBezierGeometry(liveX, liveY, liveBezierWidth, liveBezierHeight, liveBezierScaleX, liveBezierScaleY)
                                 } else {
                                     onTransformLayer(liveX, liveY, liveScaleX, liveScaleY, liveRotation)
                                 }
@@ -2596,6 +2791,8 @@ fun CanvasWorkspace(
                             liveTextHeight = 0f
                             liveShapeWidth = 0f
                             liveShapeHeight = 0f
+                            liveBezierWidth = 0f
+                            liveBezierHeight = 0f
                             dragCacheBuildJob?.cancel()
                             val activeCacheToDispose = dragCache
                             val prepCacheToDispose = preparedDragCache
@@ -2641,6 +2838,17 @@ fun CanvasWorkspace(
                                             cornerRadius = committedShapeCR, cornerRadiusPercent = committedShapeCRPct
                                         )
                                     )
+                                } else if (committedBezierW > 0f && committedBezierH > 0f && target is BezierLayer) {
+                                    CanvasRenderer.renderWithDragCacheLiveLayer(
+                                        sc,
+                                        proj,
+                                        activeCacheToDispose,
+                                        target.copy(
+                                            x = liveX, y = liveY,
+                                            width = committedBezierW, height = committedBezierH,
+                                            scaleX = committedBezierSX, scaleY = committedBezierSY
+                                        )
+                                    )
                                 } else {
                                     CanvasRenderer.renderWithDragCache(
                                         sc,
@@ -2676,8 +2884,13 @@ fun CanvasWorkspace(
                         livePerspNormPt = null
                     }
 
-                    val canDoubleTapText = target is TextLayer || (target is BezierLayer && target.textOnPathEnabled)
-                    val canDoubleTapPen = target is ShapeLayer || target is VectorLayer || (target is BezierLayer && !target.textOnPathEnabled)
+                    val canDoubleTapText = target is TextLayer ||
+                        (target is BezierLayer && (target.textOnPathEnabled || target.inShapeText.enabled)) ||
+                        (target is ShapeLayer && target.inShapeText.enabled) ||
+                        (target is ImageLayer && target.inShapeText.enabled)
+                    val canDoubleTapPen = (target is ShapeLayer && !target.inShapeText.enabled) ||
+                        target is VectorLayer ||
+                        (target is BezierLayer && !target.textOnPathEnabled && !target.inShapeText.enabled)
                     if (!moved && target != null && (canDoubleTapText || canDoubleTapPen) && mode == ActiveHandle.MOVE) {
                         val now = System.currentTimeMillis()
                         if (lastTapLayerId == target.id && (now - lastTapTime) < 380L) {
@@ -2798,7 +3011,7 @@ fun CanvasWorkspace(
                         width = liveShapeWidth, height = liveShapeHeight,
                         cornerRadius = liveShapeCornerRadius, cornerRadiusPercent = liveShapeCornerPct
                     )
-                    if (validDragCache != null && updatedShape != null) {
+                    if (validDragCache != null && updatedShape != null && updatedShape.flowGroupId == null) {
                         CanvasRenderer.renderWithDragCacheLiveLayer(
                             canvas = native,
                             state = project,
@@ -2809,6 +3022,28 @@ fun CanvasWorkspace(
                         val renderProject = project.copy(
                             layers = project.layers.map { l ->
                                 if (l.id == activeLiveId && updatedShape != null) updatedShape else l
+                            }
+                        )
+                        CanvasRenderer.renderProject(native, renderProject)
+                    }
+                } else if (activeLiveId != null && liveGestureLayerId != null && liveBezierWidth > 0f && liveBezierHeight > 0f) {
+                    val liveBezier = project.layers.firstOrNull { it.id == activeLiveId } as? BezierLayer
+                    val updatedBezier = liveBezier?.copy(
+                        x = effLiveX, y = effLiveY,
+                        width = liveBezierWidth, height = liveBezierHeight,
+                        scaleX = liveBezierScaleX, scaleY = liveBezierScaleY
+                    )
+                    if (validDragCache != null && updatedBezier != null && updatedBezier.flowGroupId == null) {
+                        CanvasRenderer.renderWithDragCacheLiveLayer(
+                            canvas = native,
+                            state = project,
+                            cache = validDragCache,
+                            liveLayer = updatedBezier
+                        )
+                    } else {
+                        val renderProject = project.copy(
+                            layers = project.layers.map { l ->
+                                if (l.id == activeLiveId && updatedBezier != null) updatedBezier else l
                             }
                         )
                         CanvasRenderer.renderProject(native, renderProject)
@@ -2846,9 +3081,33 @@ fun CanvasWorkspace(
                     val bmp = staticCanvasBitmap
                     val zBmp = zoomedStaticBitmap
                     val zRect = zoomedStaticRect
-                    val expectedZoomKey = listOf(renderContentKey, refinedZoomRevision, (userZoom * 100f).roundToInt())
-                    if (userZoom > 1.25f && !isZoomPanGestureActive && zBmp != null && !zBmp.isRecycled && zRect != null && zoomedStaticKey == expectedZoomKey) {
-                        GpuTextureLimits.drawTiledBitmap(native, zBmp, zRect, staticBlitPaint, scratchRect, scratchTileDstRectF)
+                    val curZoomPct = (userZoom * 100f).roundToInt()
+                    val isZoomTileValid = zBmp != null && !zBmp.isRecycled && zRect != null &&
+                        zoomedStaticContentKey == renderContentKey &&
+                        zoomedStaticRevision == refinedZoomRevision &&
+                        zoomedStaticZoomPct == curZoomPct
+                    val invTotalScale = 1f / totalScale.coerceAtLeast(0.01f)
+                    scratchRectF.set(
+                        ((-artboardOrigin.x) * invTotalScale).coerceIn(0f, project.canvasWidth.toFloat()),
+                        ((-artboardOrigin.y) * invTotalScale).coerceIn(0f, project.canvasHeight.toFloat()),
+                        ((viewportSize.width.toFloat() - artboardOrigin.x) * invTotalScale).coerceIn(0f, project.canvasWidth.toFloat()),
+                        ((viewportSize.height.toFloat() - artboardOrigin.y) * invTotalScale).coerceIn(0f, project.canvasHeight.toFloat())
+                    )
+                    if (!isZoomPanGestureActive && hideTracedId == null && CanvasRenderer.canRenderDirectVectorFast(project)) {
+                        val targetMaxDim = (maxOf(project.canvasWidth, project.canvasHeight) * userZoom * density.density)
+                            .roundToInt().coerceIn(DeviceTierManager.maxTileEdgePx, DeviceTierManager.maxEffectEdgePx)
+                        CanvasRenderer.renderProject(
+                            canvas = native,
+                            state = project,
+                            bitmapMaxDim = targetMaxDim,
+                            synchronous = false,
+                            viewportZoom = userZoom,
+                            visibleCanvasRect = scratchRectF,
+                            displayDensity = density.density,
+                            isZoomSettled = isZoomSettled
+                        )
+                    } else if (userZoom > 1.25f && !isZoomPanGestureActive && isZoomTileValid) {
+                        GpuTextureLimits.drawTiledBitmap(native, zBmp!!, zRect!!, staticBlitPaint, scratchRect, scratchTileDstRectF)
                     } else if (bmp != null && !bmp.isRecycled) {
                         scratchRectF.set(0f, 0f, project.canvasWidth.toFloat(), project.canvasHeight.toFloat())
                         GpuTextureLimits.drawTiledBitmap(native, bmp, scratchRectF, staticBlitPaint, scratchRect, scratchTileDstRectF)
@@ -2856,8 +3115,12 @@ fun CanvasWorkspace(
                         CanvasRenderer.renderProject(
                             canvas = native,
                             state = project,
-                            bitmapMaxDim = 1080,
-                            synchronous = false
+                            bitmapMaxDim = DeviceTierManager.maxEffectEdgePx,
+                            synchronous = false,
+                            viewportZoom = userZoom,
+                            visibleCanvasRect = scratchRectF,
+                            displayDensity = density.density,
+                            isZoomSettled = isZoomSettled
                         )
                     }
                 }
@@ -2947,7 +3210,6 @@ fun CanvasWorkspace(
             if (gridConfig.showPrintBleed) {
                 val bleedInsetX = (artboardScreenW * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
                 val bleedInsetY = (artboardScreenH * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
-                val bleedDash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                 drawRect(
                     color = Color(0xCCEF4444),
                     topLeft = Offset(artboardOrigin.x + bleedInsetX, artboardOrigin.y + bleedInsetY),
@@ -2955,7 +3217,7 @@ fun CanvasWorkspace(
                         (artboardScreenW - bleedInsetX * 2f).coerceAtLeast(8f),
                         (artboardScreenH - bleedInsetY * 2f).coerceAtLeast(8f)
                     ),
-                    style = Stroke(width = 1.1.dp.toPx(), pathEffect = bleedDash)
+                    style = Stroke(width = 1.1.dp.toPx(), pathEffect = bleedDashEffect)
                 )
             }
 
@@ -3029,6 +3291,12 @@ fun CanvasWorkspace(
                         x = effLiveX, y = effLiveY,
                         width = liveShapeWidth, height = liveShapeHeight,
                         cornerRadius = liveShapeCornerRadius, cornerRadiusPercent = liveShapeCornerPct
+                    )
+                } else if (rawSelected is BezierLayer && liveGestureLayerId != null && liveBezierWidth > 0f && liveBezierHeight > 0f) {
+                    rawSelected.copy(
+                        x = effLiveX, y = effLiveY,
+                        width = liveBezierWidth, height = liveBezierHeight,
+                        scaleX = liveBezierScaleX, scaleY = liveBezierScaleY
                     )
                 } else {
                     rawSelected.withTransform(effLiveX, effLiveY, effLiveScaleX, effLiveScaleY, effLiveRotation)
@@ -3335,7 +3603,7 @@ fun CanvasWorkspace(
                     val boxStyle = if (selected is ShapeLayer) {
                         Stroke(
                             width = borderStroke,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+                            pathEffect = shapeDashEffect
                         )
                     } else {
                         Stroke(width = borderStroke)
@@ -3347,7 +3615,7 @@ fun CanvasWorkspace(
                         style = if (selected is ShapeLayer) {
                             Stroke(
                                 width = borderStroke + 1.4.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+                                pathEffect = shapeDashEffect
                             )
                         } else {
                             Stroke(width = borderStroke + 1.4.dp.toPx())
@@ -3365,9 +3633,15 @@ fun CanvasWorkspace(
                         val circleR = 6.5.dp.toPx() // 13dp solid white circle handle
 
                         if (selected is TextLayer) {
+                            val (cornerPt, isOffset) = computeOutwardCornerHandle(
+                                corners, 3, wScreen, hScreen, smallLayerWThreshPx, smallLayerHThreshPx, smallCornerOffsetPx
+                            )
+                            if (isOffset) {
+                                drawLine(Color(0xAAFFFFFF), corners[3], cornerPt, strokeWidth = 1.1.dp.toPx())
+                            }
                             // Exact PixelLab Text Selection: Bottom-Left white circle (Scale) + Right vertical white pill (Wrap Width)
-                            drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = corners[3])
-                            drawCircle(Color.White, radius = circleR, center = corners[3])
+                            drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = cornerPt)
+                            drawCircle(Color.White, radius = circleR, center = cornerPt)
 
                             if (hScreen >= 20.dp.toPx()) {
                                 val vEdge = corners[2] - corners[1]
@@ -3399,9 +3673,15 @@ fun CanvasWorkspace(
                                 drawLine(Color.White, Offset(ovC.x, ovC.y - pArm), Offset(ovC.x, ovC.y + pArm), 1.6.dp.toPx())
                             }
                         } else if (selected is ShapeLayer) {
+                            val (cornerPt, isOffset) = computeOutwardCornerHandle(
+                                corners, 2, wScreen, hScreen, smallLayerWThreshPx, smallLayerHThreshPx, smallCornerOffsetPx
+                            )
+                            if (isOffset) {
+                                drawLine(Color(0xAAFFFFFF), corners[2], cornerPt, strokeWidth = 1.1.dp.toPx())
+                            }
                             // PixelLab-Exact Shape Selection: Bottom-Right corner circle + 4 distinct edge-midpoint circular drag handles
-                            drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = corners[2])
-                            drawCircle(Color.White, radius = circleR, center = corners[2])
+                            drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = cornerPt)
+                            drawCircle(Color.White, radius = circleR, center = cornerPt)
 
                             val edgeMin = 20.dp.toPx()
                             val crossMin = 14.dp.toPx()
@@ -3419,9 +3699,15 @@ fun CanvasWorkspace(
                                 }
                             }
                         } else {
+                            val (cornerPt, isOffset) = computeOutwardCornerHandle(
+                                corners, 2, wScreen, hScreen, smallLayerWThreshPx, smallLayerHThreshPx, smallCornerOffsetPx
+                            )
+                            if (isOffset) {
+                                drawLine(Color(0xAAFFFFFF), corners[2], cornerPt, strokeWidth = 1.1.dp.toPx())
+                            }
                             // Exact PixelLab Image Selection: Bottom-Right white circle (Scale) + Right & Bottom pills (Stretch)
-                            drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = corners[2])
-                            drawCircle(Color.White, radius = circleR, center = corners[2])
+                            drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = cornerPt)
+                            drawCircle(Color.White, radius = circleR, center = cornerPt)
 
                             val edgeMin = 44.dp.toPx()
                             val crossMin = 24.dp.toPx()
@@ -3450,15 +3736,16 @@ fun CanvasWorkspace(
                         // 3. Bottom-center curved rotate arc (◡) neatly anchored outward from bottom edge
                         val (rotCenter, outAngleDeg) = computeBottomCenterRotateHandle(corners, topMid, bottomMid, rotateArcOffsetPx)
                         val arcR = 9.5.dp.toPx()
-                        val arcRect = Rect(rotCenter.x - arcR, rotCenter.y - arcR, rotCenter.x + arcR, rotCenter.y + arcR)
                         val arcStart = outAngleDeg - 70f
+                        val arcTopLeft = Offset(rotCenter.x - arcR, rotCenter.y - arcR)
+                        val arcSize = Size(arcR * 2f, arcR * 2f)
                         drawArc(
                             color = Color(0x99000000),
                             startAngle = arcStart,
                             sweepAngle = 140f,
                             useCenter = false,
-                            topLeft = arcRect.topLeft,
-                            size = arcRect.size,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
                             style = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round)
                         )
                         drawArc(
@@ -3466,10 +3753,59 @@ fun CanvasWorkspace(
                             startAngle = arcStart,
                             sweepAngle = 140f,
                             useCenter = false,
-                            topLeft = arcRect.topLeft,
-                            size = arcRect.size,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
                             style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
                         )
+                    }
+
+                    // Linked Multi-Shape Flow Chain Badges (1, 2, 3) & Connector Lines (hidden during export!)
+                    val selFlowId = org.lumalab.app.engine.TextWrapEngine.flowGroupIdOf(selected)
+                    if (!selFlowId.isNullOrBlank()) {
+                        val chainFrames = org.lumalab.app.engine.TextWrapEngine.resolveLinkedChain(project.layers, selFlowId)
+                        if (chainFrames.isNotEmpty()) {
+                            val badgeR = 8.dp.toPx()
+                            val chainCenters = chainFrames.map { f ->
+                                val liveF = if (f.id == selected.id) selected else f
+                                canvasToScreen(Offset(liveF.x, liveF.y))
+                            }
+                            for (i in 0 until chainCenters.lastIndex) {
+                                drawLine(
+                                    color = Color(0x88FFFFFF),
+                                    start = chainCenters[i],
+                                    end = chainCenters[i + 1],
+                                    strokeWidth = 1.1.dp.toPx(),
+                                    pathEffect = linkDashEffect
+                                )
+                            }
+                            chainFrames.forEachIndexed { idx, f ->
+                                val liveF = if (f.id == selected.id) selected else f
+                                val fc = computeLayerScreenCorners(liveF) { canvasToScreen(it) }
+                                val badgePos = fc[0]
+                                drawCircle(Color(0xFF262626), radius = badgeR, center = badgePos)
+                                drawCircle(Color.White, radius = badgeR, center = badgePos, style = Stroke(1.2.dp.toPx()))
+                                drawIntoCanvas { c ->
+                                    val tp = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                        color = android.graphics.Color.WHITE
+                                        textSize = 9.sp.toPx()
+                                        textAlign = AndroidPaint.Align.CENTER
+                                        isFakeBoldText = true
+                                    }
+                                    val fm = tp.fontMetrics
+                                    val ty = badgePos.y - (fm.ascent + fm.descent) * 0.5f
+                                    c.nativeCanvas.drawText("${idx + 1}", badgePos.x, ty, tp)
+                                }
+                                if (idx == chainFrames.lastIndex && org.lumalab.app.engine.TextWrapEngine.isLayerOverflowing(liveF.id)) {
+                                    val ovC = fc[2]
+                                    val ovR = 6.5.dp.toPx()
+                                    drawCircle(Color(0xFFEF4444), radius = ovR, center = ovC)
+                                    drawCircle(Color.White, radius = ovR, center = ovC, style = Stroke(1.2.dp.toPx()))
+                                    val arm = 3.dp.toPx()
+                                    drawLine(Color.White, Offset(ovC.x - arm, ovC.y), Offset(ovC.x + arm, ovC.y), 1.5.dp.toPx())
+                                    drawLine(Color.White, Offset(ovC.x, ovC.y - arm), Offset(ovC.x, ovC.y + arm), 1.5.dp.toPx())
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3524,21 +3860,6 @@ fun CanvasWorkspace(
             }
 
             // 6. Photoshop Graduated Rulers along top & left edges
-            if (gridConfig.showPrintBleed) {
-                val bleedInsetX = (artboardScreenW * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
-                val bleedInsetY = (artboardScreenH * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
-                val bleedDash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                drawRect(
-                    color = Color(0xCCEF4444),
-                    topLeft = Offset(artboardOrigin.x + bleedInsetX, artboardOrigin.y + bleedInsetY),
-                    size = Size(
-                        (artboardScreenW - bleedInsetX * 2f).coerceAtLeast(8f),
-                        (artboardScreenH - bleedInsetY * 2f).coerceAtLeast(8f)
-                    ),
-                    style = Stroke(width = 1.1.dp.toPx(), pathEffect = bleedDash)
-                )
-            }
-
             if (isRulerEnabled) {
                 drawPhotoshopRulers(
                     rulerThickPx = rulerThickPx,
@@ -3765,14 +4086,14 @@ fun CanvasWorkspace(
                         modifier = Modifier
                             .size(20.dp)
                             .clip(CircleShape)
-                            .background(if (gridConfig.isMagnetSnapEnabled) Color(0xFF162B4D) else Color.Transparent)
+                            .background(if (gridConfig.isMagnetSnapEnabled) Color(0xFF262626) else Color.Transparent)
                             .clickable(onClick = onToggleMagnetSnap),
                         contentAlignment = Alignment.Center
                     ) {
                         org.lumalab.app.ui.icons.PixelLabIcon(
                             resId = org.lumalab.app.R.drawable.pl_magnet_24,
                             contentDescription = "Snap",
-                            tint = if (gridConfig.isMagnetSnapEnabled) LumaColors.AccentBlue else Color(0xFF94A3B8),
+                            tint = if (gridConfig.isMagnetSnapEnabled) Color.White else Color(0xFF94A3B8),
                             modifier = Modifier.size(13.dp)
                         )
                     }
@@ -4055,6 +4376,24 @@ private fun DrawScope.drawPhotoshopRulers(
         }
         uy += vMinor
     }
+}
+
+private fun computeOutwardCornerHandle(
+    corners: List<Offset>,
+    cornerIdx: Int,
+    wScreen: Float,
+    hScreen: Float,
+    smallWThresh: Float,
+    smallHThresh: Float,
+    outOffsetPx: Float
+): Pair<Offset, Boolean> {
+    val corner = corners[cornerIdx]
+    if (wScreen >= smallWThresh && hScreen >= smallHThresh) return corner to false
+    val center = Offset((corners[0].x + corners[2].x) * 0.5f, (corners[0].y + corners[2].y) * 0.5f)
+    val dx = corner.x - center.x
+    val dy = corner.y - center.y
+    val len = hypot(dx, dy).coerceAtLeast(1f)
+    return Offset(corner.x + (dx / len) * outOffsetPx, corner.y + (dy / len) * outOffsetPx) to true
 }
 
 private fun computePixelLabLayerCanvasCorners(layer: CanvasLayer): List<Offset> {

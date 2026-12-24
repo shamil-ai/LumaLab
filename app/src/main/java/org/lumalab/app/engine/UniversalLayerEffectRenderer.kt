@@ -28,13 +28,8 @@ object UniversalLayerEffectRenderer {
         val visualHash: Int
     )
 
-    private val maxCacheKb: Int by lazy {
-        val maxMemKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt().coerceAtLeast(16 * 1024)
-        minOf(maxMemKb / 8, 64 * 1024).coerceAtLeast(8 * 1024)
-    }
-
     private val effectCache: LruCache<EffectCacheKey, Bitmap> by lazy {
-        object : LruCache<EffectCacheKey, Bitmap>(maxCacheKb) {
+        object : LruCache<EffectCacheKey, Bitmap>(DeviceTierManager.effectCacheCapKb) {
             override fun sizeOf(key: EffectCacheKey, value: Bitmap): Int =
                 (value.allocationByteCount / 1024).coerceAtLeast(1)
         }
@@ -49,7 +44,7 @@ object UniversalLayerEffectRenderer {
     private val staleByLayerId = ConcurrentHashMap<String, Bitmap>()
     private val pendingKeys = ConcurrentHashMap<EffectCacheKey, Boolean>()
     private val jobsByLayerId = ConcurrentHashMap<String, Job>()
-    private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val workerScope = CoroutineScope(SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
 
     fun onTrimMemory(level: Int = ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
@@ -136,10 +131,10 @@ object UniversalLayerEffectRenderer {
         val hw = w / 2f
         val hh = h / 2f
 
-        val cap = if (synchronous) bitmapMaxDim.coerceIn(128, 4096) else minOf(bitmapMaxDim, 1024).coerceIn(128, 1024)
-        val scale = minOf(1f, cap.toFloat() / maxOf(w, h))
-        val bw = (w * scale).roundToInt().coerceIn(32, cap)
-        val bh = (h * scale).roundToInt().coerceIn(32, cap)
+        val tierCap = if (synchronous) bitmapMaxDim.coerceIn(128, 4096) else minOf(bitmapMaxDim, DeviceTierManager.maxEffectEdgePx).coerceIn(128, DeviceTierManager.maxEffectEdgePx)
+        val scale = minOf(tierCap.toFloat() / maxOf(w, h), if (synchronous) 4f else 4f).coerceAtLeast(0.15f)
+        val bw = (w * scale).roundToInt().coerceIn(32, tierCap)
+        val bh = (h * scale).roundToInt().coerceIn(32, tierCap)
 
         val key = buildVisualCacheKey(layer, bw, bh)
         val scratch = scratchObjs.get() ?: ScratchRenderObjs()

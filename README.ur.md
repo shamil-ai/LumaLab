@@ -34,7 +34,7 @@
 </div>
 
 > [!TIP]
-> **انسٹال کرنے کے لیے تیار ہیں؟** `LumaLab-v1.0.8.apk` ڈاؤن لوڈ کرنے اور `checksums.sha256` سے تصدیق کرنے کے لیے براہِ راست [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) پر جائیں۔
+> **انسٹال کرنے کے لیے تیار ہیں؟** `LumaLab-v1.0.12.apk` ڈاؤن لوڈ کرنے اور `checksums.sha256` سے تصدیق کرنے کے لیے براہِ راست [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) پر جائیں۔
 
 ---
 
@@ -45,7 +45,7 @@
 زیادہ تر موبائل ڈیزائن ایپس پروفیشنل ٹائپوگرافی، ویکٹر پاتھس اور لیئرڈ ایکسپورٹ کو سبسکرپشنز، صرف کلاؤڈ پروسیسنگ یا پریشان کن واٹر مارکس کے پیچھے بند کر دیتی ہیں۔ **LumaLab** ان تخلیق کاروں کے لیے بنایا گیا ہے جو براہِ راست اینڈرائیڈ پر ڈیسک ٹاپ جیسی درستگی چاہتے ہیں:
 
 - **100% آف لائن فرسٹ اسٹوڈیو:** ملٹی لیئر کینواس رینڈرنگ، OpenCV ایڈجسٹمنٹس، ML Kit سیگمینٹیشن، SVG ویکٹرائزیشن اور Tesseract OCR سب کچھ آپ کے اپنے ڈیوائس پر مقامی طور پر چلتا ہے—نہ لازمی انٹرنیٹ کی ضرورت اور نہ ہی زبردستی کلاؤڈ اپ لوڈ۔
-- **بغیر واٹر مارک اور بغیر پے وال:** ہائی ریزولیوشن `PNG`، `JPEG`، `WEBP`، `PDF` (بشمول `DeviceCMYK`)، `SVG`، `EPS`، `AI`، `PSD`، `PSB`، `MP4` اور `.plp` / `.lb` پروجیکٹس کو بالکل صاف ایکسپورٹ کریں۔
+- **بغیر واٹر مارک اور بغیر پے وال:** ہائی ریزولیوشن `PNG`، `JPEG`، `WEBP`، `PDF` (بشمول `DeviceCMYK`)، `SVG`، `EPS`، `AI`، `PSD`، `PSB` اور `.plp` / `.lb` پروجیکٹس کو بالکل صاف ایکسپورٹ کریں۔
 - **رسم الخط کا احترام کرنے والی ٹائپوگرافی:** **ملیالم**، **عربی/اردو (RTL)**، **انڈک** اور **لاطینی** رسم الخط کے لیے خاص طور پر تیار کردہ لائن بریکنگ اور شیپنگ—نہ ٹوٹے ہوئے حروف اور نہ بکھری ہوئی علامات۔
 
 ---
@@ -53,8 +53,12 @@
 <a name="features"></a>
 ## اہم خصوصیات
 
-- **یونیفائیڈ v1.0.7 اپ ڈیٹ اور 60fps اسموھنس:** تمام 713 اصل ملیالم ٹائپوگرافی اثاثے اور سینٹرڈ آئیکنز بحال، `My` ٹیب میں ملٹی سلیکٹ PNG/SVG امپورٹ، منیمل باٹم ٹول بار (`Auto Remove BG` ایریزر ڈراؤر میں، `Clip Mask` لیئر ڈراؤر میں، اور `4K Upscale` و `Animation -> MP4` براہِ راست **+ AI** کمانڈ سے) اور 60fps ڈائریکٹ GPU فاسٹ پاتھ۔
-- **الٹیمیٹ پرو اپ گریڈ (`v1.0.6`):** پوسٹر بیک گراؤنڈ لائبریری اور صاف BG ایکسٹریکٹر، تمام بصری لیئرز پر یونیورسل فلٹرز، 4K ٹائلڈ اپ اسکیلر، آف لائن 1-ٹیپ BG ریموور، ویکٹر QR و UPI جنریٹر، برانڈ کٹ، کلر پیلیٹ ایکسٹریکٹر، ٹیکسٹ-ٹو-پاتھ و کرو ٹیکسٹ پری سیٹس، بلک CSV PDF جنریٹر، سمارٹ PDF سائز ٹارگٹس + 3mm پرنٹ بلیڈ، 4 ماک اپ پری ویوز، آٹو سیو کریش ریکوری، میجک ری سائز، ٹیمپلیٹ اسٹور اور H.264 MP4 اینیمیشن ایکسپورٹ۔
+- **v1.0.12 پروڈکشن ریلیز:** سینٹرڈ `#000000` لانچ انٹرو ویڈیو (`1.42x` پورٹریٹ اسکیل بوسٹ)، مکمل طور پر نیا Eraser اسٹوڈیو (`Smart Edge Lock`، `Logo / Solid BG` | `Auto Subject`، 8 واضح مونوکروم آئیکنز)، Agentic `+ AI` (`gemini-4-hydrogen` اور `gemini-nano-banana-3` + 16 ڈائریکٹ ٹولز و `Undo AI Edit`)، اور `25%–1600%` الٹرا شارپ زوم۔
+- **v1.0.11 یونیورسل آل ڈیوائس انجن:** بغیر اسٹال `DeviceTierManager` اور مکمل `onTrimMemory`، `25%–1600%` ویکٹر-شارپ زوم، `120ms` viewport-tiled 3D/Emboss اور EXIF-درست `BitmapRegionDecoder`، زیرو-ریکمپوزیشن زوم، `44dp–48dp` ٹچ ٹارگٹس اور ڈسپلے کٹ آؤٹ سیف ایریا سپورٹ۔
+- **v1.0.10 اپ ڈیٹ:** مکمل طور پر نیا Eraser اسٹوڈیو (`Smart Edge Lock`، `Logo / Solid BG` | `Auto Subject`، `Dark -> Light -> Red Mask`، 8 واضح مونوکروم آئیکنز)؛ `gemini-4-hydrogen` اور `gemini-nano-banana-3` کے ساتھ Agentic `+ AI` (16 ڈائریکٹ کینواس ٹولز + `Undo AI Edit`)؛ اور ہر ڈیوائس پر 25%–1600% الٹرا شارپ زوم و 60–120fps کے لیے `DeviceTierManager`.
+- **v1.0.9 اپ ڈیٹ:** میوٹڈ `#000000` لانچ انٹرو ویڈیو اسپلیش (`logo_animation.mp4`)، لنکڈ شیپ ٹیکسٹ فریمز (`text frame` + `1→2→3` + `In / Out`)، `Text on Path` ری سائز فکس، 3D میٹریل ڈریگ اور ہائی-DPI کینواس کوالٹی، اور ماک اپ و ویڈیو/MP4 آپشنز ہٹائے گئے۔
+- **یونیفائیڈ v1.0.7 اپ ڈیٹ اور 60fps اسموھنس:** تمام 713 اصل ملیالم ٹائپوگرافی اثاثے اور سینٹرڈ آئیکنز بحال، `My` ٹیب میں ملٹی سلیکٹ PNG/SVG امپورٹ، منیمل باٹم ٹول بار (`Auto Remove BG` ایریزر ڈراؤر میں، `Clip Mask` لیئر ڈراؤر میں، اور `4K Upscale` براہِ راست **+ AI** کمانڈ سے) اور 60fps ڈائریکٹ GPU فاسٹ پاتھ۔
+- **الٹیمیٹ پرو اپ گریڈ (`v1.0.6`):** پوسٹر بیک گراؤنڈ لائبریری اور صاف BG ایکسٹریکٹر، تمام بصری لیئرز پر یونیورسل فلٹرز، 4K ٹائلڈ اپ اسکیلر، آف لائن 1-ٹیپ BG ریموور، ویکٹر QR و UPI جنریٹر، برانڈ کٹ، کلر پیلیٹ ایکسٹریکٹر، ٹیکسٹ-ٹو-پاتھ و کرو ٹیکسٹ پری سیٹس، بلک CSV PDF جنریٹر، سمارٹ PDF سائز ٹارگٹس + 3mm پرنٹ بلیڈ، آٹو سیو کریش ریکوری، میجک ری سائز، ٹیمپلیٹ اسٹور۔
 
 - **لیئر فولڈر باکس، Play Store اسمارٹ اپڈیٹر، PDF لنکس اور 60fps انجن (`v1.0.4`):** `Select (N)` بار میں **Folder** بٹن (`Create New Folder` / `Add to Folder`)، واضح نیلے چیک باکسز، حقیقی گروپ تھمب نیلز اور `▸`/`▾` فولڈر ایکسپینڈ، تمام لیئرز پر کلک ایبل `link` ٹول اور حقیقی PDF `/Link` ایکسپورٹ، لیئر تبدیل کرنے پر Persistent Active Tool، `Update Now (size)` / `Later` ڈائیلاگ اور براہِ راست WhatsApp سپورٹ (`+91 6238986403`)۔
 - **ملٹی فارمیٹ پروجیکٹ براؤزر:** فارمیٹ فلٹر ٹیبز اور تیز رفتار `RGB_565` تھمب نیل کیشنگ کے ساتھ `.lb`، `.plp`، `.psd`، `.psb`، `.ai`، `.eps` اور `.svg` فائلوں کو سپورٹ کرنے والا یکجا ورک اسپیس براؤزر۔
@@ -138,25 +142,25 @@ flowchart TD
 ## آغاز اور ڈاؤن لوڈ
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.8%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.12%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 ریلیز اثاثے (`v1.0.4`)
+### 📦 ریلیز اثاثے (`v1.0.12`)
 
 | فائل | سائز | براہِ راست ڈاؤن لوڈ |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.4.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk) |
+| 📱 **`LumaLab-v1.0.12.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk) |
 | ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1`) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.4.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.4.tar.gz) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ڈاؤن لوڈ کریں](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.tar.gz) |
 
 > **مدد یا نئی اپ ڈیٹس کے لیے رابطہ کریں:** **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403))
 
 1. GitHub پر [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) سیکشن کھولیں۔
-2. **`LumaLab-v1.0.4.apk`** ڈاؤن لوڈ کریں (اور فائل کی درستگی کی تصدیق کے لیے اختیاری طور پر `checksums.sha256` ڈاؤن لوڈ کریں)۔
+2. **`LumaLab-v1.0.12.apk`** ڈاؤن لوڈ کریں (اور فائل کی درستگی کی تصدیق کے لیے اختیاری طور پر `checksums.sha256` ڈاؤن لوڈ کریں)۔
 3. چیک سم کی تصدیق کریں (اختیاری):
 
 </div>
@@ -167,7 +171,7 @@ sha256sum -c checksums.sha256
 
 <div dir="rtl">
 
-4. اپنے اینڈرائیڈ (`arm64-v8a`) ڈیوائس پر `LumaLab-v1.0.4.apk` انسٹال کریں۔
+4. اپنے اینڈرائیڈ (`arm64-v8a`) ڈیوائس پر `LumaLab-v1.0.12.apk` انسٹال کریں۔
 5. *(اختیاری)* `LumaLab/` کے تحت موجودہ `.plp`، `.psd`، `.ai`، `.svg` پروجیکٹس اور کسٹم فونٹس براؤز کرنے کے لیے پوچھے جانے پر ایپ کے اندر **All Files Access** کی اجازت دیں۔
 
 ---
@@ -181,7 +185,7 @@ sha256sum -c checksums.sha256
 | **آف لائن OCR (`tessdata`)** | آف لائن ٹیکسٹ پہچان کے لیے تربیت یافتہ لسانی ڈیٹا | ~11 MB |
 | **3D، اسٹیکرز اور پرو اوورلیز** | 2048px فریمز، ڈیوائیڈرز، فلیئرز، ہاف ٹونز، لائٹ لیکس، 3D میٹریلز، ٹیکسٹ اسٹائلز اور تھمب نیلز | ~30 MB |
 | **اسٹوڈیو بیک گراؤنڈز اور پری سیٹس** | لاس لیس ڈتھرڈ اسٹوڈیو بیک ڈراپس اور اسٹارٹر `.lb` ٹیمپلیٹس | ~5 MB |
-| **کل ڈیبگ APK / انسٹال شدہ** | پیکجڈ `LumaLab-v1.0.4.apk` / ڈیوائس پر انسٹال ہونے کے بعد حجم | **~165 MB APK / ~210 MB انسٹال شدہ** |
+| **کل ڈیبگ APK / انسٹال شدہ** | پیکجڈ `LumaLab-v1.0.12.apk` / ڈیوائس پر انسٹال ہونے کے بعد حجم | **~165 MB APK / ~210 MB انسٹال شدہ** |
 
 ---
 

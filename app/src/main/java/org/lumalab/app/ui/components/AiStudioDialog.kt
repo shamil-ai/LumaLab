@@ -80,7 +80,8 @@ fun AiStudioDialog(
     onInsertVectorIcon: (DesignerVectorIcon) -> Unit = {},
     onAddTextFromAi: (String) -> Unit = {},
     onApply4KToCanvas: (String, String?) -> Unit = { _, _ -> },
-    onDownload4K: (String) -> Unit = {}
+    onDownload4K: (String) -> Unit = {},
+    onUndoAiEdit: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -135,6 +136,8 @@ fun AiStudioDialog(
     var localRefreshKey by remember { mutableIntStateOf(0) }
     var diagRunning by remember { mutableStateOf(false) }
     var diagResults by remember { mutableStateOf<List<AiHealthCheckItem>>(emptyList()) }
+    var geminiTesting by remember { mutableStateOf(false) }
+    var geminiReport by remember { mutableStateOf<GeminiConnectionReport?>(null) }
 
     var showBackConfirm by remember { mutableStateOf(false) }
 
@@ -186,15 +189,15 @@ fun AiStudioDialog(
             .onFailure { Toast.makeText(ctx, url, Toast.LENGTH_LONG).show() }
     }
 
-    val bgBlack = Color(0xFF000000)
-    val bgSheet = Color(0xFF08090D)
-    val bgSurface = Color(0xFF13151B)
-    val bgComposer = Color(0xFF1A1C23)
-    val bgUserBubble = Color(0xFF20232D)
-    val borderSubtle = Color(0xFF282C38)
-    val geminiBlue = Color(0xFF4285F4)
-    val geminiCyan = Color(0xFF7CB2FF)
-    val mutedText = Color(0xFF8E94A4)
+    val bgBlack = Color(0xFF0E0E0E)
+    val bgSheet = Color(0xFF141414)
+    val bgSurface = Color(0xFF1C1C1C)
+    val bgComposer = Color(0xFF1F1F1F)
+    val bgUserBubble = Color(0xFF262626)
+    val borderSubtle = Color(0xFF3D3D3D)
+    val geminiBlue = Color(0xFF262626)
+    val geminiCyan = Color(0xFFE5E5E5)
+    val mutedText = Color(0xFF9E9E9E)
 
     // IMPORTANT: Outer Box has NO clickable modifier when half-screen,
     // so touches on the canvas ABOVE the sheet pass straight through to select images/layers!
@@ -537,22 +540,22 @@ fun AiStudioDialog(
                                     if (cfg.provider.needsKey) {
                                         Row(
                                             modifier = Modifier
-                                                .fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF101B2E))
-                                                .border(1.dp, Color(0xFF1E3A63), RoundedCornerShape(12.dp))
+                                                .fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1C1C1C))
+                                                .border(1.dp, borderSubtle, RoundedCornerShape(12.dp))
                                                 .clickable { openUrl(cfg.provider.apiKeyUrl) }
                                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text("Get ${cfg.provider.displayName} API Key", color = geminiCyan, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                                Text("Get ${cfg.provider.displayName} API Key", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                                 Text(cfg.provider.apiKeyUrl, color = mutedText, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
-                                            Box(modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(geminiBlue).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                            Box(modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF262626)).border(1.dp, Color(0xFF737373), RoundedCornerShape(16.dp)).padding(horizontal = 10.dp, vertical = 5.dp)) {
                                                 Text("Get API ↗", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
 
-                                        Text("Select Model", color = Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Select Model", color = Color(0xFFE5E5E5), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             cfg.provider.models.forEach { m ->
                                                 val active = cfg.model == m
@@ -568,16 +571,63 @@ fun AiStudioDialog(
                                         }
 
                                         GeminiDarkField("API Key (${cfg.provider.displayName})", cfg.apiKey, "Paste API key...") { cfg = cfg.copy(apiKey = it) }
+                                        GeminiDarkField("Custom Model ID (Override)", cfg.model, cfg.provider.defaultModel) { cfg = cfg.copy(model = it) }
                                         if (cfg.provider == AiProvider.CUSTOM) {
-                                            GeminiDarkField("Custom Model ID", cfg.model, "gpt-4o-mini") { cfg = cfg.copy(model = it) }
                                             GeminiDarkField("Custom Endpoint URL", cfg.customBaseUrl, "https://api.openai.com/v1/chat/completions") { cfg = cfg.copy(customBaseUrl = it) }
                                         }
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(geminiBlue)
-                                                .clickable { AiStudioEngine.saveConfig(ctx, cfg); Toast.makeText(ctx, "Saved ${cfg.provider.displayName}!", Toast.LENGTH_SHORT).show() }
-                                                .padding(vertical = 12.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) { Text("Save Active API Key", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(
+                                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF262626))
+                                                    .border(1.dp, Color(0xFF737373), RoundedCornerShape(12.dp))
+                                                    .clickable { AiStudioEngine.saveConfig(ctx, cfg); Toast.makeText(ctx, "Saved ${cfg.provider.displayName}!", Toast.LENGTH_SHORT).show() }
+                                                    .padding(vertical = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) { Text("Save Key", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
+
+                                            if (cfg.provider == AiProvider.GEMINI) {
+                                                Box(
+                                                    modifier = Modifier.weight(1.3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1F1F1F))
+                                                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(12.dp))
+                                                        .clickable(enabled = !geminiTesting) {
+                                                            AiStudioEngine.saveConfig(ctx, cfg)
+                                                            geminiTesting = true
+                                                            scope.launch {
+                                                                geminiReport = GeminiApiClient.testConnectionAndModels(cfg.apiKey, cfg.customBaseUrl)
+                                                                geminiTesting = false
+                                                            }
+                                                        }
+                                                        .padding(vertical = 12.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        if (geminiTesting) "Testing..." else "Test Connection & Models",
+                                                        color = Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        geminiReport?.let { rep ->
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFF1A1A1A))
+                                                    .border(1.dp, if (rep.ok) Color(0xFF737373) else Color(0xFF7F1D1D), RoundedCornerShape(10.dp))
+                                                    .padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(rep.summary, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                                rep.checks.forEach { (label, ok) ->
+                                                    Text(
+                                                        text = (if (ok) "✓ " else "• ") + label,
+                                                        color = if (ok) Color(0xFF86EFAC) else mutedText,
+                                                        fontSize = 10.5.sp
+                                                    )
+                                                }
+                                            }
+                                        }
 
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                                             Box(modifier = Modifier.weight(1f)) { GeminiDarkField("Save Extra Slot", slotName, "e.g. Gemini Key 2") { slotName = it } }
@@ -789,51 +839,29 @@ fun AiStudioDialog(
                                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color(0xFF262626))
-                                                    .border(1.dp, Color(0xFF4D4D4D), RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        AiStudioEngine.saveConfig(ctx, cfg)
-                                                        onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
-                                                    }
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                                            ) {
-                                                Text("✦ 4K Upscale", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color(0xFF1D1836))
-                                                    .border(1.dp, Color(0xFF3E3170), RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        AiStudioEngine.saveConfig(ctx, cfg)
-                                                        onRunDesignPrompt("animate", cfg, null, false)
-                                                    }
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                                            ) {
-                                                Text("▶ Animate Reels", color = Color(0xFFC4B5FD), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color(0xFF112622))
-                                                    .border(1.dp, Color(0xFF1E4E44), RoundedCornerShape(10.dp))
-                                                    .clickable { onDismiss(); onOpenExtractPosterBg() }
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                                            ) {
-                                                Text("✂ Clean Poster BG", color = Color(0xFF6EE7B7), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color(0xFF231932))
-                                                    .border(1.dp, Color(0xFF452E69), RoundedCornerShape(10.dp))
-                                                    .clickable { prompt = "WhatsApp icon" }
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                                            ) {
-                                                Text("◆ Vector Icon Finder", color = Color(0xFFD8B4FE), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            listOf(
+                                                "Design Agent" to "Design a clean modern poster with centered typography",
+                                                "Generate Image" to "Generate a studio image: ",
+                                                "Edit Image" to "Edit selected image: ",
+                                                "4K Upscale" to "upscale 4k"
+                                            ).forEach { (chipLabel, chipPrompt) ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(Color(0xFF262626))
+                                                        .border(1.dp, Color(0xFF525252), RoundedCornerShape(10.dp))
+                                                        .clickable {
+                                                            if (chipPrompt == "upscale 4k") {
+                                                                AiStudioEngine.saveConfig(ctx, cfg)
+                                                                onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
+                                                            } else {
+                                                                prompt = chipPrompt
+                                                            }
+                                                        }
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text(chipLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                }
                                             }
                                         }
                                     }
@@ -915,95 +943,6 @@ fun AiStudioDialog(
                                                 }
                                             }
                                         }
-                                        if (msg.actionType == "animation_ready") {
-                                            var animPlaying by remember(msg.id) { mutableStateOf(true) }
-                                            var animBmp by remember(msg.id) { mutableStateOf<Bitmap?>(null) }
-                                            var mp4Busy by remember(msg.id) { mutableStateOf(false) }
-                                            var mp4Prog by remember(msg.id) { mutableFloatStateOf(0f) }
-                                            var mp4Status by remember(msg.id) { mutableStateOf("") }
-
-                                            LaunchedEffect(animPlaying, project) {
-                                                if (animPlaying) {
-                                                    val tStart = System.currentTimeMillis()
-                                                    while (animPlaying) {
-                                                        val elapsed = (System.currentTimeMillis() - tStart) % 4500L
-                                                        val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                                            val frame = PosterAnimatorEngine.computeAnimatedState(project, elapsed)
-                                                            val pw = 320
-                                                            val ph = ((320f * frame.canvasHeight) / frame.canvasWidth.coerceAtLeast(1)).toInt().coerceIn(160, 480)
-                                                            val out = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
-                                                            val c = android.graphics.Canvas(out)
-                                                            c.scale(pw.toFloat() / frame.canvasWidth.coerceAtLeast(1), ph.toFloat() / frame.canvasHeight.coerceAtLeast(1))
-                                                            CanvasRenderer.renderProject(c, frame, 420, synchronous = true)
-                                                            out
-                                                        }
-                                                        animBmp = bmp
-                                                        kotlinx.coroutines.delay(42L)
-                                                    }
-                                                }
-                                            }
-
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color(0xFF10131C))
-                                                    .border(1.dp, Color(0xFF2D3348), RoundedCornerShape(10.dp))
-                                                    .padding(8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(7.dp)
-                                            ) {
-                                                animBmp?.takeIf { !it.isRecycled }?.let { bmp ->
-                                                    Image(
-                                                        bitmap = bmp.asImageBitmap(),
-                                                        contentDescription = "Animation Preview",
-                                                        contentScale = ContentScale.Fit,
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .height(135.dp)
-                                                            .clip(RoundedCornerShape(7.dp))
-                                                            .background(Color.Black)
-                                                    )
-                                                }
-                                                if (mp4Busy) {
-                                                    LinearProgressIndicator(progress = { mp4Prog }, modifier = Modifier.fillMaxWidth(), color = geminiBlue)
-                                                }
-                                                if (mp4Status.isNotBlank()) {
-                                                    Text(mp4Status, color = Color(0xFF86EFAC), fontSize = 10.5.sp)
-                                                }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .background(Color(0xFF1E2536))
-                                                            .clickable { animPlaying = !animPlaying }
-                                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                                    ) {
-                                                        Text(if (animPlaying) "Pause Preview" else "Play Preview", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                                    }
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .background(if (mp4Busy) Color(0xFF1A1A1A) else Color(0xFF262626))
-                                                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(8.dp))
-                                                            .clickable(enabled = !mp4Busy) {
-                                                                animPlaying = false
-                                                                scope.launch {
-                                                                    mp4Busy = true
-                                                                    val res = PosterAnimatorEngine.exportMp4(ctx, project, 5, 1280) { p, s ->
-                                                                        mp4Prog = p; mp4Status = s
-                                                                    }
-                                                                    mp4Busy = false
-                                                                    mp4Status = res.getOrNull()?.let { "Saved MP4: $it" }
-                                                                        ?: (res.exceptionOrNull()?.message ?: "Export failed")
-                                                                }
-                                                            }
-                                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                                    ) {
-                                                        Text(if (mp4Busy) "Exporting MP4..." else "Export MP4", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                    }
-                                                }
-                                            }
-                                        }
                                         if (!msg.isError && msg.text.isNotBlank()) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1028,12 +967,27 @@ fun AiStudioDialog(
                                                 Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(8.dp))
-                                                        .background(Color(0xFF142238))
-                                                        .border(1.dp, Color(0xFF284776), RoundedCornerShape(8.dp))
+                                                        .background(Color(0xFF262626))
+                                                        .border(1.dp, Color(0xFF525252), RoundedCornerShape(8.dp))
                                                         .clickable { onAddTextFromAi(headline) }
                                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                                 ) {
-                                                    Text("+ Add Text to Canvas", color = geminiCyan, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("+ Add Text to Canvas", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                                if (msg.canUndoEdit) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(Color(0xFF262626))
+                                                            .border(1.dp, Color.White, RoundedCornerShape(8.dp))
+                                                            .clickable {
+                                                                onUndoAiEdit()
+                                                                Toast.makeText(ctx, "Undid AI edit", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("↶ Undo AI Edit", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1073,8 +1027,8 @@ fun AiStudioDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color(0xFF11141C))
-                                        .border(1.dp, Color(0xFF26324A), RoundedCornerShape(12.dp))
+                                        .background(Color(0xFF181818))
+                                        .border(1.dp, borderSubtle, RoundedCornerShape(12.dp))
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1138,8 +1092,8 @@ fun AiStudioDialog(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0xFF161E2E))
-                                                .border(1.dp, Color(0xFF2E4774), RoundedCornerShape(8.dp))
+                                                .background(Color(0xFF262626))
+                                                .border(1.dp, Color(0xFF525252), RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     onInsertVectorIcon(ic)
                                                     prompt = ""
@@ -1151,50 +1105,37 @@ fun AiStudioDialog(
                                         }
                                     }
                                 }
-                            } else if (ui.aiChatMessages.isNotEmpty()) {
+                            } else {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        "✦ 4K Upscale",
-                                        color = Color(0xFF93C5FD),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF131D2E))
-                                            .clickable {
-                                                AiStudioEngine.saveConfig(ctx, cfg)
-                                                onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                    Text(
-                                        "▶ Animate",
-                                        color = Color(0xFFC4B5FD),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF1D1836))
-                                            .clickable {
-                                                AiStudioEngine.saveConfig(ctx, cfg)
-                                                onRunDesignPrompt("animate", cfg, null, false)
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                    Text(
-                                        "✂ Clean Poster BG",
-                                        color = Color(0xFF6EE7B7),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF102420))
-                                            .clickable { onDismiss(); onOpenExtractPosterBg() }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
+                                    listOf(
+                                        "Design Agent" to "Design a clean modern poster layout",
+                                        "Generate Image" to "Generate image: ",
+                                        "Edit Image" to "Edit selected image: ",
+                                        "4K Upscale" to "upscale 4k"
+                                    ).forEach { (lbl, p) ->
+                                        Text(
+                                            lbl,
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0xFF262626))
+                                                .border(1.dp, Color(0xFF404040), RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    if (p == "upscale 4k") {
+                                                        AiStudioEngine.saveConfig(ctx, cfg)
+                                                        onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
+                                                    } else {
+                                                        prompt = p
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
 
@@ -1377,7 +1318,7 @@ private fun GeminiDarkField(label: String, value: String, placeholder: String, o
             contentAlignment = Alignment.CenterStart
         ) {
             if (value.isEmpty()) Text(placeholder, color = Color(0xFF4B5563), fontSize = 12.5.sp)
-            BasicTextField(value = value, onValueChange = onValueChange, textStyle = TextStyle(color = Color.White, fontSize = 13.sp), cursorBrush = SolidColor(Color(0xFF7CB2FF)), modifier = Modifier.fillMaxWidth())
+            BasicTextField(value = value, onValueChange = onValueChange, textStyle = TextStyle(color = Color.White, fontSize = 13.sp), cursorBrush = SolidColor(Color.White), modifier = Modifier.fillMaxWidth())
         }
     }
 }

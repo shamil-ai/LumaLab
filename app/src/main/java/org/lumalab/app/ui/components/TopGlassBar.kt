@@ -42,6 +42,7 @@ fun TopGlassBar(
     isZoomMode: Boolean,
     autoResetZoomOnOff: Boolean,
     zoomPercent: Int,
+    zoomPercentFlow: kotlinx.coroutines.flow.StateFlow<Int>? = null,
     isRulerEnabled: Boolean,
     rulerUnit: RulerUnit,
     isGridEnabled: Boolean,
@@ -79,7 +80,6 @@ fun TopGlassBar(
     onOpenTemplateStore: () -> Unit = {},
     onOpenBulkGenerator: () -> Unit = {},
     onOpenMagicResize: () -> Unit = {},
-    onOpenAnimationStudio: () -> Unit = {},
     onExitApp: () -> Unit,
     onQuickCopy: () -> Unit,
     onCopyToClipboard: () -> Unit = {},
@@ -366,10 +366,6 @@ fun TopGlassBar(
                         showMoreMenu = false; onOpenMagicResize()
                     }
                     FlatHDivider()
-                    CompactOverflowRow("Animate -> MP4", vectorIcon = LumaLabIcons.VideoPlay) {
-                        showMoreMenu = false; onOpenAnimationStudio()
-                    }
-                    FlatHDivider()
                     CompactOverflowRow(
                         title = "Auto-Reset Zoom",
                         vectorIcon = LumaLabIcons.Zoom,
@@ -480,7 +476,8 @@ fun TopGlassBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(27.dp)
+                        .widthIn(min = 34.dp)
+                        .fillMaxHeight()
                         .alpha(if (canUndo) 1f else 0.35f)
                         .clickable(enabled = canUndo, onClick = onUndo),
                     contentAlignment = Alignment.Center
@@ -495,7 +492,8 @@ fun TopGlassBar(
 
                 Box(
                     modifier = Modifier
-                        .size(27.dp)
+                        .widthIn(min = 34.dp)
+                        .fillMaxHeight()
                         .alpha(if (canRedo) 1f else 0.35f)
                         .clickable(enabled = canRedo, onClick = onRedo),
                     contentAlignment = Alignment.Center
@@ -508,55 +506,13 @@ fun TopGlassBar(
                     )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (isZoomMode) Color(0xFF262626) else Color.Transparent)
-                        .border(
-                            width = if (isZoomMode) 1.dp else 0.dp,
-                            color = if (isZoomMode) Color(0xFF737373) else Color.Transparent,
-                            shape = RoundedCornerShape(6.dp)
-                        ),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .combinedClickable(
-                                onClick = onToggleZoom,
-                                onLongClick = onResetZoom
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        PixelLabIcon(
-                            R.drawable.pl_action_zoom,
-                            "Zoom",
-                            if (isZoomMode) Color.White else Color(0xFFD4D4D4),
-                            Modifier.size(17.dp)
-                        )
-                    }
-                    if (isZoomMode || zoomPercent != 100) {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 3.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isZoomMode) Color(0xFF262626) else Color(0xFF1A1A1A))
-                                .border(0.8.dp, if (isZoomMode) Color(0xFF737373) else Color(0xFF4D4D4D), RoundedCornerShape(10.dp))
-                                .clickable(onClick = onResetZoom)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "$zoomPercent%",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
+                TopZoomControl(
+                    isZoomMode = isZoomMode,
+                    fallbackZoomPercent = zoomPercent,
+                    zoomPercentFlow = zoomPercentFlow,
+                    onToggleZoom = onToggleZoom,
+                    onResetZoom = onResetZoom
+                )
 
                 TopFlatIconBtn(R.drawable.pl_grid24, "Grid", isGridEnabled, iconSize = 18, onClick = onToggleGrid)
 
@@ -652,6 +608,77 @@ fun TopGlassBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TopZoomControl(
+    isZoomMode: Boolean,
+    fallbackZoomPercent: Int,
+    zoomPercentFlow: kotlinx.coroutines.flow.StateFlow<Int>?,
+    onToggleZoom: () -> Unit,
+    onResetZoom: () -> Unit
+) {
+    val zoomPercent by (zoomPercentFlow?.collectAsState() ?: remember(fallbackZoomPercent) { mutableIntStateOf(fallbackZoomPercent) })
+    Row(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (isZoomMode) Color(0xFF262626) else Color.Transparent)
+            .border(
+                width = if (isZoomMode) 1.dp else 0.dp,
+                color = if (isZoomMode) Color(0xFF737373) else Color.Transparent,
+                shape = RoundedCornerShape(6.dp)
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(min = 36.dp)
+                .fillMaxHeight()
+                .combinedClickable(
+                    onClick = onToggleZoom,
+                    onLongClick = onResetZoom
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabIcon(
+                R.drawable.pl_action_zoom,
+                "Zoom",
+                if (isZoomMode) Color.White else Color(0xFFD4D4D4),
+                Modifier.size(17.dp)
+            )
+        }
+        if (isZoomMode || zoomPercent != 100) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .combinedClickable(
+                        onClick = onResetZoom,
+                        onDoubleClick = onResetZoom
+                    )
+                    .padding(end = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isZoomMode) Color(0xFF262626) else Color(0xFF1A1A1A))
+                        .border(0.8.dp, if (isZoomMode) Color(0xFF737373) else Color(0xFF4D4D4D), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "$zoomPercent%",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun TopFlatIconBtn(
     @DrawableRes resId: Int,
@@ -663,24 +690,31 @@ private fun TopFlatIconBtn(
 ) {
     Box(
         modifier = Modifier
-            .size(29.dp)
-            .clip(RoundedCornerShape(5.dp))
-            .background(if (active) Color(0xFF262626) else Color.Transparent)
-            .border(
-                width = if (active) 1.dp else 0.dp,
-                color = if (active) Color(0xFF737373) else Color.Transparent,
-                shape = RoundedCornerShape(5.dp)
-            )
+            .widthIn(min = 36.dp)
+            .fillMaxHeight()
             .alpha(if (enabled) 1f else 0.35f)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        PixelLabIcon(
-            resId = resId,
-            contentDescription = contentDescription,
-            tint = Color.White,
-            modifier = Modifier.size(iconSize.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(29.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(if (active) Color(0xFF262626) else Color.Transparent)
+                .border(
+                    width = if (active) 1.dp else 0.dp,
+                    color = if (active) Color(0xFF737373) else Color.Transparent,
+                    shape = RoundedCornerShape(5.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabIcon(
+                resId = resId,
+                contentDescription = contentDescription,
+                tint = Color.White,
+                modifier = Modifier.size(iconSize.dp)
+            )
+        }
     }
 }
 

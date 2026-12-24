@@ -1,19 +1,19 @@
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.8/LumaLab-v1.0.8.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.8%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.12%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.8`)
+### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.12`)
 
 | ഫയൽ | വലിപ്പം | നേരിട്ട് ഡൗൺലോഡ് |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.8.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.8/LumaLab-v1.0.8.apk) |
+| 📱 **`LumaLab-v1.0.12.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/LumaLab-v1.0.12.apk) |
 | ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.8/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.8.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.8.tar.gz) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.12/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.12.tar.gz) |
 
 > **സഹായം / അപ്‌ഡേറ്റ് ആവശ്യങ്ങൾക്ക്:** **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403))
 
@@ -54,7 +54,7 @@
 </div>
 
 > [!TIP]
-> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.8.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
+> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.12.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
 
 ---
 
@@ -71,7 +71,11 @@
 <a name="features"></a>
 ## പ്രധാന പ്രത്യേകതകൾ
 
-- **v1.0.7 അപ്‌ഡേറ്റ് — ഒറിജിനൽ മലയാളം ടൈപ്പോഗ്രഫി, ക്ലീൻ ടൂൾബാർ & 60fps സ്മൂത്ത്‌നസ്:** 713 ഒറിജിനൽ **മലയാളം ടൈപ്പോഗ്രഫി** അസറ്റുകളും ക്ലിപ്പ് ആകാത്ത സെന്റർഡ് **Icons** & മൾട്ടി-സെലക്ട് **My** ഇംപോർട്ടും തിരികെ കൊണ്ടുവന്നു; `Auto Remove BG` ഇറേസ് ഡ്രോയറിലും, `Clip Mask` ലെയർ ഡ്രോയറിലും, `4K Upscale` & `Animation -> MP4` കമാൻഡുകൾ **+ AI** സ്റ്റുഡിയോയിലും ഏകീകരിച്ചു; കൂടാതെ 60fps ഡയറക്ട് GPU റെൻഡറിംഗ് ഫാസ്റ്റ് പാത്ത്.
+- **v1.0.12 പ്രൊഡക്ഷൻ റിലീസ്:** സെന്റർ ചെയ്ത `#000000` സ്പ്ലാഷ് ഇൻട്രോ വീഡിയോ (`1.42x` പോർട്രെയിറ്റ് ബൂസ്റ്റ്), പൂർണ്ണമായി പുതുക്കിയ Eraser സ്റ്റുഡിയോ (`Smart Edge Lock`, `Logo / Solid BG` | `Auto Subject`, 8 വ്യതിരിക്ത മോണോക്രോം ടൂളുകൾ), `gemini-4-hydrogen` & `gemini-nano-banana-3` Agentic `+ AI` (16 ടൂളുകൾ + `Undo AI Edit`), കൂടാതെ `25%–1600%` ഇൻഫിനിറ്റ്-ഷാർപ്പ് സൂം.
+- **v1.0.11 യൂണിവേഴ്സൽ ഓൾ-ഡിവൈസ് എഞ്ചിൻ:** സ്ലോഡൗൺ ഇല്ലാത്ത `DeviceTierManager` + `onTrimMemory`, `25%–1600%` റെസല്യൂഷൻ-സ്വതന്ത്ര വെക്റ്റർ സൂം, `120ms` viewport-tiled 3D/Emboss & EXIF-കൃത്യമായ `BitmapRegionDecoder`, സീറോ-റീകമ്പോസിഷൻ സൂം, `44dp–48dp` ടച്ച് ടാർഗറ്റുകൾ, ഡിസ്പ്ലേ കട്ട്ഔട്ട് സേഫ് ഏരിയ.
+- **v1.0.10 അപ്‌ഡേറ്റ്:** പൂർണ്ണമായി പുതുക്കിയ Eraser (`Matrix` ബ്രഷ് ട്രാക്കിംഗ്, `Repair` + `Smart Edge Lock`, ലോഗോകൾ സംരക്ഷിക്കുന്ന `Logo / Solid BG` | `Auto Subject`, `Dark -> Light -> Red Mask`, വ്യതിരിക്തമായ 8 മോണോക്രോം ഐക്കണുകൾ); `gemini-4-hydrogen` & `gemini-nano-banana-3` ഫംഗ്ഷൻ കോളിംഗുള്ള Agentic `+ AI` (16 ഡയറക്ട് ടൂളുകൾ + `Undo AI Edit`); കൂടാതെ എല്ലാ ഫോണുകളിലും 25%–1600% ക്രിസ്റ്റൽ-ക്ലിയർ സൂമും 60–120fps സ്മൂത്ത്‌നസും നൽകുന്ന `DeviceTierManager`.
+- **v1.0.9 അപ്‌ഡേറ്റ്:** മ്യൂട്ടഡ് `#000000` ലോഞ്ച് ഇൻട്രോ വീഡിയോ സ്പ്ലാഷ് (`logo_animation.mp4`), ലിങ്ക്ഡ് ഷേപ്പ് ടെക്സ്റ്റ് ഫ്രെയിമുകൾ (`text frame` + `1→2→3` ഫ്ലോ + `In / Out` ടെക്സ്റ്റ് വാപ്പ്), `Text on Path` റീസൈസ് പരിഹാരം, 3D Material ഡ്രാഗ് & ഹൈ-DPI ക്യാൻവാസ് അപ്‌ഗ്രേഡ്.
+- **v1.0.7 അപ്‌ഡേറ്റ് — ഒറിജിനൽ മലയാളം ടൈപ്പോഗ്രഫി, ക്ലീൻ ടൂൾബാർ & 60fps സ്മൂത്ത്‌നസ്:** 713 ഒറിജിനൽ **മലയാളം ടൈപ്പോഗ്രഫി** അസറ്റുകളും ക്ലിപ്പ് ആകാത്ത സെന്റർഡ് **Icons** & മൾട്ടി-സെലക്ട് **My** ഇംപോർട്ടും തിരികെ കൊണ്ടുവന്നു; `Auto Remove BG` ഇറേസ് ഡ്രോയറിലും, `Clip Mask` ലെയർ ഡ്രോയറിലും, `4K Upscale` കമാൻഡ് **+ AI** സ്റ്റുഡിയോയിലും ഏകീകരിച്ചു; കൂടാതെ 60fps ഡയറക്ട് GPU റെൻഡറിംഗ് ഫാസ്റ്റ് പാത്ത്.
 - **മൾട്ടി-ഫോർമാറ്റ് പ്രോജക്റ്റ് ബ്രൗസർ:** `.lb`, `.plp`, `.psd`, `.psb`, `.ai`, `.eps`, `.svg` ഫയലുകൾ ഒറ്റ സ്ഥലത്ത് തുറക്കാനും നിയന്ത്രിക്കാനുമുള്ള ഏകീകൃത വർക്ക്‌സ്‌പെയ്‌സ് ബ്രൗസർ, ഫോർമാറ്റ് ഫിൽട്ടർ ടാബുകൾ, വേഗതയേറിയ `RGB_565` തമ്പ്‌നെയിൽ ക്യാഷിംഗ്.
 - **ഷേപ്പ് & 3-സ്റ്റേറ്റ് ബെസിയർ പെൻ ടൂൾ:** സ്വതന്ത്ര ഫിൽ/സ്ട്രോക്ക് ഒപ്പാസിറ്റി, ഹോളോ ഷേപ്പുകൾ, ഗ്രേഡിയന്റുകൾ, ബ്ലർ/ഗ്ലോ എന്നിവയുള്ള പാരാമെട്രിക് ഷേപ്പ് എഡിറ്ററും, Convert Point ടാപ്പ് വഴിയോ Direct Select ഡബിൾ-ടാപ്പ് വഴിയോ മാറ്റാവുന്ന **3-സ്റ്റേറ്റ് നോഡ് സൈക്കിൾ** (**Sharp Corner → Smooth Symmetric Curve → Independent/Broken Corner**) ഉള്ള ബെസിയർ പെൻ ടൂളും.
 - **ടൈപ്പോഗ്രഫിയും മാഗസിൻ ടെക്സ്റ്റ് വാപ്പും:** സ്വന്തം ഫോണ്ട് ലൈബ്രറി (`★` Favorites, `MY FONTS`, `RECENT`), മലയാളം കൂട്ടക്ഷരങ്ങൾക്കും അറബിക് RTL-നും സുരക്ഷിതമായ ലൈൻ ബ്രേക്കിംഗ്, കർവ്ഡ് ടെക്സ്റ്റ്, 3D എക്സ്ട്രൂഷൻ, ചിത്രങ്ങൾക്കും ഷേപ്പുകൾക്കും ചുറ്റും ടെക്സ്റ്റ് ഒഴുകുന്ന ലൈവ് **Magazine Text Wrap**.
@@ -145,12 +149,12 @@ flowchart TD
 ## ഇൻസ്റ്റാളേഷനും ഡൗൺലോഡും
 
 1. GitHub-ലെ [**Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗം തുറക്കുക.
-2. **`LumaLab-v1.0.4.apk`** ഡൗൺലോഡ് ചെയ്യുക (ഫയൽ കൃത്യത ഉറപ്പുവരുത്താൻ `checksums.sha256` കൂടി ഡൗൺലോഡ് ചെയ്യാവുന്നതാണ്).
+2. **`LumaLab-v1.0.12.apk`** ഡൗൺലോഡ് ചെയ്യുക (ഫയൽ കൃത്യത ഉറപ്പുവരുത്താൻ `checksums.sha256` കൂടി ഡൗൺലോഡ് ചെയ്യാവുന്നതാണ്).
 3. ചെക്ക്‌സം പരിശോധിക്കുക (ഓപ്ഷണൽ):
    ```bash
    sha256sum -c checksums.sha256
    ```
-4. നിങ്ങളുടെ ആൻഡ്രോയിഡ് (`arm64-v8a`) ഉപകരണത്തിൽ `LumaLab-v1.0.4.apk` ഇൻസ്റ്റാൾ ചെയ്യുക.
+4. നിങ്ങളുടെ ആൻഡ്രോയിഡ് (`arm64-v8a`) ഉപകരണത്തിൽ `LumaLab-v1.0.12.apk` ഇൻസ്റ്റാൾ ചെയ്യുക.
 5. *(ഓപ്ഷണൽ)* `LumaLab/` ഫോൾഡറിലുള്ള `.plp`, `.psd`, `.ai`, `.svg` പ്രോജക്റ്റുകളും കസ്റ്റം ഫോണ്ടുകളും ബ്രൗസ് ചെയ്യുന്നതിനായി ആപ്പിനുള്ളിൽ ആവശ്യപ്പെടുമ്പോൾ **All Files Access** അനുമതി നൽകുക.
 
 ---
@@ -164,7 +168,7 @@ flowchart TD
 | **ഓഫ്‌ലൈൻ OCR (`tessdata`)** | ഓഫ്‌ലൈൻ ടെക്സ്റ്റ് തിരിച്ചറിയലിനായുള്ള ട്രെയിൻഡ് ഭാഷാ ഡാറ്റ | ~11 MB |
 | **3D, സ്റ്റിക്കറുകൾ & പ്രോ ഓവർലേകൾ** | 2048px ഫ്രെയിമുകൾ, ഡിവൈഡറുകൾ, ഫ്ലെയറുകൾ, ഹാഫ്‌ടോണുകൾ, ലൈറ്റ് ലീക്കുകൾ, 3D മെറ്റീരിയലുകൾ, ടെക്സ്റ്റ് സ്റ്റൈലുകൾ, തമ്പ്‌നെയിലുകൾ | ~30 MB |
 | **സ്റ്റുഡിയോ ബാക്ക്ഗ്രൗണ്ടുകൾ & പ്രീസെറ്റുകൾ** | ലോസ്‌ലെസ് സ്റ്റുഡിയോ ബാക്ക്ഡ്രോപ്പുകളും സ്റ്റാർട്ടർ `.lb` ടെംപ്ലേറ്റുകളും | ~5 MB |
-| **ആകെ ഡീബഗ് APK / ഇൻസ്റ്റാൾ സൈസ്** | പാക്കേജ് ചെയ്ത `LumaLab-v1.0.4.apk` / ഉപകരണത്തിലെ ആകെ സ്ഥലം | **~165 MB APK / ~210 MB installed** |
+| **ആകെ ഡീബഗ് APK / ഇൻസ്റ്റാൾ സൈസ്** | പാക്കേജ് ചെയ്ത `LumaLab-v1.0.12.apk` / ഉപകരണത്തിലെ ആകെ സ്ഥലം | **~165 MB APK / ~210 MB installed** |
 
 ---
 

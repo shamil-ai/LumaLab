@@ -229,6 +229,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     )
     val project: StateFlow<ProjectState> = _project.asStateFlow()
 
+    private val _zoomPercentFlow = MutableStateFlow(100)
+    val zoomPercentFlow: StateFlow<Int> = _zoomPercentFlow.asStateFlow()
+
     private val _ui = MutableStateFlow(LumaUiState(savedProjects = MyProjectsRepository.projectsFlow.value))
     val ui: StateFlow<LumaUiState> = _ui.asStateFlow()
 
@@ -297,7 +300,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private var hasUserEditedSession: Boolean = false
 
     init {
-        _ui.update { it.copy(recentFontKeys = runCatching { FontManager.getRecentFontKeys(getApplication()) }.getOrDefault(emptyList())) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val recents = runCatching { FontManager.getRecentFontKeys(getApplication()) }.getOrDefault(emptyList())
+            if (recents.isNotEmpty()) {
+                _ui.update { it.copy(recentFontKeys = recents) }
+            }
+        }
         viewModelScope.launch {
             MyProjectsRepository.projectsFlow.collect { cached ->
                 if (cached.isNotEmpty() || _ui.value.savedProjects.isEmpty()) {
@@ -740,9 +748,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleZoomMode() {
+        var didReset = false
         _ui.update { s ->
             val nextZoomMode = !s.isZoomMode
-            if (!nextZoomMode && s.autoResetZoomOnOff && s.zoomLevelPercent != 100) {
+            if (!nextZoomMode && s.autoResetZoomOnOff && (_zoomPercentFlow.value != 100 || s.zoomLevelPercent != 100)) {
+                didReset = true
                 s.copy(
                     isZoomMode = false,
                     zoomLevelPercent = 100,
@@ -753,9 +763,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 s.copy(isZoomMode = nextZoomMode, isDrawMode = false)
             }
         }
+        if (didReset) _zoomPercentFlow.value = 100
     }
 
     fun resetZoomTo100() {
+        _zoomPercentFlow.value = 100
         _ui.update { s ->
             s.copy(
                 zoomLevelPercent = 100,
@@ -854,7 +866,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateZoomPercent(pct: Int) {
-        _ui.update { it.copy(zoomLevelPercent = pct.coerceIn(100, 800)) }
+        _zoomPercentFlow.value = pct.coerceIn(25, 1600)
     }
 
     fun toggleGrid() {
@@ -887,6 +899,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleMagnetSnap() {
         _ui.update {
             it.copy(gridConfig = it.gridConfig.copy(isMagnetSnapEnabled = !it.gridConfig.isMagnetSnapEnabled))
+        }
+    }
+
+    fun toggleHapticSnap() {
+        _ui.update {
+            it.copy(gridConfig = it.gridConfig.copy(isHapticSnapEnabled = !it.gridConfig.isHapticSnapEnabled))
         }
     }
 
@@ -1542,8 +1560,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             ToolKey.TEXT_STYLES, ToolKey.TEXT_PADDING, ToolKey.TEXT_FONT, ToolKey.TEXT_SIZE,
             ToolKey.TEXT_COLOR, ToolKey.TEXT_STYLE, ToolKey.TEXT_FORMAT, ToolKey.TEXT_ALIGN,
             ToolKey.TEXT_SPACING, ToolKey.TEXT_LINE_SPACING, ToolKey.TEXT_BACKGROUND,
-            ToolKey.TEXT_3D_DEPTH, ToolKey.TEXT_3D_SHADOW, ToolKey.TEXT_REFLECTION, ToolKey.TEXT_CURVE,
-            ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS ->
+            ToolKey.TEXT_3D_DEPTH, ToolKey.TEXT_3D_SHADOW, ToolKey.TEXT_REFLECTION, ToolKey.TEXT_CURVE ->
                 if (layer is TextLayer) tool else ToolKey.NONE
             ToolKey.TEXT_OPACITY, ToolKey.LAYER_OPACITY ->
                 if (layer is TextLayer) ToolKey.TEXT_OPACITY else ToolKey.LAYER_OPACITY
@@ -1607,7 +1624,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             ToolKey.LAYER_3D_SHAPE ->
                 if (layer !is TextLayer && layer !is GroupLayer) tool else ToolKey.NONE
             ToolKey.LAYER_TEXT_WRAP ->
-                if (layer is ImageLayer || layer is ShapeLayer || layer is VectorLayer) tool else ToolKey.NONE
+                if (layer is ImageLayer || layer is ShapeLayer || layer is VectorLayer || layer is BezierLayer) tool else ToolKey.NONE
             ToolKey.SHAPE_PICKER -> if (layer is ShapeLayer) tool else ToolKey.NONE
             ToolKey.BEZIER_EDITOR -> if (layer is BezierLayer) tool else ToolKey.NONE
             ToolKey.ARROW_EDITOR -> if (layer is ArrowLayer) tool else ToolKey.NONE
@@ -1769,6 +1786,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTextContent(layerId: String, newText: String) {
         val clean = newText.ifBlank { "Text" }
         commitProjectChange { state ->
+            val target = state.layers.firstOrNull { it.id == layerId }
+            val fgid = TextWrapEngine.flowGroupIdOf(target)
             state.copy(
                 layers = state.layers.map { l ->
                     when {
@@ -1794,8 +1813,32 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             val sized = temp.copy(width = unwrappedW.coerceIn(80f, maxBoxW))
                             sized.copy(height = CanvasRenderer.measureTextLayerHeight(sized))
                         }
-                        l.id == layerId && l is BezierLayer -> {
+                        l.id == layerId && l is BezierLayer && !l.inShapeText.enabled -> {
                             l.copy(textOnPathEnabled = true, pathText = clean)
+                        }
+                        l.id == layerId || (fgid != null && TextWrapEngine.flowGroupIdOf(l) == fgid) -> {
+                            val curIn = TextWrapEngine.inShapeTextOf(l)
+                            if (curIn != null && (curIn.enabled || l.id == layerId)) {
+                                val clampedF = curIn.fontSpans.mapNotNull { sp ->
+                                    val s = sp.start.coerceIn(0, clean.length)
+                                    val e = sp.end.coerceIn(0, clean.length)
+                                    if (s < e) sp.copy(start = s, end = e) else null
+                                }
+                                val clampedC = curIn.colorSpans.mapNotNull { sp ->
+                                    val s = sp.start.coerceIn(0, clean.length)
+                                    val e = sp.end.coerceIn(0, clean.length)
+                                    if (s < e) sp.copy(start = s, end = e) else null
+                                }
+                                TextWrapEngine.withInShapeAndFlow(
+                                    l,
+                                    inShapeText = curIn.copy(
+                                        enabled = true,
+                                        text = clean,
+                                        fontSpans = clampedF,
+                                        colorSpans = clampedC
+                                    )
+                                )
+                            } else l
                         }
                         else -> l
                     }
@@ -2046,51 +2089,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else {
                 _ui.update { it.copy(isBusy = false, snackbarMessage = "Failed to save edited image") }
-            }
-        }
-    }
-
-    fun applyMockupBitmap(bmp: Bitmap, replaceSelected: Boolean) {
-        val ctx = getApplication<Application>()
-        val selImg = _project.value.selectedLayer as? ImageLayer
-        _ui.update { it.copy(isBusy = true) }
-        viewModelScope.launch {
-            val newPath = withContext(Dispatchers.IO) {
-                BitmapUtils.saveBitmapAsProjectAsset(ctx, bmp)
-            }
-            if (newPath != null) {
-                if (replaceSelected && selImg != null) {
-                    val ratio = bmp.height.toFloat() / bmp.width.coerceAtLeast(1).toFloat()
-                    val newW = maxOf(selImg.width, _project.value.canvasWidth * 0.65f)
-                    val newH = newW * ratio
-                    commitProjectChange { state ->
-                        state.copy(
-                            layers = state.layers.map { l ->
-                                if (l.id == selImg.id && l is ImageLayer) {
-                                    l.copy(imagePath = newPath, width = newW, height = newH, name = "Mockup")
-                                } else l
-                            }
-                        )
-                    }
-                } else {
-                    val cw = _project.value.canvasWidth.toFloat()
-                    val ch = _project.value.canvasHeight.toFloat()
-                    val sc = minOf((cw * 0.84f) / bmp.width.coerceAtLeast(1), (ch * 0.84f) / bmp.height.coerceAtLeast(1))
-                    addDirectLayer(
-                        ImageLayer(
-                            name = "Mockup",
-                            x = cw / 2f,
-                            y = ch / 2f,
-                            width = (bmp.width * sc).coerceAtLeast(60f),
-                            height = (bmp.height * sc).coerceAtLeast(60f),
-                            imagePath = newPath
-                        )
-                    )
-                }
-                BitmapUtils.notifyAsyncUpdate()
-                _ui.update { it.copy(isBusy = false, snackbarMessage = "Mockup applied to canvas") }
-            } else {
-                _ui.update { it.copy(isBusy = false, snackbarMessage = "Failed to save mockup") }
             }
         }
     }
@@ -2506,25 +2504,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         showMessage("Opened ${displayName ?: loaded.projectName}")
     }
 
-    fun updateLayerAnimation(layerId: String, anim: LayerAnimationType, durationMs: Int, delayMs: Int) {
-        commitProjectChange(recordHistory = true) { state ->
-            state.copy(
-                layers = state.layers.map { l ->
-                    if (l.id != layerId) l else when (l) {
-                        is TextLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
-                        is ImageLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
-                        is ShapeLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
-                        is VectorLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
-                        is DrawingLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
-                        is BezierLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
-                        is ArrowLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
-                        is GroupLayer -> l.copy(animEntrance = anim, animDurationMs = durationMs, animDelayMs = delayMs)
-                    }
-                }
-            )
-        }
-    }
-
     fun updateSelectedText(recordHistory: Boolean = true, updater: (TextLayer) -> TextLayer) {
         updateSelectedLayer(recordHistory) { l -> if (l is TextLayer) updater(l) else l }
     }
@@ -2551,6 +2530,207 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 height = height.coerceAtLeast(16f),
                 cornerRadius = cornerRadius.coerceAtLeast(0f),
                 cornerRadiusPercent = cornerRadiusPercent
+            )
+        }
+    }
+
+    fun updateSelectedBezierGeometry(
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float,
+        scaleX: Float,
+        scaleY: Float,
+        recordHistory: Boolean = false
+    ) {
+        updateSelectedBezier(recordHistory) { bl ->
+            if (bl.isLocked) bl
+            else bl.copy(
+                x = x,
+                y = y,
+                width = width.coerceAtLeast(24f),
+                height = height.coerceAtLeast(24f),
+                scaleX = if (scaleX < 0f) -1f else 1f,
+                scaleY = if (scaleY < 0f) -1f else 1f
+            )
+        }
+    }
+
+    fun openTextFrameCreator() {
+        val state = _project.value
+        val cw = state.canvasWidth.toFloat()
+        val ch = state.canvasHeight.toFloat()
+        val fw = (cw * 0.42f).coerceIn(220f, 560f)
+        val fh = (ch * 0.42f).coerceIn(220f, 560f)
+        val frame = ShapeLayer(
+            name = "Text Frame ${countLayersOfType<ShapeLayer>() + 1}",
+            x = cw * 0.5f,
+            y = ch * 0.5f,
+            width = fw,
+            height = fh,
+            shapeType = ShapeType.ROUNDED_RECT,
+            fillColor = 0xFF1E222A.toInt(),
+            stroke = StrokeConfig(enabled = true, color = 0xFF737373.toInt(), width = 2.5f),
+            cornerRadius = 18f,
+            inShapeText = ShapeInTextConfig(enabled = true)
+        )
+        commitProjectChange(recordHistory = true) { st ->
+            st.copy(layers = st.layers + frame, selectedLayerId = frame.id)
+        }
+        _ui.update {
+            it.copy(
+                activeTab = BottomTab.ELEMENTS,
+                activeTool = ToolKey.LAYER_TEXT_WRAP,
+                isDrawMode = false,
+                isMaskEditMode = false
+            )
+        }
+    }
+
+    fun addLinkedTextFrameFromSelected() {
+        val state = _project.value
+        val sel = state.selectedLayer
+        if (sel == null || (sel !is ShapeLayer && sel !is BezierLayer && sel !is ImageLayer)) {
+            openTextFrameCreator()
+            return
+        }
+        val fgid = TextWrapEngine.flowGroupIdOf(sel) ?: "flow_${java.util.UUID.randomUUID().toString().take(8)}"
+        val existingChain = state.layers.filter { TextWrapEngine.flowGroupIdOf(it) == fgid }
+        val maxOrder = existingChain.maxOfOrNull { TextWrapEngine.flowOrderOf(it) } ?: 1
+        val selOrder = if (TextWrapEngine.flowGroupIdOf(sel) != null) TextWrapEngine.flowOrderOf(sel) else 1
+        val masterCfg = (TextWrapEngine.inShapeTextOf(sel) ?: ShapeInTextConfig()).copy(enabled = true)
+
+        val cw = state.canvasWidth.toFloat()
+        val ch = state.canvasHeight.toFloat()
+        val fw = (sel.width * kotlin.math.abs(sel.scaleX)).coerceIn(180f, cw * 0.45f)
+        val fh = (sel.height * kotlin.math.abs(sel.scaleY)).coerceIn(180f, ch * 0.45f)
+        val candX = sel.x + fw + 28f
+        val newX = if (candX + fw * 0.5f <= cw - 16f) candX else (sel.x - fw - 28f).coerceAtLeast(fw * 0.5f + 16f)
+        val newY = if (candX + fw * 0.5f <= cw - 16f || sel.x - fw - 28f >= fw * 0.5f + 16f) sel.y
+        else (sel.y + fh + 28f).coerceAtMost(ch - fh * 0.5f - 16f)
+
+        val nextOrder = maxOrder + 1
+        val newFrame = ShapeLayer(
+            name = "Text Frame $nextOrder",
+            x = newX.coerceIn(fw * 0.5f + 8f, (cw - fw * 0.5f - 8f).coerceAtLeast(fw * 0.5f + 8f)),
+            y = newY.coerceIn(fh * 0.5f + 8f, (ch - fh * 0.5f - 8f).coerceAtLeast(fh * 0.5f + 8f)),
+            width = fw,
+            height = fh,
+            shapeType = if (sel is ShapeLayer) sel.shapeType else ShapeType.ROUNDED_RECT,
+            fillColor = if (sel is ShapeLayer) sel.fillColor else 0xFF1E222A.toInt(),
+            stroke = sel.stroke,
+            cornerRadius = if (sel is ShapeLayer) sel.cornerRadius else 18f,
+            inShapeText = masterCfg,
+            flowGroupId = fgid,
+            flowOrder = nextOrder
+        )
+        commitProjectChange(recordHistory = true) { st ->
+            val updated = st.layers.map { l ->
+                if (l.id == sel.id) {
+                    TextWrapEngine.withInShapeAndFlow(
+                        l,
+                        inShapeText = masterCfg,
+                        flowGroupId = fgid,
+                        flowOrder = selOrder
+                    )
+                } else l
+            } + newFrame
+            st.copy(layers = updated, selectedLayerId = sel.id)
+        }
+        showMessage("Linked Frame $nextOrder added (${existingChain.size.coerceAtLeast(1)} -> $nextOrder)")
+    }
+
+    fun linkFramesIntoFlow(ids: Set<String>) {
+        val state = _project.value
+        val targets = state.layers.filter {
+            it.id in ids && (it is ShapeLayer || it is BezierLayer || it is ImageLayer)
+        }
+        if (targets.size < 2) {
+            showMessage("Select 2 or more shapes/frames to link text flow")
+            return
+        }
+        val ordered = targets.sortedWith(compareBy<CanvasLayer> { it.y }.thenBy { it.x })
+        val fgid = "flow_${java.util.UUID.randomUUID().toString().take(8)}"
+        val masterBase = ordered.firstNotNullOfOrNull { l ->
+            TextWrapEngine.inShapeTextOf(l)?.takeIf { it.enabled }
+        } ?: TextWrapEngine.inShapeTextOf(ordered.first()) ?: ShapeInTextConfig()
+        val masterCfg = masterBase.copy(enabled = true)
+        val orderMap = ordered.mapIndexed { idx, l -> l.id to (idx + 1) }.toMap()
+
+        commitProjectChange(recordHistory = true) { st ->
+            st.copy(
+                layers = st.layers.map { l ->
+                    val ord = orderMap[l.id] ?: return@map l
+                    val ownPad = TextWrapEngine.inShapeTextOf(l)?.innerPadding ?: masterCfg.innerPadding
+                    val ownShow = TextWrapEngine.inShapeTextOf(l)?.showShape ?: masterCfg.showShape
+                    TextWrapEngine.withInShapeAndFlow(
+                        l,
+                        inShapeText = masterCfg.copy(innerPadding = ownPad, showShape = ownShow),
+                        flowGroupId = fgid,
+                        flowOrder = ord
+                    )
+                },
+                selectedLayerId = ordered.first().id
+            )
+        }
+        _ui.update { it.copy(activeTab = BottomTab.ELEMENTS, activeTool = ToolKey.LAYER_TEXT_WRAP) }
+        showMessage("Linked ${ordered.size} shapes into Text Flow (1->${ordered.size})")
+    }
+
+    fun unlinkSelectedFrameFromFlow() {
+        val state = _project.value
+        val sel = state.selectedLayer ?: return
+        val oldGroup = TextWrapEngine.flowGroupIdOf(sel) ?: return
+        commitProjectChange(recordHistory = true) { st ->
+            val unlinked = st.layers.map { l ->
+                if (l.id == sel.id) TextWrapEngine.withInShapeAndFlow(l, flowGroupId = null, flowOrder = 0) else l
+            }
+            val remaining = unlinked.filter { TextWrapEngine.flowGroupIdOf(it) == oldGroup }
+                .sortedBy { TextWrapEngine.flowOrderOf(it) }
+            val renumbered = if (remaining.size <= 1) {
+                unlinked.map { l ->
+                    if (TextWrapEngine.flowGroupIdOf(l) == oldGroup) TextWrapEngine.withInShapeAndFlow(l, flowGroupId = null, flowOrder = 0) else l
+                }
+            } else {
+                val ordMap = remaining.mapIndexed { i, l -> l.id to (i + 1) }.toMap()
+                unlinked.map { l ->
+                    val ord = ordMap[l.id] ?: return@map l
+                    TextWrapEngine.withInShapeAndFlow(l, flowOrder = ord)
+                }
+            }
+            st.copy(layers = renumbered)
+        }
+        showMessage("Unlinked frame from flow")
+    }
+
+    fun updateSelectedInShapeText(
+        recordHistory: Boolean = true,
+        syncChain: Boolean = true,
+        updater: (ShapeInTextConfig) -> ShapeInTextConfig
+    ) {
+        val sel = _project.value.selectedLayer ?: return
+        val curIn = TextWrapEngine.inShapeTextOf(sel) ?: return
+        val nextSelIn = updater(curIn)
+        val fgid = TextWrapEngine.flowGroupIdOf(sel)
+        commitProjectChange(recordHistory = recordHistory) { st ->
+            st.copy(
+                layers = st.layers.map { l ->
+                    when {
+                        l.id == sel.id -> TextWrapEngine.withInShapeAndFlow(l, inShapeText = nextSelIn)
+                        syncChain && fgid != null && TextWrapEngine.flowGroupIdOf(l) == fgid -> {
+                            val otherIn = TextWrapEngine.inShapeTextOf(l) ?: nextSelIn
+                            TextWrapEngine.withInShapeAndFlow(
+                                l,
+                                inShapeText = nextSelIn.copy(
+                                    enabled = otherIn.enabled,
+                                    innerPadding = otherIn.innerPadding,
+                                    showShape = otherIn.showShape
+                                )
+                            )
+                        }
+                        else -> l
+                    }
+                }
             )
         }
     }
@@ -2588,10 +2768,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         FontManager.recordRecentFont(ctx, baseFontKey)
         fontSpans.map { it.fontKey }.distinct().forEach { FontManager.recordRecentFont(ctx, it) }
-        updateSelectedText(true) { t ->
-            val len = t.text.length
-            val normalized = TextFontSpanUtils.normalizeSpans(fontSpans, baseFontKey, len)
-            t.copy(fontKey = baseFontKey, fontSpans = normalized)
+        val sel = _project.value.selectedLayer
+        if (sel is TextLayer) {
+            updateSelectedText(true) { t ->
+                val len = t.text.length
+                val normalized = TextFontSpanUtils.normalizeSpans(fontSpans, baseFontKey, len)
+                t.copy(fontKey = baseFontKey, fontSpans = normalized)
+            }
+        } else if (TextWrapEngine.inShapeTextOf(sel)?.enabled == true) {
+            updateSelectedInShapeText(recordHistory = true, syncChain = true) { cfg ->
+                val normalized = TextFontSpanUtils.normalizeSpans(fontSpans, baseFontKey, cfg.text.length)
+                cfg.copy(fontKey = baseFontKey, fontSpans = normalized)
+            }
         }
         _ui.update {
             it.copy(
@@ -2604,16 +2792,31 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun applyFontSelection(fontKey: String, selStart: Int = 0, selEnd: Int = Int.MAX_VALUE) {
         val ctx = getApplication<Application>()
         FontManager.recordRecentFont(ctx, fontKey)
-        updateSelectedText(true) { t ->
-            val (nextBase, nextSpans) = TextFontSpanUtils.applyFontToRange(
-                baseFontKey = t.fontKey,
-                existingSpans = t.fontSpans,
-                newFontKey = fontKey,
-                selStart = selStart,
-                selEnd = selEnd,
-                textLength = t.text.length
-            )
-            t.copy(fontKey = nextBase, fontSpans = nextSpans)
+        val sel = _project.value.selectedLayer
+        if (sel is TextLayer) {
+            updateSelectedText(true) { t ->
+                val (nextBase, nextSpans) = TextFontSpanUtils.applyFontToRange(
+                    baseFontKey = t.fontKey,
+                    existingSpans = t.fontSpans,
+                    newFontKey = fontKey,
+                    selStart = selStart,
+                    selEnd = selEnd,
+                    textLength = t.text.length
+                )
+                t.copy(fontKey = nextBase, fontSpans = nextSpans)
+            }
+        } else if (TextWrapEngine.inShapeTextOf(sel)?.enabled == true) {
+            updateSelectedInShapeText(recordHistory = true, syncChain = true) { cfg ->
+                val (nextBase, nextSpans) = TextFontSpanUtils.applyFontToRange(
+                    baseFontKey = cfg.fontKey,
+                    existingSpans = cfg.fontSpans,
+                    newFontKey = fontKey,
+                    selStart = selStart,
+                    selEnd = selEnd,
+                    textLength = cfg.text.length
+                )
+                cfg.copy(fontKey = nextBase, fontSpans = nextSpans)
+            }
         }
         _ui.update {
             it.copy(
@@ -5652,10 +5855,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 val is4KUpscaleIntent = listOf(
                     "upscale 4k", "4k", "make 4k", "4k ആക്കുക", "enhance quality", "upscale"
                 ).any { it in lowPrompt }
-                val isAnimationIntent = listOf(
-                    "animate", "fade animation", "slide animation", "pop animation", "zoom animation",
-                    "reels video", "status video", "ആനിമേഷൻ", "അനിമേഷൻ"
-                ).any { it in lowPrompt }
 
                 if (is4KUpscaleIntent) {
                     _ui.update { it.copy(aiStatusMessage = "Preparing 4K Upscaler...") }
@@ -5714,55 +5913,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                if (isAnimationIntent) {
-                    val chosenPool: List<LayerAnimationType> = when {
-                        "fade" in lowPrompt -> listOf(LayerAnimationType.FADE_IN)
-                        "slide up" in lowPrompt -> listOf(LayerAnimationType.SLIDE_UP)
-                        "slide down" in lowPrompt -> listOf(LayerAnimationType.SLIDE_DOWN)
-                        "slide left" in lowPrompt -> listOf(LayerAnimationType.SLIDE_LEFT)
-                        "slide right" in lowPrompt -> listOf(LayerAnimationType.SLIDE_RIGHT)
-                        "slide" in lowPrompt -> listOf(LayerAnimationType.SLIDE_UP, LayerAnimationType.SLIDE_LEFT, LayerAnimationType.SLIDE_RIGHT)
-                        "pop" in lowPrompt || "zoom" in lowPrompt -> listOf(LayerAnimationType.POP_ZOOM)
-                        else -> listOf(LayerAnimationType.POP_ZOOM, LayerAnimationType.SLIDE_UP, LayerAnimationType.FADE_IN)
-                    }
-                    var animCount = 0
-                    commitProjectChange(recordHistory = true) { state ->
-                        var idx = 0
-                        state.copy(
-                            layers = state.layers.map { l ->
-                                if (l is GroupLayer || !l.isVisible) l else {
-                                    val a = chosenPool[idx % chosenPool.size]
-                                    val delayMs = idx * 220
-                                    idx++
-                                    animCount++
-                                    when (l) {
-                                        is TextLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
-                                        is ImageLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
-                                        is ShapeLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
-                                        is VectorLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
-                                        is DrawingLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
-                                        is BezierLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
-                                        is ArrowLayer -> l.copy(animEntrance = a, animDurationMs = 650, animDelayMs = delayMs)
-                                        is GroupLayer -> l
-                                    }
-                                }
-                            }
-                        )
-                    }
-                    val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
-                    appendAiChat(
-                        AiChatMessage(
-                            isUser = false,
-                            text = if (animCount > 0) "Animated $animCount layer(s) with smooth entrance effects! Preview playing below — tap Export MP4 to save video:"
-                            else "Add at least 1 visible layer to animate.",
-                            steps = listOf(AiChatStep("Layer Animation Setup", elapsed)),
-                            actionType = if (animCount > 0) "animation_ready" else null
-                        )
-                    )
-                    _ui.update { it.copy(aiBusy = false, aiStatusMessage = "Animation Ready") }
-                    return@launch
-                }
-
                 val isEditableReq = AiStudioEngine.isFullEditableIntent(prompt)
                 val selectedImgLayer = st.selectedLayer as? ImageLayer
                 val decomposeTargetLayer = if (isEditableReq && selectedImgLayer != null && (fromSelectedLayer || attachedImage == null)) {
@@ -5811,6 +5961,95 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 val analysisH = if (decomposeTargetLayer != null) {
                     (decomposeTargetLayer.height * kotlin.math.abs(decomposeTargetLayer.scaleY)).roundToInt().coerceIn(120, 2048)
                 } else targetCanvasH
+
+                // True Gemini Function Calling Copilot (gemini-4-hydrogen / gemini-helium / gemini-3.8-flash + Nano Banana 3)
+                val geminiKey = if (config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank()) {
+                    config.apiKey.trim()
+                } else {
+                    GeminiApiClient.loadGeminiApiKey(ctx)
+                }
+                val useGeminiAgent = !isEditableReq &&
+                    geminiKey.isNotBlank() &&
+                    (config.provider == AiProvider.GEMINI || config.provider == AiProvider.AUTO)
+
+                if (useGeminiAgent) {
+                    _ui.update { it.copy(aiStatusMessage = "Running Gemini Agent...") }
+                    val allFonts = (_ui.value.userCustomFonts + _ui.value.bundledFonts).distinctBy { it.key }
+                    val recentFontKeys = FontManager.getRecentFontKeys(ctx)
+                    val gemCfg = if (config.provider == AiProvider.GEMINI) config else AiStudioEngine.loadConfigForProvider(ctx, AiProvider.GEMINI)
+                    val session = AiToolSession(
+                        context = ctx,
+                        initialProject = st,
+                        installedFonts = allFonts,
+                        recentFontKeys = recentFontKeys,
+                        apiKey = geminiKey,
+                        baseUrl = gemCfg.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL },
+                        fallbackAiConfig = gemCfg
+                    )
+                    val canvasThumbB64 = withContext(Dispatchers.Default) {
+                        runCatching {
+                            val tw = st.canvasWidth.coerceIn(128, 512)
+                            val th = ((tw.toFloat() * st.canvasHeight) / st.canvasWidth.coerceAtLeast(1)).roundToInt().coerceIn(128, 512)
+                            val bmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+                            val c = android.graphics.Canvas(bmp)
+                            c.scale(tw.toFloat() / st.canvasWidth.coerceAtLeast(1), th.toFloat() / st.canvasHeight.coerceAtLeast(1))
+                            CanvasRenderer.renderProject(c, st, maxOf(tw, th), synchronous = true)
+                            GeminiApiClient.bitmapToBase64Jpeg(bmp, 512f, 80).also { if (!bmp.isRecycled) bmp.recycle() }
+                        }.getOrNull()
+                    }
+                    val attachedB64 = attachedImage?.takeIf { !it.isRecycled }?.let {
+                        withContext(Dispatchers.Default) { GeminiApiClient.bitmapToBase64Jpeg(it, 768f, 84) }
+                    }
+                    val sysPrompt = """
+                        You are LumaLab's Autonomous Graphic Design & Typography Agent.
+                        Reply naturally and concisely in the SAME language the user writes (Malayalam, English, Arabic, or Hindi).
+                        Use the provided function tools to create, update, align, style, generate/edit images, or apply 3D materials directly on the canvas!
+                        When a user requests a specific font (for example FKL-Ghanam), match its installed name from the font catalog below or call list_installed_fonts first.
+                        LIVE CANVAS STATE JSON:
+                        ${session.buildLiveCanvasContextJson()}
+                        AVAILABLE INSTALLED FONTS:
+                        ${session.buildFontCatalogPromptLine()}
+                    """.trimIndent()
+
+                    val agentRes = GeminiApiClient.runAgenticLoop(
+                        apiKey = geminiKey,
+                        selectedModel = gemCfg.model.ifBlank { GeminiApiClient.DEFAULT_MODEL },
+                        baseUrl = gemCfg.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL },
+                        systemPrompt = sysPrompt,
+                        userPrompt = prompt,
+                        canvasThumbJpegB64 = canvasThumbB64,
+                        attachedImageJpegB64 = attachedB64,
+                        history = prevHistory,
+                        toolDeclarations = AiToolSession.buildFunctionDeclarations(),
+                        onExecuteTool = { fn, args ->
+                            _ui.update { it.copy(aiStatusMessage = "Running $fn...") }
+                            session.executeTool(fn, args)
+                        }
+                    )
+                    if (agentRes.success) {
+                        if (session.mutatedCanvas) {
+                            commitProjectChange(recordHistory = true) { session.projectState }
+                        }
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = agentRes.replyText.ifBlank { "Updated your design." },
+                                steps = agentRes.executedSteps,
+                                previewBitmap = session.generatedUpscaleThumb ?: session.lastPreviewBitmap,
+                                actionType = if (session.generatedUpscalePath != null) "upscale_4k" else if (session.mutatedCanvas) "ai_design_edit" else null,
+                                actionBitmapPath = session.generatedUpscalePath,
+                                actionTargetLayerId = session.generatedUpscaleTargetLayerId,
+                                canUndoEdit = session.mutatedCanvas
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = "${agentRes.modelUsed} • Done") }
+                        return@launch
+                    } else if (config.provider == AiProvider.GEMINI || !config.autoFailover) {
+                        appendAiChat(AiChatMessage(isUser = false, text = agentRes.errorMessage ?: "Gemini request failed", isError = true))
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                        return@launch
+                    }
+                }
 
                 _ui.update { it.copy(aiStatusMessage = "Extracting text & styles...") }
                 val res = AiStudioEngine.runDesignCommand(ctx, config, prompt, analysisW, analysisH, summary, effectiveAttachedImage, prevHistory)
