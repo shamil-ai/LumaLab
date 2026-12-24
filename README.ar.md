@@ -15,12 +15,12 @@
 
 **استوديو تصميم جرافيك وخطوط ومتجهات احترافي يعمل دون إنترنت ومصمم أولاً للهواتف على نظام أندرويد**
 
-[![Latest Release](https://img.shields.io/github/v/release/shamil-ai/LumaLab?style=for-the-badge&color=2680EB)](https://github.com/shamil-ai/LumaLab/releases/latest)
-[![License: MIT](https://img.shields.io/github/license/shamil-ai/LumaLab?style=for-the-badge&color=38BDF8)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/shamil-ai/LumaLab?style=for-the-badge&color=262626)](https://github.com/shamil-ai/LumaLab/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/shamil-ai/LumaLab?style=for-the-badge&color=404040)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![GitHub Downloads](https://img.shields.io/github/downloads/shamil-ai/LumaLab/total?style=for-the-badge&color=0EA5E9)](https://github.com/shamil-ai/LumaLab/releases)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-262626?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![GitHub Downloads](https://img.shields.io/github/downloads/shamil-ai/LumaLab/total?style=for-the-badge&color=404040)](https://github.com/shamil-ai/LumaLab/releases)
 
 <p>
   <a href="#features">الميزات</a> ·
@@ -34,7 +34,7 @@
 </div>
 
 > [!TIP]
-> **جاهز للتثبيت؟** انتقل مباشرةً إلى قسم [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) لتحميل ملف `LumaLab-v1.0.7.apk` والتحقق من سلامته عبر `checksums.sha256`.
+> **جاهز للتثبيت؟** انتقل مباشرةً إلى قسم [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) لتحميل ملف `LumaLab-v1.0.8.apk` والتحقق من سلامته عبر `checksums.sha256`.
 
 ---
 
@@ -139,7 +139,7 @@ flowchart TD
 
 <p align="center">
   <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.4/LumaLab-v1.0.4.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.4%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.8%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 

@@ -224,7 +224,7 @@ fun CustomColorPickerDialog(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .border(1.dp, Color(0xFF38BDF8), CircleShape)
+                                    .border(1.dp, Color.White, CircleShape)
                             ) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     drawCheckerboard(6.dp.toPx())
@@ -250,7 +250,8 @@ fun CustomColorPickerDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(if (active) Color(0xFF2680EB) else Color.Transparent)
+                                .background(if (active) Color(0xFF262626) else Color.Transparent)
+                                .border(1.dp, if (active) Color(0xFF737373) else Color.Transparent, RoundedCornerShape(4.dp))
                                 .clickable { pickerMode = m }
                                 .padding(vertical = 6.dp),
                             contentAlignment = Alignment.Center
@@ -526,12 +527,13 @@ fun CustomColorPickerDialog(
                         )
                         Text(
                             text = "Match Gamut",
-                            color = Color(0xFF38BDF8),
+                            color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF1E293B))
+                                .background(Color(0xFF262626))
+                                .border(1.dp, Color(0xFF737373), RoundedCornerShape(4.dp))
                                 .clickable { applyArgb(printGamutColor) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )

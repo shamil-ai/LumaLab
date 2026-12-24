@@ -227,7 +227,7 @@ fun PixelLabSlider(
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cy = size.height / 2f
-                    val trackH = 2.dp.toPx()
+                    val trackH = 2.5.dp.toPx()
                     val thumbR = 6.dp.toPx() // 12dp diameter solid circle
                     val cx = (frac * size.width).coerceIn(0f, size.width)
 
@@ -239,9 +239,15 @@ fun PixelLabSlider(
                         )
                     } else {
                         drawRect(
-                            color = LumaColors.SliderInactive,
+                            color = Color(0xFF262626),
                             topLeft = Offset(0f, cy - trackH / 2f),
                             size = Size(size.width, trackH)
+                        )
+                        drawRect(
+                            color = Color(0xFF3D3D3D),
+                            topLeft = Offset(0f, cy - trackH / 2f),
+                            size = Size(size.width, trackH),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.8.dp.toPx())
                         )
                         if (valueRange.start < 0f && valueRange.endInclusive > 0f) {
                             val zeroFrac = ((0f - valueRange.start) / span).coerceIn(0f, 1f)
@@ -250,23 +256,29 @@ fun PixelLabSlider(
                             val activeEnd = maxOf(zeroX, cx)
                             if (activeEnd > activeStart) {
                                 drawRect(
-                                    color = LumaColors.SliderBlue,
+                                    color = Color(0xFFE5E5E5),
                                     topLeft = Offset(activeStart, cy - trackH / 2f),
                                     size = Size(activeEnd - activeStart, trackH)
                                 )
                             }
                         } else {
                             drawRect(
-                                color = LumaColors.SliderBlue,
+                                color = Color(0xFFE5E5E5),
                                 topLeft = Offset(0f, cy - trackH / 2f),
                                 size = Size(cx, trackH)
                             )
                         }
                     }
                     drawCircle(
-                        color = LumaColors.SliderBlue,
+                        color = Color(0xFFFFFFFF),
                         radius = thumbR,
                         center = Offset(cx, cy)
+                    )
+                    drawCircle(
+                        color = Color(0xFF262626),
+                        radius = thumbR,
+                        center = Offset(cx, cy),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4.dp.toPx())
                     )
                 }
             }
@@ -355,7 +367,7 @@ fun NumericValueInputDialog(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color(0xFF0E0E0E))
-                    .border(1.dp, Color(0xFF2680EB), RoundedCornerShape(6.dp))
+                    .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                     .padding(horizontal = 10.dp, vertical = 9.dp)
             ) {
                 BasicTextField(
@@ -365,7 +377,7 @@ fun NumericValueInputDialog(
                     },
                     singleLine = true,
                     textStyle = TextStyle(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    cursorBrush = SolidColor(Color(0xFF2680EB)),
+                    cursorBrush = SolidColor(Color.White),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
                         imeAction = ImeAction.Done
@@ -393,7 +405,7 @@ fun NumericValueInputDialog(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "OK",
-                    color = Color(0xFF38BDF8),
+                    color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
@@ -440,8 +452,8 @@ fun PixelLabToggleRow(
             modifier = Modifier
                 .size(width = 38.dp, height = 20.dp)
                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                .background(if (checked) LumaColors.SliderBlue else Color(0xFF333333))
-                .border(1.dp, if (checked) LumaColors.SliderBlue else Color(0xFF555555), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                .background(if (checked) Color(0xFF262626) else Color(0xFF333333))
+                .border(1.dp, if (checked) Color.White else Color(0xFF555555), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
                 .clickable { onCheckedChange(!checked) }
                 .padding(horizontal = 3.dp),
             contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
@@ -533,7 +545,7 @@ fun ColorSwatchStrip(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(LumaLabIcons.Palette, "Extract Palette", tint = Color(0xFF60A5FA), modifier = Modifier.size(22.dp))
+                Icon(LumaLabIcons.Palette, "Extract Palette", tint = Color.White, modifier = Modifier.size(22.dp))
             }
         }
 
@@ -616,7 +628,7 @@ fun ColorOrGradientSelector(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .background(if (!modeGradient) LumaColors.SliderBlue else Color.Transparent)
+                        .background(if (!modeGradient) LumaColors.StudioActive else Color.Transparent)
                         .clickable { modeGradient = false },
                     contentAlignment = Alignment.Center
                 ) {
@@ -632,7 +644,7 @@ fun ColorOrGradientSelector(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .background(if (modeGradient) LumaColors.SliderBlue else Color.Transparent)
+                        .background(if (modeGradient) LumaColors.StudioActive else Color.Transparent)
                         .clickable { modeGradient = true },
                     contentAlignment = Alignment.Center
                 ) {

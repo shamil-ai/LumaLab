@@ -1338,6 +1338,21 @@ object ProjectSerializer {
                 if (layer.textPathIntensity != 50f) put("textPathIntensity", layer.textPathIntensity.toDouble())
                 if (layer.textPathOffset != 0f) put("textPathOffset", layer.textPathOffset.toDouble())
                 if (layer.autoFitBox) put("autoFitBox", true)
+                if (layer.wrapOutActive) put("wrapOutActive", true)
+                if (layer.wrapOutSide != WrapOutSide.BOTH) put("wrapOutSide", layer.wrapOutSide.name)
+                if (layer.wrapOutContour != WrapOutContour.ALPHA) put("wrapOutContour", layer.wrapOutContour.name)
+                if (layer.wrapInEnabled) put("wrapInEnabled", true)
+                if (layer.wrapInShape != WrapInShapeType.CIRCLE) put("wrapInShape", layer.wrapInShape.name)
+                layer.wrapInTargetLayerId?.let { put("wrapInTargetLayerId", it) }
+                if (layer.wrapInPadding != 16f) put("wrapInPadding", layer.wrapInPadding.toDouble())
+                if (!layer.wrapInShowBorder) put("wrapInShowBorder", false)
+                if (layer.wrapInBorderColor != 0xFFFFFFFF.toInt()) put("wrapInBorderColor", layer.wrapInBorderColor)
+                if (layer.wrapInBorderWidth != 2.5f) put("wrapInBorderWidth", layer.wrapInBorderWidth.toDouble())
+                if (layer.columnCount != 1) put("columnCount", layer.columnCount)
+                if (layer.columnGap != 24f) put("columnGap", layer.columnGap.toDouble())
+                if (layer.columnDivider) put("columnDivider", true)
+                if (layer.balanceColumns) put("balanceColumns", true)
+                if (layer.areaHeight > 0f) put("areaHeight", layer.areaHeight.toDouble())
                 if (layer.colorSpans.isNotEmpty()) {
                     put("colorSpans", JSONArray().apply {
                         layer.colorSpans.forEach { sp ->
@@ -1463,6 +1478,8 @@ object ProjectSerializer {
                 put("pathShowRibbon", layer.pathShowRibbon)
                 layer.pathRibbonColor?.let { put("pathRibbonColor", it) }
                 put("pathTextInsideClosed", layer.pathTextInsideClosed)
+                if (layer.textWrapMode != TextWrapMode.NONE) put("textWrapMode", layer.textWrapMode.name)
+                put("textWrapMargin", layer.textWrapMargin.toDouble())
                 put("nodes", JSONArray().apply {
                     layer.nodes.forEach { n ->
                         put(JSONObject().apply {
@@ -1922,6 +1939,21 @@ object ProjectSerializer {
                 textPathIntensity = json.optDouble("textPathIntensity", 50.0).toFloat(),
                 textPathOffset = json.optDouble("textPathOffset", 0.0).toFloat(),
                 autoFitBox = json.optBoolean("autoFitBox", false),
+                wrapOutActive = json.optBoolean("wrapOutActive", false),
+                wrapOutSide = runCatching { WrapOutSide.valueOf(json.optString("wrapOutSide", "BOTH")) }.getOrDefault(WrapOutSide.BOTH),
+                wrapOutContour = runCatching { WrapOutContour.valueOf(json.optString("wrapOutContour", "ALPHA")) }.getOrDefault(WrapOutContour.ALPHA),
+                wrapInEnabled = json.optBoolean("wrapInEnabled", false),
+                wrapInShape = runCatching { WrapInShapeType.valueOf(json.optString("wrapInShape", "CIRCLE")) }.getOrDefault(WrapInShapeType.CIRCLE),
+                wrapInTargetLayerId = if (json.has("wrapInTargetLayerId")) json.optString("wrapInTargetLayerId").takeIf { it.isNotBlank() } else null,
+                wrapInPadding = json.optDouble("wrapInPadding", 16.0).toFloat(),
+                wrapInShowBorder = json.optBoolean("wrapInShowBorder", true),
+                wrapInBorderColor = json.optInt("wrapInBorderColor", 0xFFFFFFFF.toInt()),
+                wrapInBorderWidth = json.optDouble("wrapInBorderWidth", 2.5).toFloat(),
+                columnCount = json.optInt("columnCount", 1).coerceIn(1, 4),
+                columnGap = json.optDouble("columnGap", 24.0).toFloat(),
+                columnDivider = json.optBoolean("columnDivider", false),
+                balanceColumns = json.optBoolean("balanceColumns", false),
+                areaHeight = json.optDouble("areaHeight", 0.0).toFloat(),
                 colorSpans = run {
                     val arr = json.optJSONArray("colorSpans") ?: return@run emptyList()
                     buildList {
@@ -2110,7 +2142,9 @@ object ProjectSerializer {
                     pathTextItalic = json.optBoolean("pathTextItalic", false),
                     pathShowRibbon = json.optBoolean("pathShowRibbon", true),
                     pathRibbonColor = if (json.has("pathRibbonColor")) json.optInt("pathRibbonColor") else null,
-                    pathTextInsideClosed = json.optBoolean("pathTextInsideClosed", false)
+                    pathTextInsideClosed = json.optBoolean("pathTextInsideClosed", false),
+                    textWrapMode = runCatching { TextWrapMode.valueOf(json.optString("textWrapMode", "NONE")) }.getOrDefault(TextWrapMode.NONE),
+                    textWrapMargin = json.optDouble("textWrapMargin", 16.0).toFloat()
                 )
             }
             "arrow" -> ArrowLayer(

@@ -88,7 +88,7 @@ fun BulkGeneratorDialog(
                     Text(
                         text = if (placeholders.isEmpty()) "Tip: Use {{name}}, {{role}}, {{id}} inside Text layers."
                         else "Detected tags: ${placeholders.joinToString { "{{$it}}" }}",
-                        color = Color(0xFF60A5FA),
+                        color = Color(0xFFE5E5E5),
                         fontSize = 11.sp
                     )
                     BasicTextField(
@@ -123,94 +123,6 @@ fun BulkGeneratorDialog(
                             }
                             busy = false
                             status = res.getOrNull()?.let { "Saved PNGs: $it" } ?: (res.exceptionOrNull()?.message ?: "Failed")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// 2. Mockup Preview Studio Dialog
-@Composable
-fun MockupStudioDialog(
-    project: ProjectState,
-    onDismiss: () -> Unit
-) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var scene by remember { mutableStateOf(MockupSceneType.BUSINESS_CARD) }
-    var bmp by remember { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(scene, project) {
-        bmp = MockupStudioEngine.renderMockup(project, scene, 1080)
-    }
-
-    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = false) {
-        Box(
-            Modifier.fillMaxSize().background(Color(0xAA000000)).windowInsetsPadding(WindowInsets.safeDrawing).padding(14.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            PixelLabDialogBox(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
-                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Mockup Preview Studio", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
-                    Text("✕", color = Color(0xFF94A3B8), fontSize = 16.sp, modifier = Modifier.clickable(onClick = onDismiss).padding(4.dp))
-                }
-                FlatHDivider()
-                Column(
-                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        MockupSceneType.entries.forEach { sc ->
-                            val act = scene == sc
-                            Box(
-                                Modifier.clip(RoundedCornerShape(14.dp))
-                                    .background(if (act) LumaColors.AccentBlue else Color(0xFF1A1E29))
-                                    .border(1.dp, Color(0xFF2B3245), RoundedCornerShape(14.dp))
-                                    .clickable { scene = sc }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text(sc.label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-
-                    Box(
-                        Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF0E1017)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val b = bmp
-                        if (b != null && !b.isRecycled) {
-                            Image(b.asImageBitmap(), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                        } else {
-                            CircularProgressIndicator(color = Color(0xFF60A5FA))
-                        }
-                    }
-
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PixelLabFlatButton("Save Mockup", bmp != null, Modifier.weight(1f)) {
-                            bmp?.let { out ->
-                                scope.launch {
-                                    val res = Tiled4KUpscaler.save4KToPictures(ctx, out, "LumaLab_Mockup_${scene.name}")
-                                    Toast.makeText(ctx, res.getOrNull()?.let { "Saved: $it" } ?: "Save failed", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
-                        PixelLabFlatButton("Share", bmp != null, Modifier.weight(1f)) {
-                            bmp?.let { out ->
-                                scope.launch {
-                                    val f = File(ctx.cacheDir, "mockup_${System.currentTimeMillis()}.png")
-                                    FileOutputStream(f).use { out.compress(Bitmap.CompressFormat.PNG, 95, it) }
-                                    val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
-                                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = "image/png"
-                                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    ctx.startActivity(android.content.Intent.createChooser(intent, "Share Mockup"))
-                                }
-                            }
                         }
                     }
                 }
@@ -256,7 +168,7 @@ fun MagicResizeDialog(
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Text(preset.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text("${preset.width} × ${preset.height}", color = Color(0xFF60A5FA), fontSize = 10.sp)
+                            Text("${preset.width} × ${preset.height}", color = Color(0xFFD4D4D4), fontSize = 10.sp)
                             Text(preset.tag, color = Color(0xFF94A3B8), fontSize = 9.5.sp)
                         }
                     }
@@ -304,8 +216,8 @@ fun TemplateStoreDialog(
                             val act = cat == c
                             Box(
                                 Modifier.clip(RoundedCornerShape(14.dp))
-                                    .background(if (act) LumaColors.AccentBlue else Color(0xFF181C26))
-                                    .border(1.dp, Color(0xFF2B3245), RoundedCornerShape(14.dp))
+                                    .background(if (act) Color(0xFF262626) else Color(0xFF181818))
+                                    .border(1.dp, if (act) Color(0xFF737373) else Color(0xFF2E2E2E), RoundedCornerShape(14.dp))
                                     .clickable { cat = c }
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
@@ -315,7 +227,7 @@ fun TemplateStoreDialog(
                     }
                     if (loading) {
                         Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = Color(0xFF60A5FA))
+                            CircularProgressIndicator(color = Color.White)
                         }
                     } else {
                         LazyVerticalGrid(
@@ -448,7 +360,7 @@ fun AnimationStudioDialog(
                             Text(l.name, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             Text(
                                 "${l.animEntrance.label} (+${l.animDelayMs}ms)",
-                                color = if (l.animEntrance == LayerAnimationType.NONE) Color(0xFF64748B) else Color(0xFF60A5FA),
+                                color = if (l.animEntrance == LayerAnimationType.NONE) Color(0xFF64748B) else Color.White,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
                             )

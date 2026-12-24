@@ -31,11 +31,13 @@ object LumaColors {
     val SubtleBox = Color(0xFF1A1A1A)
     val Divider = Color(0xFF262626)
 
-    val SliderBlue = Color(0xFF2962FF)
-    val SliderInactive = Color(0xFF444444)
-    val AccentBlue = Color(0xFF2196F3)
-    val ElectricBlue = Color(0xFF2196F3)
-    val NeonCyan = Color(0xFF2962FF)
+    val SliderBlue = Color(0xFFE5E5E5)
+    val SliderInactive = Color(0xFF262626)
+    val AccentBlue = Color(0xFFFFFFFF)
+    val ElectricBlue = Color(0xFFD4D4D4)
+    val NeonCyan = Color(0xFFFFFFFF)
+    val StudioActive = Color(0xFF262626)
+    val StudioActiveBorder = Color(0xFF737373)
 
     val TextPrimary = Color(0xFFFFFFFF)
     val TextSecondary = Color(0xFFCCCCCC)
@@ -54,8 +56,8 @@ object LumaColors {
 }
 
 private val PixelLabDarkScheme = darkColorScheme(
-    primary = LumaColors.SliderBlue,
-    secondary = LumaColors.AccentBlue,
+    primary = LumaColors.StudioActive,
+    secondary = LumaColors.StudioActiveBorder,
     background = LumaColors.PureBlack,
     surface = LumaColors.PureBlack,
     onPrimary = Color.White,
@@ -118,8 +120,8 @@ fun PixelLabFlatButton(
     val contentTint = if (active) Color.White else LumaColors.TextSecondary
     Row(
         modifier = modifier
-            .background(if (active) LumaColors.SliderBlue else LumaColors.SubtleBox)
-            .border(1.dp, if (active) LumaColors.AccentBlue else LumaColors.Divider)
+            .background(if (active) LumaColors.StudioActive else LumaColors.SubtleBox)
+            .border(1.dp, if (active) LumaColors.StudioActiveBorder else LumaColors.Divider)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

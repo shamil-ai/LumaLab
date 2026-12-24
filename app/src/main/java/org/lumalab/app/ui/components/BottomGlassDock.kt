@@ -184,6 +184,9 @@ fun BottomGlassDock(
     onOpenImageTrace: (isColor: Boolean) -> Unit = {},
     onUpdateVectorizeParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?, Float?) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onApplyVectorize: () -> Unit = {},
+    onApplyVectorizeAndEditNodes: () -> Unit = {},
+    onConvertLayerToEditNodes: (String) -> Unit = {},
+    onSelectSiblingBezier: (Int) -> Unit = {},
     onSaveVectorSvg: (ExportFormat) -> Unit = {},
     onEnterDrawMode: () -> Unit,
     onExitDrawMode: (commit: Boolean) -> Unit,
@@ -216,6 +219,7 @@ fun BottomGlassDock(
     onSelectParentGroup: (String) -> Unit = {},
     onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit = {},
     onConvertTextToPath: () -> Unit = {},
+    onAutoFitTextFontSize: () -> Unit = {},
     onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
     onCommitEditedImageBitmap: (String, Bitmap) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
@@ -359,6 +363,7 @@ fun BottomGlassDock(
             ui.activeTool != ToolKey.NONE -> {
                 val expandedMaxHeight = when (ui.activeTool) {
                     ToolKey.TEXT_FORMAT -> 445.dp
+                    ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS -> 360.dp
                     ToolKey.LAYER_LINK -> 285.dp
                     ToolKey.TEXT_ALIGN,
                     ToolKey.LAYER_RELATIVE_POS,
@@ -415,6 +420,8 @@ fun BottomGlassDock(
                                 onUpdateVectorLayer = onUpdateVectorLayer,
                                 onUpdateVectorizeParams = onUpdateVectorizeParams,
                                 onApplyVectorize = onApplyVectorize,
+                                onApplyVectorizeAndEditNodes = onApplyVectorizeAndEditNodes,
+                                onSelectSiblingBezier = onSelectSiblingBezier,
                                 onSaveVectorSvg = onSaveVectorSvg,
                                 onSetBezierEditMode = onSetBezierEditMode,
                                 onToggleBezierTextMode = onToggleBezierTextMode,
@@ -447,6 +454,7 @@ fun BottomGlassDock(
                         onAddCustomSticker = onAddCustomSticker,
                         onPickDesignerIcon = onPickDesignerIcon,
                         onOpenProSuiteDialog = onOpenProSuiteDialog,
+                        onAutoFitTextFontSize = onAutoFitTextFontSize,
                         onCommitEditedImageBitmap = onCommitEditedImageBitmap
                     )
                             }
@@ -480,13 +488,13 @@ fun BottomGlassDock(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f)
-                                        .background(if (ui.bezierTextMode) Color(0xFF162B4D) else Color.Transparent)
+                                        .background(if (ui.bezierTextMode) Color(0xFF262626) else Color.Transparent)
                                         .clickable(onClick = onToggleBezierTextMode),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = "T",
-                                        color = if (ui.bezierTextMode) Color(0xFF2680EB) else Color.White,
+                                        color = if (ui.bezierTextMode) Color.White else Color(0xFFD4D4D4),
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
@@ -544,6 +552,9 @@ fun BottomGlassDock(
                             otherScrollState = otherElementStripState,
                             groupScrollState = groupStripState,
                             selectedLayer = selectedLayer,
+                            groupHasVectorNodes = (selectedLayer as? GroupLayer)?.let { grp ->
+                                project.layers.any { it.parentGroupId == grp.id && (it is VectorLayer || it is BezierLayer) }
+                            } ?: false,
                             activeTool = ui.activeTool,
                             activeVectorizeMode = ui.vectorizeMode,
                             onOpenStickers = onOpenStickers,
@@ -552,6 +563,7 @@ fun BottomGlassDock(
                             onOpenCrop = onOpenCrop,
                             onToggleTool = onToggleTool,
                             onOpenImageTrace = onOpenImageTrace,
+                            onConvertLayerToEditNodes = onConvertLayerToEditNodes,
                             onEnterDrawMode = onEnterDrawMode,
                             onOpenBezierCreator = onOpenBezierCreator,
                             onOpenArrowCreator = onOpenArrowCreator,
@@ -562,6 +574,7 @@ fun BottomGlassDock(
                             onUngroupLayer = onUngroupLayer,
                             onEditInsideGroup = onEditInsideGroup,
                             onSelectParentGroup = onSelectParentGroup,
+                            onOpenProSuiteDialog = onOpenProSuiteDialog,
                             onDuplicate = onDuplicateSelected,
                             onDelete = onDeleteSelected,
                             onToFront = onToFrontSelected,
@@ -1084,15 +1097,15 @@ private fun LiquidGlassTabBar(
                 )
             )
 
-            // 4. Chromatic prism edge refraction (iridescent cyan & violet curved wall glow)
+            // 4. Monochrome glass edge refraction
             drawPath(
                 path = dropletPath,
                 brush = Brush.horizontalGradient(
                     colors = listOf(
-                        Color(0x6640C4FF),
+                        Color(0x55FFFFFF),
                         Color(0x22FFFFFF),
-                        Color(0x557C4DFF),
-                        Color(0x6640C4FF)
+                        Color(0x44A3A3A3),
+                        Color(0x55FFFFFF)
                     ),
                     startX = left,
                     endX = right
@@ -1120,7 +1133,7 @@ private fun LiquidGlassTabBar(
                     lineTo(right - r * 0.68f, bottom - specInset)
                 },
                 brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, Color(0x88FFFFFF), Color(0x5540C4FF), Color.Transparent),
+                    colors = listOf(Color.Transparent, Color(0x88FFFFFF), Color(0x55E5E5E5), Color.Transparent),
                     startX = left + r * 0.5f,
                     endX = right - r * 0.5f
                 ),
@@ -1137,7 +1150,7 @@ private fun LiquidGlassTabBar(
             tabs.forEachIndexed { idx, (tab, iconRes, desc) ->
                 val focus = (1f - abs(continuous - idx.toFloat())).coerceIn(0f, 1f)
                 val iconScale = 1f + 0.14f * focus
-                val iconTint = lerp(LumaColors.TextMuted, if (tab == activeTab) Color(0xFF4FC3F7) else Color.White, focus)
+                val iconTint = lerp(LumaColors.TextMuted, Color.White, focus)
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1187,7 +1200,7 @@ private fun BottomTabItem(
 
 private val ToolStripIconBoxShape = RoundedCornerShape(8.dp)
 private val ToolStripTileBg = Color(0xFF141414)
-private val ToolStripTileActiveBg = Color(0xFF1D2A3D)
+private val ToolStripTileActiveBg = Color(0xFF262626)
 private val ToolStripLabelColor = Color(0xFFD6DAE2)
 
 @Composable
@@ -1598,7 +1611,7 @@ private fun PresetsTabStrip(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            PixelLabIcon(R.drawable.pl_actions_layers, "My Projects", Color(0xFF38BDF8), Modifier.size(18.dp))
+            PixelLabIcon(R.drawable.pl_actions_layers, "My Projects", Color.White, Modifier.size(18.dp))
             Spacer(Modifier.height(4.dp))
             Text(
                 text = "My Projects",
@@ -1622,16 +1635,16 @@ private fun PresetsTabStrip(
                     .clip(RoundedCornerShape(10.dp))
                     .background(
                         when {
-                            preset.isDefaultReset -> Color(0xFF1E293B)
-                            isMatch -> Color(0xFF162B4D)
+                            preset.isDefaultReset -> Color(0xFF262626)
+                            isMatch -> Color(0xFF262626)
                             else -> Color(0xFF16181E)
                         }
                     )
                     .border(
                         width = if (isMatch || preset.isDefaultReset) 1.3.dp else 1.dp,
                         color = when {
-                            isMatch -> LumaColors.AccentBlue
-                            preset.isDefaultReset -> Color(0xFF38BDF8)
+                            isMatch -> Color.White
+                            preset.isDefaultReset -> Color(0xFF737373)
                             else -> Color(0xFF2B2F3A)
                         },
                         shape = RoundedCornerShape(10.dp)
@@ -1650,10 +1663,10 @@ private fun PresetsTabStrip(
                     modifier = Modifier
                         .size(width = boxW, height = boxH)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(if (isMatch) Color(0x332680EB) else Color(0x18FFFFFF))
+                        .background(if (isMatch) Color(0x33FFFFFF) else Color(0x18FFFFFF))
                         .border(
                             1.3.dp,
-                            if (isMatch || preset.isDefaultReset) Color(0xFF60A5FA) else Color(0xFFCBD5E1),
+                            if (isMatch || preset.isDefaultReset) Color.White else Color(0xFFCBD5E1),
                             RoundedCornerShape(2.dp)
                         )
                 )
@@ -1743,6 +1756,8 @@ private fun TextToolsStrip(
             ToolStripButton("3d shadow", R.drawable.pl_shadow_3d, activeTool == ToolKey.TEXT_3D_SHADOW || selectedText.shadow3dEnabled) { onToggleTool(ToolKey.TEXT_3D_SHADOW) }
             ToolStripButton("reflection", R.drawable.pl_controls_reflection, activeTool == ToolKey.TEXT_REFLECTION || selectedText.reflectionEnabled) { onToggleTool(ToolKey.TEXT_REFLECTION) }
             ToolStripVectorButton("text path", LumaLabIcons.Curve, activeTool == ToolKey.TEXT_CURVE || selectedText.textPathPreset != TextPathPreset.NONE) { onToggleTool(ToolKey.TEXT_CURVE) }
+            ToolStripVectorButton("text wrap", ProStudioIcons.TextWrapOut, activeTool == ToolKey.TEXT_WRAP || selectedText.wrapOutActive || selectedText.wrapInEnabled) { onToggleTool(ToolKey.TEXT_WRAP) }
+            ToolStripVectorButton("columns", ProStudioIcons.MagazineColumns, activeTool == ToolKey.TEXT_COLUMNS || selectedText.columnCount > 1 || selectedText.areaHeight > 0f) { onToggleTool(ToolKey.TEXT_COLUMNS) }
             ToolStripVectorButton("to path", LumaLabIcons.NodePoint, false, onClick = onConvertTextToPath)
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         }
@@ -1763,6 +1778,7 @@ private fun ElementToolsStrip(
     otherScrollState: ScrollState,
     groupScrollState: ScrollState,
     selectedLayer: CanvasLayer?,
+    groupHasVectorNodes: Boolean = false,
     activeTool: ToolKey,
     activeVectorizeMode: VectorizeMode,
     onOpenStickers: () -> Unit,
@@ -1771,6 +1787,7 @@ private fun ElementToolsStrip(
     onOpenCrop: () -> Unit,
     onToggleTool: (ToolKey) -> Unit,
     onOpenImageTrace: (isColor: Boolean) -> Unit,
+    onConvertLayerToEditNodes: (String) -> Unit,
     onEnterDrawMode: () -> Unit,
     onOpenBezierCreator: () -> Unit,
     onOpenArrowCreator: () -> Unit,
@@ -1781,6 +1798,7 @@ private fun ElementToolsStrip(
     onUngroupLayer: (String) -> Unit,
     onEditInsideGroup: (String) -> Unit,
     onSelectParentGroup: (String) -> Unit,
+    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onToFront: () -> Unit,
@@ -1809,6 +1827,14 @@ private fun ElementToolsStrip(
         if (isGroupSelected && selectedLayer is GroupLayer) {
             ToolStripVectorButton("ungroup", LumaLabIcons.UngroupWorkspaces, false) { onUngroupLayer(selectedLayer.id) }
             ToolStripVectorButton("edit inside", LumaLabIcons.GroupWorkspaces, false) { onEditInsideGroup(selectedLayer.id) }
+            if (groupHasVectorNodes) {
+                ToolStripVectorButton("edit nodes", LumaLabIcons.VectorPenNodes, false) {
+                    onConvertLayerToEditNodes(selectedLayer.id)
+                }
+            }
+            ToolStripVectorButton("mockup", ProStudioIcons.MockupStudioCube, false) {
+                onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.MOCKUP_STUDIO)
+            }
             ToolStripButton("delete", R.drawable.pl_controls_delete, onClick = onDelete)
             ToolStripButton("copy", R.drawable.pl_controls_copy, onClick = onDuplicate)
             ToolStripButton("to front", R.drawable.pl_controls_object_front, onClick = onToFront)
@@ -1865,9 +1891,22 @@ private fun ElementToolsStrip(
             }
             when (selectedLayer) {
                 is ImageLayer -> ToolStripButton("reselect", R.drawable.pl_controls_reselect, onClick = onReselectImage)
-                is ShapeLayer -> ToolStripButton("edit", R.drawable.pl_controls_edit, activeTool == ToolKey.SHAPE_PICKER) { onToggleTool(ToolKey.SHAPE_PICKER) }
+                is ShapeLayer -> {
+                    ToolStripButton("edit", R.drawable.pl_controls_edit, activeTool == ToolKey.SHAPE_PICKER) { onToggleTool(ToolKey.SHAPE_PICKER) }
+                    ToolStripVectorButton("edit nodes", LumaLabIcons.VectorPenNodes, false) {
+                        onConvertLayerToEditNodes(selectedLayer.id)
+                    }
+                }
+                is VectorLayer -> ToolStripVectorButton("edit nodes", LumaLabIcons.VectorPenNodes, activeTool == ToolKey.BEZIER_EDITOR) {
+                    onConvertLayerToEditNodes(selectedLayer.id)
+                }
                 is DrawingLayer -> ToolStripButton("edit", R.drawable.pl_controls_draw, onClick = onEnterDrawMode)
-                is BezierLayer -> ToolStripButton("edit", R.drawable.pl_controls_bezier, activeTool == ToolKey.BEZIER_EDITOR, onClick = onOpenBezierCreator)
+                is BezierLayer -> {
+                    ToolStripButton("edit", R.drawable.pl_controls_bezier, activeTool == ToolKey.BEZIER_EDITOR, onClick = onOpenBezierCreator)
+                    ToolStripVectorButton("edit nodes", LumaLabIcons.VectorPenNodes, activeTool == ToolKey.BEZIER_EDITOR) {
+                        onConvertLayerToEditNodes(selectedLayer.id)
+                    }
+                }
                 is ArrowLayer -> ToolStripButton("edit", R.drawable.ic_arrow_up, activeTool == ToolKey.ARROW_EDITOR, onClick = onOpenArrowCreator)
                 else -> Unit
             }
@@ -1891,11 +1930,12 @@ private fun ElementToolsStrip(
             ToolStripButton("to back", R.drawable.pl_controls_object_back, onClick = onToBack)
             ToolStripButton("position", R.drawable.pl_controls_position, activeTool == ToolKey.LAYER_POSITION) { onToggleTool(ToolKey.LAYER_POSITION) }
             ToolStripButton("rel pos", R.drawable.pl_controls_relative_position, activeTool == ToolKey.LAYER_RELATIVE_POS) { onToggleTool(ToolKey.LAYER_RELATIVE_POS) }
-            if (selectedLayer is ImageLayer || selectedLayer is ShapeLayer || selectedLayer is VectorLayer) {
+            if (selectedLayer is ImageLayer || selectedLayer is ShapeLayer || selectedLayer is VectorLayer || selectedLayer is BezierLayer) {
                 val wrapActive = (selectedLayer as? ImageLayer)?.textWrapMode?.let { it != TextWrapMode.NONE }
                     ?: (selectedLayer as? ShapeLayer)?.textWrapMode?.let { it != TextWrapMode.NONE }
-                    ?: (selectedLayer as? VectorLayer)?.textWrapMode?.let { it != TextWrapMode.NONE } ?: false
-                ToolStripVectorButton("text wrap", LumaLabIcons.AlignJustify, activeTool == ToolKey.LAYER_TEXT_WRAP || wrapActive) {
+                    ?: (selectedLayer as? VectorLayer)?.textWrapMode?.let { it != TextWrapMode.NONE }
+                    ?: (selectedLayer as? BezierLayer)?.textWrapMode?.let { it != TextWrapMode.NONE } ?: false
+                ToolStripVectorButton("text wrap", ProStudioIcons.TextWrapOut, activeTool == ToolKey.LAYER_TEXT_WRAP || wrapActive) {
                     onToggleTool(ToolKey.LAYER_TEXT_WRAP)
                 }
             }
@@ -1943,8 +1983,15 @@ private fun ElementToolsStrip(
                 ToolStripVectorButton("color trace", LumaLabIcons.VecColorPalette, isColorTraceActive) {
                     onOpenImageTrace(true)
                 }
+                ToolStripVectorButton("mockup", ProStudioIcons.MockupStudioCube, false) {
+                    onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.MOCKUP_STUDIO)
+                }
                 ToolStripButton("eraser", R.drawable.pl_controls_eraser, onClick = onOpenEraseEditor)
                 ToolStripVectorButton("patch", ProStudioIcons.SpotHealingBrush, onClick = onOpenModernErase)
+            } else if (selectedLayer is VectorLayer || selectedLayer is BezierLayer || selectedLayer is ShapeLayer) {
+                ToolStripVectorButton("mockup", ProStudioIcons.MockupStudioCube, false) {
+                    onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.MOCKUP_STUDIO)
+                }
             }
             if (UniversalLayerToolHelper.supportsUniversalVisualTools(selectedLayer)) {
                 ToolStripButton("mask", R.drawable.pl_controls_shape_mask, onClick = onOpenMask)
@@ -2198,6 +2245,8 @@ private fun ToolParameterContent(
     onUpdateVectorLayer: (Boolean, (VectorLayer) -> VectorLayer) -> Unit,
     onUpdateVectorizeParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?, Float?) -> Unit,
     onApplyVectorize: () -> Unit,
+    onApplyVectorizeAndEditNodes: () -> Unit,
+    onSelectSiblingBezier: (Int) -> Unit,
     onSaveVectorSvg: (ExportFormat) -> Unit,
     onSetBezierEditMode: (Int) -> Unit,
     onToggleBezierTextMode: () -> Unit,
@@ -2228,6 +2277,7 @@ private fun ToolParameterContent(
     onAddCustomSticker: (String, String) -> Unit = { _, _ -> },
     onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
     onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit = {},
+    onAutoFitTextFontSize: () -> Unit = {},
     onCommitEditedImageBitmap: (String, Bitmap) -> Unit = { _, _ -> },
 ) {
     val selected = project.selectedLayer
@@ -2536,6 +2586,25 @@ private fun ToolParameterContent(
                     onBeginGesture(); onUpdateText(false) { l -> l.copy(textBgRadius = it.coerceAtLeast(0f)) }
                 }
             }
+        }
+        ToolKey.TEXT_WRAP -> if (textLayer != null) {
+            TextWrapDrawerContent(
+                layer = textLayer,
+                allLayers = project.layers,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
+                onUpdateText = onUpdateText
+            )
+        }
+        ToolKey.TEXT_COLUMNS -> if (textLayer != null) {
+            TextColumnsDrawerContent(
+                layer = textLayer,
+                allLayers = project.layers,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
+                onUpdateText = onUpdateText,
+                onAutoFitFontSize = onAutoFitTextFontSize
+            )
         }
         ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE -> if (selected != null) {
             val (curTex, curScale, curMaintain) = UniversalLayerToolHelper.getTexture(selected)
@@ -2991,7 +3060,7 @@ private fun ToolParameterContent(
                 PerspectiveMode.SKEW -> "Drag the 4 edge diamond handles or corners to slant smoothly."
                 PerspectiveMode.FREE_WARP -> "Drag any of the 16 mesh vertices to curve, arch, or bend smoothly."
             }
-            Text(hint, color = Color(0xFF38BDF8), fontSize = 10.5.sp)
+            Text(hint, color = Color(0xFFE5E5E5), fontSize = 10.5.sp)
 
             if (selected.perspective.mode == PerspectiveMode.PERSPECTIVE) {
                 fun buildSymPerspective(px: Float, py: Float): PerspectiveConfig {
@@ -3052,11 +3121,18 @@ private fun ToolParameterContent(
             )
         }
         ToolKey.BEZIER_EDITOR -> if (selected is BezierLayer) {
+            val siblingBeziers = if (selected.parentGroupId != null) {
+                project.layers.filter { it is BezierLayer && it.parentGroupId == selected.parentGroupId }
+            } else emptyList()
+            val sibIdx = siblingBeziers.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
             BezierEditorDrawerContent(
                 layer = selected,
                 editMode = ui.bezierEditMode,
                 textMode = ui.bezierTextMode,
                 selectedNodeIdx = ui.selectedBezierNodeIdx,
+                siblingIndex = sibIdx,
+                siblingCount = siblingBeziers.size,
+                onStepSibling = onSelectSiblingBezier,
                 buildEyedropperSources = buildEyedropperSources,
                 renderEyedropperBitmap = renderEyedropperBitmap,
                 onSetEditMode = onSetBezierEditMode,
@@ -3086,6 +3162,7 @@ private fun ToolParameterContent(
                 ui = ui,
                 onUpdateParams = onUpdateVectorizeParams,
                 onApplyToCanvas = onApplyVectorize,
+                onApplyAndEditNodes = onApplyVectorizeAndEditNodes,
                 onSaveSvg = onSaveVectorSvg
             )
         }
@@ -3511,17 +3588,19 @@ private fun ToolParameterContent(
                 onDistributeLayers = onDistributeLayers
             )
         }
-        ToolKey.LAYER_TEXT_WRAP -> if (selected is ImageLayer || selected is ShapeLayer || selected is VectorLayer) {
+        ToolKey.LAYER_TEXT_WRAP -> if (selected is ImageLayer || selected is ShapeLayer || selected is VectorLayer || selected is BezierLayer) {
             val curMode = when (selected) {
                 is ImageLayer -> selected.textWrapMode
                 is ShapeLayer -> selected.textWrapMode
                 is VectorLayer -> selected.textWrapMode
+                is BezierLayer -> selected.textWrapMode
                 else -> TextWrapMode.NONE
             }
             val curMargin = when (selected) {
                 is ImageLayer -> selected.textWrapMargin
                 is ShapeLayer -> selected.textWrapMargin
                 is VectorLayer -> selected.textWrapMargin
+                is BezierLayer -> selected.textWrapMargin
                 else -> 16f
             }
             Text("Magazine Text Wrap (Flows text around this object)", color = Color(0xFFCBD5E1), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
@@ -3530,11 +3609,12 @@ private fun ToolParameterContent(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 TextWrapMode.entries.forEach { mode ->
-                    PixelLabFlatButton(mode.label, curMode == mode, icon = LumaLabIcons.AlignJustify) {
+                    PixelLabFlatButton(mode.label, curMode == mode, icon = ProStudioIcons.TextWrapOut) {
                         when (selected) {
                             is ImageLayer -> onUpdateImage(true) { it.copy(textWrapMode = mode) }
                             is ShapeLayer -> onUpdateShape(true) { it.copy(textWrapMode = mode) }
                             is VectorLayer -> onUpdateVectorLayer(true) { it.copy(textWrapMode = mode) }
+                            is BezierLayer -> onUpdateBezierLayer(true) { it.copy(textWrapMode = mode) }
                             else -> Unit
                         }
                     }
@@ -3555,6 +3635,7 @@ private fun ToolParameterContent(
                         is ImageLayer -> onUpdateImage(false) { it.copy(textWrapMargin = m) }
                         is ShapeLayer -> onUpdateShape(false) { it.copy(textWrapMargin = m) }
                         is VectorLayer -> onUpdateVectorLayer(false) { it.copy(textWrapMargin = m) }
+                        is BezierLayer -> onUpdateBezierLayer(false) { it.copy(textWrapMargin = m) }
                         else -> Unit
                     }
                 }
@@ -3729,6 +3810,9 @@ private fun BezierEditorDrawerContent(
     editMode: Int,
     textMode: Boolean,
     selectedNodeIdx: Int?,
+    siblingIndex: Int = 0,
+    siblingCount: Int = 0,
+    onStepSibling: (Int) -> Unit = {},
     buildEyedropperSources: () -> List<EyedropperSource>,
     renderEyedropperBitmap: () -> Bitmap?,
     onSetEditMode: (Int) -> Unit,
@@ -3917,7 +4001,7 @@ private fun BezierEditorDrawerContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(activePenTool.third.first, activePenTool.second, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                            Icon(activePenTool.third.first, activePenTool.second, tint = Color.White, modifier = Modifier.size(16.dp))
                             Text(activePenTool.second, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Text("▾", color = Color(0xFFAAAAAA), fontSize = 11.sp)
@@ -3938,7 +4022,7 @@ private fun BezierEditorDrawerContent(
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                             Box(modifier = Modifier.size(5.dp).background(if (isSel) Color.White else Color.Transparent))
-                                            Icon(iconAndKey.first, mName, tint = if (isSel) Color(0xFF38BDF8) else Color.White, modifier = Modifier.size(18.dp))
+                                            Icon(iconAndKey.first, mName, tint = Color.White, modifier = Modifier.size(18.dp))
                                             Text(mName, color = Color.White, fontSize = 12.5.sp, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal)
                                         }
                                         Text(iconAndKey.second, color = Color(0xFFCCCCCC), fontSize = 11.sp)
@@ -3987,6 +4071,36 @@ private fun BezierEditorDrawerContent(
                         val nextNodes = layer.nodes.toMutableList()
                         nextNodes[selectedNodeIdx] = node.copy(isSmooth = !node.isSmooth)
                         onUpdateBezier { it.copy(nodes = nextNodes) }
+                    }
+                    if (layer.nodes.size > 2) {
+                        PixelLabFlatButton("Del Node", false, icon = ProStudioIcons.DeleteAnchorPoint) {
+                            onUpdateBezier { bl ->
+                                bl.copy(nodes = bl.nodes.filterIndexed { i, _ -> i != selectedNodeIdx })
+                            }
+                            onSelectNode(null)
+                        }
+                    }
+                }
+            }
+
+            if (siblingCount > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PixelLabFlatButton("< Prev Path", false, modifier = Modifier.weight(1f)) {
+                        onStepSibling(-1)
+                    }
+                    Text(
+                        text = "Path ${siblingIndex + 1}/$siblingCount",
+                        color = Color(0xFFD4D4D4),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    PixelLabFlatButton("Next Path >", false, modifier = Modifier.weight(1f)) {
+                        onStepSibling(1)
                     }
                 }
             }
@@ -4166,7 +4280,7 @@ private fun LayerLinkDrawerContent(
                 Icon(
                     imageVector = LumaLabIcons.Link,
                     contentDescription = null,
-                    tint = Color(0xFF38BDF8),
+                    tint = Color.White,
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
@@ -4211,7 +4325,7 @@ private fun LayerLinkDrawerContent(
                     color = Color.White,
                     fontSize = 12.sp
                 ),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF38BDF8)),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -4243,8 +4357,8 @@ private fun LayerLinkDrawerContent(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF1B2B44))
-                    .border(1.dp, Color(0xFF2680EB), RoundedCornerShape(6.dp))
+                    .background(Color(0xFF262626))
+                    .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                     .clickable {
                         val pasted = clipboard.getText()?.text?.trim().orEmpty()
                         if (pasted.isNotEmpty()) {
@@ -4256,7 +4370,7 @@ private fun LayerLinkDrawerContent(
                     }
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Text("Paste", color = Color(0xFF93C5FD), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("Paste", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -4270,8 +4384,8 @@ private fun LayerLinkDrawerContent(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF162538))
-                        .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(6.dp))
+                        .background(Color(0xFF262626))
+                        .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                         .clickable {
                             runCatching {
                                 context.startActivity(
@@ -4284,7 +4398,7 @@ private fun LayerLinkDrawerContent(
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text("Test Link", color = Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Test Link", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             if (!layer.linkUrl.isNullOrBlank() || urlDraft.isNotBlank()) {
@@ -4306,7 +4420,8 @@ private fun LayerLinkDrawerContent(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF2680EB))
+                    .background(Color(0xFF262626))
+                    .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                     .clickable {
                         val norm = normalizeLink(urlDraft)
                         urlDraft = norm.orEmpty()
@@ -4378,7 +4493,7 @@ private fun EraseColorDrawerContent(
         onUpdateLayer(false) { UniversalLayerToolHelper.setEraseColor(it, true, next) }
     }
 
-    val plBlue = Color(0xFF2680EB)
+    val plBlue = Color(0xFF262626)
     val swatchOpaque = Color((0xFF shl 24) or (activeRule.color and 0x00FFFFFF))
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4448,7 +4563,7 @@ private fun EraseColorDrawerContent(
                     }
                     if (autoBgBusy) {
                         CircularProgressIndicator(
-                            color = Color(0xFF38BDF8),
+                            color = Color.White,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(22.dp)
                         )
@@ -4758,8 +4873,8 @@ private fun TextFormatPanelContent(
                     modifier = Modifier
                         .weight(1f)
                         .height(34.dp)
-                        .background(if (selected) LumaColors.AccentBlue else Color(0xFF1E1E1E))
-                        .border(1.dp, if (selected) LumaColors.AccentBlue else Color(0xFF2C2C2C))
+                        .background(if (selected) LumaColors.StudioActive else Color(0xFF1E1E1E))
+                        .border(1.dp, if (selected) LumaColors.StudioActiveBorder else Color(0xFF2C2C2C))
                         .clickable { activeTab = idx },
                     contentAlignment = Alignment.Center
                 ) {
@@ -5157,8 +5272,8 @@ private fun TextFormatPanelContent(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(34.dp)
-                                .background(if (active) Color(0xFF1D2A3D) else Color(0xFF181818))
-                                .border(1.dp, if (active) LumaColors.AccentBlue else Color(0xFF343434))
+                                .background(if (active) Color(0xFF262626) else Color(0xFF181818))
+                                .border(1.dp, if (active) Color.White else Color(0xFF343434))
                                 .clickable { onUpdateText(false) { it.copy(antiAliasMode = mode) } },
                             contentAlignment = Alignment.Center
                         ) {
@@ -5189,8 +5304,8 @@ private fun TextFormatPanelContent(
                         modifier = Modifier
                             .width(38.dp)
                             .height(44.dp)
-                            .background(if (layer.textDirection != TextDirectionMode.AUTO) Color(0xFF1D2A3D) else Color(0xFF181818))
-                            .border(1.dp, if (layer.textDirection != TextDirectionMode.AUTO) LumaColors.AccentBlue else Color(0xFF3A3A3A))
+                            .background(if (layer.textDirection != TextDirectionMode.AUTO) Color(0xFF262626) else Color(0xFF181818))
+                            .border(1.dp, if (layer.textDirection != TextDirectionMode.AUTO) Color.White else Color(0xFF3A3A3A))
                             .clickable {
                                 onUpdateText(false) { l ->
                                     val nextDir = if (effRtl) TextDirectionMode.LTR else TextDirectionMode.RTL
@@ -5212,8 +5327,8 @@ private fun TextFormatPanelContent(
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .background(if (layer.isVerticalText) Color(0xFF1D2A3D) else Color(0xFF181818))
-                            .border(1.dp, if (layer.isVerticalText) LumaColors.AccentBlue else Color(0xFF3A3A3A))
+                            .background(if (layer.isVerticalText) Color(0xFF262626) else Color(0xFF181818))
+                            .border(1.dp, if (layer.isVerticalText) Color.White else Color(0xFF3A3A3A))
                             .clickable {
                                 onUpdateText(false) {
                                     val u = it.copy(isVerticalText = !it.isVerticalText)
@@ -5301,8 +5416,8 @@ private fun CharSquareToggleTile(
     Box(
         modifier = modifier
             .height(38.dp)
-            .background(if (active) Color(0xFF1D2A3D) else Color(0xFF171717))
-            .border(1.dp, if (active) LumaColors.AccentBlue else Color(0xFF343434))
+            .background(if (active) Color(0xFF262626) else Color(0xFF171717))
+            .border(1.dp, if (active) Color.White else Color(0xFF343434))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -5559,8 +5674,8 @@ private fun ParagraphSpacingControls(
                 modifier = Modifier
                     .weight(1f)
                     .height(40.dp)
-                    .background(if (layer.hyphenate) Color(0xFF1D2A3D) else Color(0xFF191919))
-                    .border(1.dp, if (layer.hyphenate) LumaColors.AccentBlue else Color(0xFF3A3A3A))
+                    .background(if (layer.hyphenate) Color(0xFF262626) else Color(0xFF191919))
+                    .border(1.dp, if (layer.hyphenate) Color.White else Color(0xFF3A3A3A))
                     .clickable {
                         onUpdateText(false) { l ->
                             val u = l.copy(hyphenate = !l.hyphenate)
@@ -5683,8 +5798,8 @@ private fun ParagraphSpacingControls(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(38.dp)
-                .background(if (layer.textWrapOptIn) Color(0xFF1D2A3D) else Color(0xFF191919))
-                .border(1.dp, if (layer.textWrapOptIn) LumaColors.AccentBlue else Color(0xFF3A3A3A))
+                .background(if (layer.textWrapOptIn) Color(0xFF262626) else Color(0xFF191919))
+                .border(1.dp, if (layer.textWrapOptIn) Color.White else Color(0xFF3A3A3A))
                 .clickable { onUpdateText(false) { it.copy(textWrapOptIn = !it.textWrapOptIn) } }
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -5800,7 +5915,7 @@ private fun PhotoshopAlignPanelContent(
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             textStyle = TextStyle(color = Color.White, fontSize = 10.sp),
-                            cursorBrush = SolidColor(Color(0xFF2680EB)),
+                            cursorBrush = SolidColor(Color.White),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -5872,8 +5987,8 @@ private fun FormatIconBtn(
     Box(
         modifier = modifier
             .height(44.dp)
-            .background(if (active) LumaColors.SliderBlue else LumaColors.SubtleBox)
-            .border(1.dp, if (active) LumaColors.AccentBlue else LumaColors.Divider)
+            .background(if (active) LumaColors.StudioActive else LumaColors.SubtleBox)
+            .border(1.dp, if (active) LumaColors.StudioActiveBorder else LumaColors.Divider)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -6210,6 +6325,7 @@ private fun ImageToVectorDrawerContent(
     ui: LumaUiState,
     onUpdateParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?, Float?) -> Unit,
     onApplyToCanvas: () -> Unit,
+    onApplyAndEditNodes: () -> Unit,
     onSaveSvg: (ExportFormat) -> Unit
 ) {
     var saveFormat by remember { mutableStateOf(ExportFormat.SVG) }
@@ -6224,7 +6340,7 @@ private fun ImageToVectorDrawerContent(
                 Icon(
                     if (isColorMode) LumaLabIcons.VecColorPalette else LumaLabIcons.VecLineArt,
                     null,
-                    tint = Color(0xFF38BDF8),
+                    tint = Color.White,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
@@ -6237,7 +6353,7 @@ private fun ImageToVectorDrawerContent(
             if (ui.isVectorizing) {
                 Text("Tracing paths...", color = Color(0xFFFBBF24), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
             } else if (ui.vectorizePathCount > 0) {
-                Text("${ui.vectorizePathCount} paths (live preview)", color = Color(0xFF38BDF8), fontSize = 10.5.sp)
+                Text("${ui.vectorizePathCount} paths (live preview)", color = Color(0xFFE5E5E5), fontSize = 10.5.sp)
             }
         }
 
@@ -6361,19 +6477,26 @@ private fun ImageToVectorDrawerContent(
             }
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             PixelLabFlatButton(
-                text = "Apply to Canvas",
+                text = "Apply Vector",
                 active = true,
                 modifier = Modifier.weight(1f),
                 iconRes = R.drawable.pl_done,
                 onClick = onApplyToCanvas
             )
             PixelLabFlatButton(
-                text = "Save .${saveFormat.label}",
+                text = "Edit Nodes",
                 active = false,
                 modifier = Modifier.weight(1f),
                 icon = LumaLabIcons.VectorPenNodes,
+                onClick = onApplyAndEditNodes
+            )
+            PixelLabFlatButton(
+                text = ".${saveFormat.label}",
+                active = false,
+                modifier = Modifier.weight(0.65f),
+                icon = LumaLabIcons.Save,
                 onClick = { onSaveSvg(saveFormat) }
             )
         }
@@ -6461,7 +6584,7 @@ private fun PhotoshopFilterDrawerContent(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(LumaLabIcons.SparkleFilter, null, tint = Color(0xFF2680EB), modifier = Modifier.size(15.dp))
+                Icon(LumaLabIcons.SparkleFilter, null, tint = Color.White, modifier = Modifier.size(15.dp))
                 Text(
                     text = if (config.material3d.enabled && selectedCategory == FilterCategory.METAL_GLASS_3D) {
                         "3D Material • ${config.material3d.material.label}"
@@ -6505,8 +6628,8 @@ private fun PhotoshopFilterDrawerContent(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isEditingMat) Color(0xFF2680EB) else Color(0xFF1F2937))
-                            .border(1.dp, if (isEditingMat) Color(0xFF60A5FA) else Color(0xFF334155), RoundedCornerShape(6.dp))
+                            .background(if (isEditingMat) Color(0xFF262626) else Color(0xFF181818))
+                            .border(1.dp, if (isEditingMat) Color.White else Color(0xFF333333), RoundedCornerShape(6.dp))
                             .clickable { selectedCategory = FilterCategory.METAL_GLASS_3D }
                             .padding(horizontal = 7.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -6529,8 +6652,8 @@ private fun PhotoshopFilterDrawerContent(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isEditing) Color(0xFF2680EB) else Color(0xFF1F2937))
-                            .border(1.dp, if (isEditing) Color(0xFF60A5FA) else Color(0xFF334155), RoundedCornerShape(6.dp))
+                            .background(if (isEditing) Color(0xFF262626) else Color(0xFF181818))
+                            .border(1.dp, if (isEditing) Color.White else Color(0xFF333333), RoundedCornerShape(6.dp))
                             .clickable {
                                 selectedCategory = entry.filterType.category
                                 onUpdateConfig(config.selectForEditing(entry.filterType))
@@ -6686,7 +6809,7 @@ private fun PhotoshopFilterDrawerContent(
             if (activeFilter.category == FilterCategory.LIQUIFY) {
                 Text(
                     text = "Drag directly on the canvas to warp (${activeFilter.label}). Ops: ${config.liquifyOps.size}",
-                    color = Color(0xFF2680EB),
+                    color = Color(0xFFE5E5E5),
                     fontSize = 11.sp
                 )
             }
@@ -6927,10 +7050,10 @@ private fun Material3DSwatchCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Color(0xFF1D3557) else Color(0xFF181A20))
+            .background(if (selected) Color(0xFF262626) else Color(0xFF181A20))
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) Color(0xFF38BDF8) else Color(0xFF2D313C),
+                color = if (selected) Color.White else Color(0xFF2D313C),
                 shape = RoundedCornerShape(8.dp)
             )
             .clickable(onClick = onClick)
@@ -7041,7 +7164,7 @@ private fun Material3DBrowserDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(LumaLabIcons.SparkleFilter, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
+                Icon(LumaLabIcons.SparkleFilter, null, tint = Color.White, modifier = Modifier.size(15.dp))
                 Box(modifier = Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text("Search 70+ 3D materials (gold, wood, leaf, lava, balloon, cloud, fur...)", color = Color(0xFF64748B), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -7051,7 +7174,7 @@ private fun Material3DBrowserDialog(
                         onValueChange = { query = it },
                         singleLine = true,
                         textStyle = TextStyle(color = Color.White, fontSize = 12.5.sp),
-                        cursorBrush = SolidColor(Color(0xFF38BDF8)),
+                        cursorBrush = SolidColor(Color.White),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -7154,7 +7277,7 @@ private fun Material3DStudioSection(
                         onValueChange = { searchQuery = it },
                         singleLine = true,
                         textStyle = TextStyle(color = Color.White, fontSize = 11.5.sp),
-                        cursorBrush = SolidColor(Color(0xFF38BDF8)),
+                        cursorBrush = SolidColor(Color.White),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -7370,7 +7493,7 @@ private fun LightroomAdjustDockPanel(
     var showCurve by remember { mutableStateOf(false) }
     var activeChannel by remember { mutableStateOf(CurveChannel.LUMA) }
 
-    val lrBlue = Color(0xFF2680EB)
+    val lrBlue = Color(0xFF262626)
     val lrDrawerBg = Color(0xE8161616)
     val lrStripBg = Color(0xFF161616)
     val lrBottomBg = Color(0xFF121212)
@@ -7492,7 +7615,7 @@ private fun LightroomAdjustDockPanel(
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Pro Studio", color = Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("Pro Studio", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -7957,7 +8080,7 @@ private fun DockToneCurveCard(
                 val isDrag = idx == activeIdx
                 val r = if (isDrag) 8.dp.toPx() else 6.dp.toPx()
                 drawCircle(Color(0xFF141414), radius = r, center = Offset(sx, sy))
-                drawCircle(if (isDrag) Color(0xFF2680EB) else channelColor, radius = r, center = Offset(sx, sy), style = Stroke(width = 2.2.dp.toPx()))
+                drawCircle(if (isDrag) Color.White else channelColor, radius = r, center = Offset(sx, sy), style = Stroke(width = 2.2.dp.toPx()))
             }
         }
 
@@ -7978,7 +8101,7 @@ private fun DockToneCurveCard(
                             .background(Color(ch.colorInt))
                             .border(
                                 width = if (sel) 2.5.dp else 1.dp,
-                                color = if (sel) Color(0xFF2680EB) else Color(0x66FFFFFF),
+                                color = if (sel) Color.White else Color(0x66FFFFFF),
                                 shape = CircleShape
                             )
                             .clickable { onSelectChannel(ch) },
@@ -7995,7 +8118,7 @@ private fun DockToneCurveCard(
             }
             Text(
                 text = "Reset",
-                color = Color(0xFF38BDF8),
+                color = Color.White,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier

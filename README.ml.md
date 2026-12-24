@@ -1,19 +1,19 @@
 
 <p align="center">
-  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.7/LumaLab-v1.0.7.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.7%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+  <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.8/LumaLab-v1.0.8.apk">
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.8%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 
-### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.7`)
+### 📦 റിലീസ് അസറ്റ്സ് (`v1.0.8`)
 
 | ഫയൽ | വലിപ്പം | നേരിട്ട് ഡൗൺലോഡ് |
 | :--- | :---: | :--- |
-| 📱 **`LumaLab-v1.0.7.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.7/LumaLab-v1.0.7.apk) |
+| 📱 **`LumaLab-v1.0.8.apk`** (`arm64-v8a` / `armeabi-v7a`) | ~165 MB | [⬇️ APK ഡൗൺലോഡ് ചെയ്യുക](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.8/LumaLab-v1.0.8.apk) |
 | ⚡ **`LumaLab-delta-*.lpatch`** (`LPD1` Smart Delta) | ~3–19 MB | [⬇️ Releases Assets](https://github.com/shamil-ai/LumaLab/releases/latest) |
-| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.7/checksums.sha256) |
-| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.7.zip) |
-| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.7.tar.gz) |
+| 🔐 **`checksums.sha256`** | 85 B | [⬇️ Checksum ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/releases/download/v1.0.8/checksums.sha256) |
+| 🗜️ **`Source code (zip)`** | — | [⬇️ ZIP ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.8.zip) |
+| 🗜️ **`Source code (tar.gz)`** | — | [⬇️ TAR.GZ ഡൗൺലോഡ്](https://github.com/shamil-ai/LumaLab/archive/refs/tags/v1.0.8.tar.gz) |
 
 > **സഹായം / അപ്‌ഡേറ്റ് ആവശ്യങ്ങൾക്ക്:** **+91 6238986403** ([WhatsApp](https://wa.me/916238986403) • [Telegram](https://t.me/+916238986403))
 
@@ -35,12 +35,12 @@
 
 **ആൻഡ്രോയിഡിനായുള്ള മൊബൈൽ-ഫസ്റ്റ്, ഓഫ്‌ലൈൻ ഗ്രാഫിക് ഡിസൈൻ, ടൈപ്പോഗ്രഫി & വെക്ടർ സ്റ്റുഡിയോ**
 
-[![Latest Release](https://img.shields.io/github/v/release/shamil-ai/LumaLab?style=for-the-badge&color=2680EB)](https://github.com/shamil-ai/LumaLab/releases/latest)
-[![License: MIT](https://img.shields.io/github/license/shamil-ai/LumaLab?style=for-the-badge&color=38BDF8)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/shamil-ai/LumaLab?style=for-the-badge&color=262626)](https://github.com/shamil-ai/LumaLab/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/shamil-ai/LumaLab?style=for-the-badge&color=404040)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![GitHub Downloads](https://img.shields.io/github/downloads/shamil-ai/LumaLab/total?style=for-the-badge&color=0EA5E9)](https://github.com/shamil-ai/LumaLab/releases)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-262626?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![GitHub Downloads](https://img.shields.io/github/downloads/shamil-ai/LumaLab/total?style=for-the-badge&color=404040)](https://github.com/shamil-ai/LumaLab/releases)
 
 <p>
   <a href="#features">പ്രത്യേകതകൾ</a> ·
@@ -54,7 +54,7 @@
 </div>
 
 > [!TIP]
-> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.7.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
+> **ഇൻസ്റ്റാൾ ചെയ്യാൻ തയ്യാറാണോ?** `LumaLab-v1.0.8.apk` ഡൗൺലോഡ് ചെയ്യാനും `checksums.sha256` ഉപയോഗിച്ച് പരിശോധിക്കാനും നേരെ [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) വിഭാഗത്തിലേക്ക് പോകുക.
 
 ---
 

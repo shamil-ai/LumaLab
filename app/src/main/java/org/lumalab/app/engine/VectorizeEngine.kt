@@ -685,4 +685,190 @@ object VectorizeEngine {
             ExportResult(false, "", t.message ?: "Failed saving .$ext") to null
         }
     }
+
+    /**
+     * Parses an SVG path string (supporting compound subpaths separated by M/m/Z and cubic C/c,
+     * quadratic Q/q, and H/V/L segments) into editable normalized Bezier contours preserving exact
+     * cubic anchor control handles for the Pen Node Editor.
+     */
+    fun svgPathToBezierContours(
+        svgPathData: String,
+        srcW: Float,
+        srcH: Float,
+        maxNodesPerContour: Int = 48
+    ): List<Pair<Boolean, List<org.lumalab.app.model.BezierNode>>> {
+        if (svgPathData.isBlank()) return emptyList()
+        val w = srcW.coerceAtLeast(1f)
+        val h = srcH.coerceAtLeast(1f)
+        data class MutableNode(
+            var x: Float,
+            var y: Float,
+            var c1x: Float,
+            var c1y: Float,
+            var c2x: Float,
+            var c2y: Float,
+            var isSmooth: Boolean
+        )
+
+        val rawContours = ArrayList<Pair<Boolean, MutableList<MutableNode>>>()
+        var current = ArrayList<MutableNode>()
+        var isClosed = false
+        var startX = 0f
+        var startY = 0f
+
+        fun finishSubpath(closed: Boolean) {
+            if (current.size >= 2) {
+                val first = current.first()
+                val last = current.last()
+                if (closed && current.size >= 3 &&
+                    kotlin.math.hypot((last.x - first.x).toDouble(), (last.y - first.y).toDouble()) < 0.004
+                ) {
+                    first.c1x = last.c1x
+                    first.c1y = last.c1y
+                    current.removeAt(current.lastIndex)
+                }
+                if (current.size >= 2) {
+                    rawContours.add(closed to current)
+                }
+            }
+            current = ArrayList()
+            isClosed = false
+        }
+
+        val tokens = Regex("""[MmLlHhVvCcQqSsTtZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?""")
+            .findAll(svgPathData).map { it.value }.toList()
+        var idx = 0
+        var cmd = 'M'
+        var cx = 0f
+        var cy = 0f
+        fun nextF(): Float? = tokens.getOrNull(idx++)?.toFloatOrNull()
+        fun nx(px: Float) = (px / w).coerceIn(-0.1f, 1.1f)
+        fun ny(py: Float) = (py / h).coerceIn(-0.1f, 1.1f)
+
+        while (idx < tokens.size) {
+            val t = tokens[idx]
+            if (t.length == 1 && t[0].isLetter()) {
+                val nc = t[0]
+                idx++
+                if (nc == 'Z' || nc == 'z') {
+                    isClosed = true
+                    cx = startX
+                    cy = startY
+                    finishSubpath(true)
+                    continue
+                }
+                cmd = nc
+                continue
+            }
+            when (cmd) {
+                'M', 'm' -> {
+                    if (current.isNotEmpty()) finishSubpath(isClosed)
+                    val px = nextF() ?: break
+                    val py = nextF() ?: break
+                    if (cmd == 'm' && rawContours.isNotEmpty()) {
+                        cx += px; cy += py
+                    } else {
+                        cx = px; cy = py
+                    }
+                    startX = cx; startY = cy
+                    val ax = nx(cx); val ay = ny(cy)
+                    current.add(MutableNode(ax, ay, ax, ay, ax, ay, false))
+                    cmd = if (cmd == 'm') 'l' else 'L'
+                }
+                'L', 'l' -> {
+                    val px = nextF() ?: break
+                    val py = nextF() ?: break
+                    if (cmd == 'l') { cx += px; cy += py } else { cx = px; cy = py }
+                    val ax = nx(cx); val ay = ny(cy)
+                    current.add(MutableNode(ax, ay, ax, ay, ax, ay, false))
+                }
+                'H', 'h' -> {
+                    val px = nextF() ?: break
+                    cx = if (cmd == 'h') cx + px else px
+                    val ax = nx(cx); val ay = ny(cy)
+                    current.add(MutableNode(ax, ay, ax, ay, ax, ay, false))
+                }
+                'V', 'v' -> {
+                    val py = nextF() ?: break
+                    cy = if (cmd == 'v') cy + py else py
+                    val ax = nx(cx); val ay = ny(cy)
+                    current.add(MutableNode(ax, ay, ax, ay, ax, ay, false))
+                }
+                'C', 'c' -> {
+                    val x1 = nextF() ?: break; val y1 = nextF() ?: break
+                    val x2 = nextF() ?: break; val y2 = nextF() ?: break
+                    val ex = nextF() ?: break; val ey = nextF() ?: break
+                    val ax1: Float; val ay1: Float
+                    val ax2: Float; val ay2: Float
+                    val aex: Float; val aey: Float
+                    if (cmd == 'c') {
+                        ax1 = cx + x1; ay1 = cy + y1
+                        ax2 = cx + x2; ay2 = cy + y2
+                        aex = cx + ex; aey = cy + ey
+                    } else {
+                        ax1 = x1; ay1 = y1
+                        ax2 = x2; ay2 = y2
+                        aex = ex; aey = ey
+                    }
+                    cx = aex; cy = aey
+                    val prev = current.lastOrNull()
+                    if (prev != null) {
+                        prev.c2x = nx(ax1)
+                        prev.c2y = ny(ay1)
+                        prev.isSmooth = true
+                    }
+                    val endX = nx(cx); val endY = ny(cy)
+                    current.add(MutableNode(endX, endY, nx(ax2), ny(ay2), endX, endY, true))
+                }
+                'Q', 'q' -> {
+                    val qx = nextF() ?: break; val qy = nextF() ?: break
+                    val ex = nextF() ?: break; val ey = nextF() ?: break
+                    val aqx = if (cmd == 'q') cx + qx else qx
+                    val aqy = if (cmd == 'q') cy + qy else qy
+                    val aex = if (cmd == 'q') cx + ex else ex
+                    val aey = if (cmd == 'q') cy + ey else ey
+                    // Degree elevation: quadratic -> cubic control handles
+                    val c1xPx = cx + (2f / 3f) * (aqx - cx)
+                    val c1yPx = cy + (2f / 3f) * (aqy - cy)
+                    val c2xPx = aex + (2f / 3f) * (aqx - aex)
+                    val c2yPx = aey + (2f / 3f) * (aqy - aey)
+                    cx = aex; cy = aey
+                    current.lastOrNull()?.let { prev ->
+                        prev.c2x = nx(c1xPx); prev.c2y = ny(c1yPx); prev.isSmooth = true
+                    }
+                    val endX = nx(cx); val endY = ny(cy)
+                    current.add(MutableNode(endX, endY, nx(c2xPx), ny(c2yPx), endX, endY, true))
+                }
+                else -> idx++
+            }
+        }
+        if (current.isNotEmpty()) finishSubpath(isClosed)
+
+        return rawContours.map { (closed, nodes) ->
+            val kept: List<MutableNode> = if (nodes.size > maxNodesPerContour) {
+                val step = nodes.size.toFloat() / maxNodesPerContour.toFloat()
+                List(maxNodesPerContour) { i ->
+                    val orig = nodes[(i * step).toInt().coerceIn(0, nodes.lastIndex)]
+                    val scale = 1f / step.coerceAtLeast(1f)
+                    orig.copy(
+                        c1x = orig.x + (orig.c1x - orig.x) * scale,
+                        c1y = orig.y + (orig.c1y - orig.y) * scale,
+                        c2x = orig.x + (orig.c2x - orig.x) * scale,
+                        c2y = orig.y + (orig.c2y - orig.y) * scale
+                    )
+                }
+            } else nodes
+            closed to kept.map { n ->
+                org.lumalab.app.model.BezierNode(
+                    x = n.x.coerceIn(0f, 1f),
+                    y = n.y.coerceIn(0f, 1f),
+                    c1x = n.c1x.coerceIn(-0.15f, 1.15f),
+                    c1y = n.c1y.coerceIn(-0.15f, 1.15f),
+                    c2x = n.c2x.coerceIn(-0.15f, 1.15f),
+                    c2y = n.c2y.coerceIn(-0.15f, 1.15f),
+                    isSmooth = n.isSmooth
+                )
+            }
+        }
+    }
 }

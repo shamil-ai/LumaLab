@@ -345,4 +345,183 @@ object ProStudioIcons {
             }
         }.build()
     }
+
+    // --- PHOTOSHOP LASSO & SELECTION SUITE (7 Icons) ---
+
+    // 1. Freehand Lasso Tool (Classic curved rope loop + tail)
+    val LassoFreehand: ImageVector by lazy {
+        ImageVector.Builder("LassoFreehand", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 4f)
+                curveTo(17.2f, 4f, 20.5f, 7.2f, 20.5f, 10.8f)
+                curveTo(20.5f, 14.4f, 16.8f, 16.5f, 11.8f, 16.5f)
+                curveTo(6.8f, 16.5f, 3.5f, 14.1f, 3.5f, 10.5f)
+                curveTo(3.5f, 6.9f, 7.2f, 4f, 12f, 4f)
+                close()
+            }
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round) {
+                moveTo(8.5f, 16.2f)
+                curveTo(7.2f, 18.2f, 9.2f, 20.2f, 11.8f, 20.8f)
+            }
+        }.build()
+    }
+
+    // 2. Polygonal Lasso Tool (Angular faceted polygon + rope tail)
+    val LassoPolygonal: ImageVector by lazy {
+        ImageVector.Builder("LassoPolygonal", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4.5f, 9.5f); lineTo(10.5f, 4f); lineTo(19.5f, 7.5f); lineTo(17.5f, 15.5f); lineTo(8.5f, 15.5f); close()
+            }
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round) {
+                moveTo(8.5f, 15.5f); lineTo(7f, 19.5f); lineTo(11f, 20.5f)
+            }
+        }.build()
+    }
+
+    // 3. Magnetic Lasso Tool (Lasso loop + horseshoe magnet)
+    val LassoMagnetic: ImageVector by lazy {
+        ImageVector.Builder("LassoMagnetic", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(11.5f, 4f)
+                curveTo(16.5f, 4f, 19.8f, 6.8f, 19.8f, 10f)
+                curveTo(19.8f, 13.2f, 16f, 15.5f, 11.2f, 15.5f)
+                curveTo(6.5f, 15.5f, 3.5f, 13f, 3.5f, 9.8f)
+                curveTo(3.5f, 6.8f, 7f, 4f, 11.5f, 4f)
+            }
+            // Horseshoe magnet bottom-right
+            path(stroke = w, strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round) {
+                moveTo(13.5f, 14f); lineTo(13.5f, 18.2f)
+                arcToRelative(2.8f, 2.8f, 0f, false, false, 5.6f, 0f)
+                lineTo(19.1f, 14f)
+            }
+        }.build()
+    }
+
+    // 4. Object Selection Tool (Dashed frame + pointer arrow)
+    val ObjectSelection: ImageVector by lazy {
+        ImageVector.Builder("ObjectSelection", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round) {
+                moveTo(4f, 7f); lineTo(4f, 4f); lineTo(7f, 4f)
+                moveTo(11f, 4f); lineTo(14f, 4f)
+                moveTo(18f, 4f); lineTo(20f, 4f); lineTo(20f, 7f)
+                moveTo(4f, 11f); lineTo(4f, 14f)
+                moveTo(4f, 18f); lineTo(4f, 20f); lineTo(7f, 20f)
+            }
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(11.5f, 10.5f); lineTo(20.5f, 16f); lineTo(16.2f, 16.8f); lineTo(14.5f, 20.8f); close()
+            }
+        }.build()
+    }
+
+    // 5. Quick Selection Brush (Brush tip + dashed selection arc)
+    val QuickSelection: ImageVector by lazy {
+        ImageVector.Builder("QuickSelection", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(14.5f, 4f); lineTo(20f, 9.5f); lineTo(11f, 18.5f); lineTo(6.5f, 18.5f); lineTo(6.5f, 14f); close()
+            }
+            path(fill = w) {
+                moveTo(4.2f, 11f); arcToRelative(0.9f, 0.9f, 0f, true, true, 0.01f, 0f)
+                moveTo(5.2f, 7.2f); arcToRelative(0.9f, 0.9f, 0f, true, true, 0.01f, 0f)
+                moveTo(8.5f, 4.8f); arcToRelative(0.9f, 0.9f, 0f, true, true, 0.01f, 0f)
+            }
+        }.build()
+    }
+
+    // 6. Magic Wand Tool (Diagonal wand + star burst)
+    val MagicWand: ImageVector by lazy {
+        ImageVector.Builder("MagicWand", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round) {
+                moveTo(4.5f, 19.5f); lineTo(15.5f, 8.5f)
+            }
+            path(stroke = w, strokeLineWidth = 1.5f, strokeLineCap = StrokeCap.Round) {
+                moveTo(16.5f, 3.5f); lineTo(16.5f, 6f)
+                moveTo(16.5f, 10f); lineTo(16.5f, 12.5f)
+                moveTo(12f, 7.5f); lineTo(14.5f, 7.5f)
+                moveTo(18.5f, 7.5f); lineTo(21f, 7.5f)
+                moveTo(19.5f, 4.5f); lineTo(18f, 6f)
+            }
+        }.build()
+    }
+
+    // 7. Selection Brush Tool (Circular brush nib + dashed ring)
+    val SelectionBrush: ImageVector by lazy {
+        ImageVector.Builder("SelectionBrush", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round) {
+                moveTo(12f, 4f); arcToRelative(8f, 8f, 0f, false, true, 7.5f, 5.2f)
+                moveTo(19.5f, 14.8f); arcToRelative(8f, 8f, 0f, false, true, -7.5f, 5.2f)
+                moveTo(7.2f, 18.4f); arcToRelative(8f, 8f, 0f, false, true, -3.2f, -6.4f)
+                moveTo(4.8f, 8.4f); arcToRelative(8f, 8f, 0f, false, true, 4.2f, -3.8f)
+            }
+            path(fill = w) {
+                moveTo(12f, 8.5f); arcToRelative(3.5f, 3.5f, 0f, true, true, -0.01f, 0f)
+            }
+        }.build()
+    }
+
+    // --- TEXT WRAP, MAGAZINE COLUMNS & MOCKUP STUDIO (4 Icons) ---
+
+    // 8. Wrap Out (Text lines wrapping cleanly around a center object)
+    val TextWrapOut: ImageVector by lazy {
+        ImageVector.Builder("TextWrapOut", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round) {
+                moveTo(3.5f, 5f); lineTo(20.5f, 5f)
+                moveTo(3.5f, 9.5f); lineTo(7.5f, 9.5f)
+                moveTo(16.5f, 9.5f); lineTo(20.5f, 9.5f)
+                moveTo(3.5f, 14.5f); lineTo(7.5f, 14.5f)
+                moveTo(16.5f, 14.5f); lineTo(20.5f, 14.5f)
+                moveTo(3.5f, 19f); lineTo(20.5f, 19f)
+            }
+            path(stroke = w, strokeLineWidth = 1.6f, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(9.5f, 9f); lineTo(14.5f, 9f); lineTo(14.5f, 15f); lineTo(9.5f, 15f); close()
+            }
+        }.build()
+    }
+
+    // 9. Wrap In (Text lines fitted inside a circular/polygon shape frame)
+    val TextWrapIn: ImageVector by lazy {
+        ImageVector.Builder("TextWrapIn", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.6f) {
+                moveTo(12f, 3.5f)
+                arcToRelative(8.5f, 8.5f, 0f, true, true, -0.01f, 0f)
+            }
+            path(stroke = w, strokeLineWidth = 1.6f, strokeLineCap = StrokeCap.Round) {
+                moveTo(8f, 8.5f); lineTo(16f, 8.5f)
+                moveTo(6.5f, 12f); lineTo(17.5f, 12f)
+                moveTo(8f, 15.5f); lineTo(16f, 15.5f)
+            }
+        }.build()
+    }
+
+    // 10. Magazine Multi-Column Area Text (3 columns inside page frame)
+    val MagazineColumns: ImageVector by lazy {
+        ImageVector.Builder("MagazineColumns", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.6f, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(3.5f, 4.5f); lineTo(20.5f, 4.5f); lineTo(20.5f, 19.5f); lineTo(3.5f, 19.5f); close()
+            }
+            path(stroke = w, strokeLineWidth = 1.6f, strokeLineCap = StrokeCap.Round) {
+                moveTo(6.5f, 8f); lineTo(8.5f, 8f)
+                moveTo(6.5f, 12f); lineTo(8.5f, 12f)
+                moveTo(6.5f, 16f); lineTo(8.5f, 16f)
+                moveTo(11f, 8f); lineTo(13f, 8f)
+                moveTo(11f, 12f); lineTo(13f, 12f)
+                moveTo(11f, 16f); lineTo(13f, 16f)
+                moveTo(15.5f, 8f); lineTo(17.5f, 8f)
+                moveTo(15.5f, 12f); lineTo(17.5f, 12f)
+                moveTo(15.5f, 16f); lineTo(17.5f, 16f)
+            }
+        }.build()
+    }
+
+    // 11. Mockup Studio (3D Isometric Presentation Box / Scene)
+    val MockupStudioCube: ImageVector by lazy {
+        ImageVector.Builder("MockupStudioCube", 24.dp, 24.dp, 24f, 24f).apply {
+            path(stroke = w, strokeLineWidth = 1.7f, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3.2f); lineTo(20f, 7.6f); lineTo(20f, 16.4f); lineTo(12f, 20.8f); lineTo(4f, 16.4f); lineTo(4f, 7.6f); close()
+            }
+            path(stroke = w, strokeLineWidth = 1.6f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4f, 7.6f); lineTo(12f, 12f); lineTo(20f, 7.6f)
+                moveTo(12f, 12f); lineTo(12f, 20.8f)
+            }
+        }.build()
+    }
 }

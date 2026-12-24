@@ -303,7 +303,7 @@ fun ProAdjustOverlay(
     val lrStripBg = Color(0xFF161616)
     val lrBottomBg = Color(0xFF121212)
     val lrActiveTile = Color(0xFF3A3A3A)
-    val lrBlue = Color(0xFF2680EB)
+    val lrBlue = Color(0xFF262626)
 
     Column(
         modifier = modifier
@@ -1649,7 +1649,7 @@ private fun FullCanvasToneCurveOverlay(
                             .background(Color(ch.colorInt))
                             .border(
                                 width = if (sel) 2.dp else 1.dp,
-                                color = if (sel) Color(0xFF2680EB) else Color(0x66FFFFFF),
+                                color = if (sel) Color.White else Color(0x66FFFFFF),
                                 shape = CircleShape
                             )
                             .clickable { onSelectChannel(ch) },
@@ -1759,8 +1759,8 @@ private fun LrColorChip(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(if (active) Color(0xFF3A3A3A) else Color(0xFF242424))
-            .border(1.dp, if (active) Color(0xFF2680EB) else Color(0xFF3D3D3D), RoundedCornerShape(4.dp))
+            .background(if (active) Color(0xFF262626) else Color(0xFF1A1A1A))
+            .border(1.dp, if (active) Color(0xFF737373) else Color(0xFF3D3D3D), RoundedCornerShape(4.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1813,9 +1813,9 @@ private fun LrToggleRow(label: String, checked: Boolean, onCheckedChange: (Boole
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = Color(0xFF2680EB),
+                checkedTrackColor = Color(0xFF737373),
                 uncheckedThumbColor = Color(0xFF999999),
-                uncheckedTrackColor = Color(0xFF2C2C2C)
+                uncheckedTrackColor = Color(0xFF262626)
             )
         )
     }

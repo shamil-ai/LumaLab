@@ -1296,6 +1296,30 @@ enum class TextWrapMode(val label: String) {
     JUMP_OBJECT("Jump Object")
 }
 
+enum class WrapOutSide(val label: String) {
+    BOTH("Both"),
+    LEFT("Left"),
+    RIGHT("Right")
+}
+
+enum class WrapOutContour(val label: String) {
+    ALPHA("Tight PNG Alpha"),
+    BOX("Bounding Box")
+}
+
+enum class WrapInShapeType(val label: String) {
+    CIRCLE("Circle"),
+    OVAL("Oval"),
+    ROUNDED_RECT("Rounded"),
+    DIAMOND("Diamond"),
+    HEXAGON("Hexagon"),
+    HEART("Heart"),
+    ARCH("Arch"),
+    STAR("Star"),
+    SPEECH_BUBBLE("Bubble"),
+    CUSTOM_LAYER("Pick Layer")
+}
+
 enum class TextListStyle(val label: String) {
     NONE("None"),
     BULLET("Bullet"),
@@ -1430,6 +1454,22 @@ data class TextLayer(
     val textPathIntensity: Float = 50f,
     val textPathOffset: Float = 0f,
     val autoFitBox: Boolean = false,
+    // Dual Text Wrap (Wrap Out + Wrap In) & Magazine Multi-Column Area Text
+    val wrapOutActive: Boolean = false,
+    val wrapOutSide: WrapOutSide = WrapOutSide.BOTH,
+    val wrapOutContour: WrapOutContour = WrapOutContour.ALPHA,
+    val wrapInEnabled: Boolean = false,
+    val wrapInShape: WrapInShapeType = WrapInShapeType.CIRCLE,
+    val wrapInTargetLayerId: String? = null,
+    val wrapInPadding: Float = 16f,
+    val wrapInShowBorder: Boolean = true,
+    val wrapInBorderColor: Int = 0xFFFFFFFF.toInt(),
+    val wrapInBorderWidth: Float = 2.5f,
+    val columnCount: Int = 1,
+    val columnGap: Float = 24f,
+    val columnDivider: Boolean = false,
+    val balanceColumns: Boolean = false,
+    val areaHeight: Float = 0f,
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
     override val clipZoom: Float = 1f,
@@ -1725,6 +1765,8 @@ data class DrawingLayer(
     val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
     val bezierMask: BezierMaskConfig = BezierMaskConfig(),
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    val textWrapMode: TextWrapMode = TextWrapMode.NONE,
+    val textWrapMargin: Float = 16f,
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
     override val clipZoom: Float = 1f,
@@ -1833,6 +1875,8 @@ data class BezierLayer(
     val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
     val bezierMask: BezierMaskConfig = BezierMaskConfig(),
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    val textWrapMode: TextWrapMode = TextWrapMode.NONE,
+    val textWrapMargin: Float = 16f,
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
     override val clipZoom: Float = 1f,
@@ -1929,6 +1973,8 @@ data class ArrowLayer(
     val shapeMask: ShapeMaskConfig = ShapeMaskConfig(),
     val bezierMask: BezierMaskConfig = BezierMaskConfig(),
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
+    val textWrapMode: TextWrapMode = TextWrapMode.NONE,
+    val textWrapMargin: Float = 16f,
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
     override val clipZoom: Float = 1f,

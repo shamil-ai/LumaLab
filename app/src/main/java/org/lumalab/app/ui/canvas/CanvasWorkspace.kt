@@ -85,7 +85,7 @@ import kotlin.math.*
 
 private enum class ActiveHandle {
     NONE, MOVE,
-    TEXT_FONT_SIZE, TEXT_BOX_WIDTH, TEXT_BOX_WIDTH_LEFT,
+    TEXT_FONT_SIZE, TEXT_BOX_WIDTH, TEXT_BOX_WIDTH_LEFT, TEXT_BOX_HEIGHT,
     RESIZE_CORNER, RESIZE_TOP, RESIZE_LEFT, RESIZE_RIGHT, RESIZE_BOTTOM,
     ROTATE,
     GUIDE_H, GUIDE_V,
@@ -169,7 +169,7 @@ fun CanvasWorkspace(
     onEndGesture: () -> Unit,
     onTransformLayer: (x: Float?, y: Float?, scaleX: Float?, scaleY: Float?, rotation: Float?) -> Unit,
     onUpdateShapeGeometry: (x: Float, y: Float, width: Float, height: Float, cornerRadius: Float, cornerRadiusPercent: Float?) -> Unit = { _, _, _, _, _, _ -> },
-    onUpdateTextBox: (width: Float?, fontSize: Float?) -> Unit = { _, _ -> },
+    onUpdateTextBox: (width: Float?, fontSize: Float?, areaHeight: Float?) -> Unit = { _, _, _ -> },
     onCommitTextCornerResize: (x: Float, y: Float, ratio: Float, anchorCornerIndex: Int) -> Unit = { _, _, _, _ -> },
     onCommitDrawStroke: (DrawStroke) -> Unit,
     isEraseLoupeActive: Boolean = false,
@@ -1142,6 +1142,14 @@ fun CanvasWorkspace(
                                             bestInsertIdx = i + 1
                                         }
                                     }
+                                    if (selected.isClosed && selected.nodes.size >= 3) {
+                                        val a = selected.nodes.last()
+                                        val b = selected.nodes.first()
+                                        val d = distPointToSegment(norm.x, norm.y, a.x, a.y, b.x, b.y)
+                                        if (d < bestDist) {
+                                            bestInsertIdx = selected.nodes.size
+                                        }
+                                    }
                                     val prevN = selected.nodes[(bestInsertIdx - 1).coerceIn(0, selected.nodes.lastIndex)]
                                     val nextN = selected.nodes[bestInsertIdx.coerceIn(0, selected.nodes.lastIndex)]
                                     val tx = (nextN.x - prevN.x) * 0.22f
@@ -1296,6 +1304,9 @@ fun CanvasWorkspace(
                             candidates.add(ActiveHandle.TEXT_FONT_SIZE to corners[3])
                             if (hScreen >= 20.dp.toPx()) {
                                 candidates.add(ActiveHandle.TEXT_BOX_WIDTH to rightMid)
+                            }
+                            if (wScreen >= 20.dp.toPx()) {
+                                candidates.add(ActiveHandle.TEXT_BOX_HEIGHT to bottomMid)
                             }
                         } else if (selected is ShapeLayer) {
                             candidates.add(ActiveHandle.RESIZE_CORNER to corners[2])
@@ -1453,7 +1464,7 @@ fun CanvasWorkspace(
                         return Offset((lx / lw + 0.5f).coerceIn(-0.2f, 1.2f), (ly / lh + 0.5f).coerceIn(-0.2f, 1.2f))
                     }
                     val isDirectTransformMode = mode == ActiveHandle.MOVE || mode == ActiveHandle.ROTATE ||
-                        mode == ActiveHandle.TEXT_FONT_SIZE || mode == ActiveHandle.TEXT_BOX_WIDTH ||
+                        mode == ActiveHandle.TEXT_FONT_SIZE || mode == ActiveHandle.TEXT_BOX_WIDTH || mode == ActiveHandle.TEXT_BOX_HEIGHT ||
                         mode == ActiveHandle.RESIZE_CORNER || mode == ActiveHandle.RESIZE_TOP ||
                         mode == ActiveHandle.RESIZE_LEFT || mode == ActiveHandle.RESIZE_RIGHT ||
                         mode == ActiveHandle.RESIZE_BOTTOM
@@ -1582,7 +1593,10 @@ fun CanvasWorkspace(
                                             onCommitTextCornerResize(liveX, liveY, ratio, 1)
                                         } else if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer && liveTextWidth > 0f) {
                                             onTransformLayer(liveX, liveY, null, null, null)
-                                            onUpdateTextBox(liveTextWidth, null)
+                                            onUpdateTextBox(liveTextWidth, null, null)
+                                        } else if (mode == ActiveHandle.TEXT_BOX_HEIGHT && target is TextLayer && liveTextHeight > 0f) {
+                                            onTransformLayer(liveX, liveY, null, null, null)
+                                            onUpdateTextBox(null, null, liveTextHeight)
                                         } else if (target is ShapeLayer && liveShapeWidth > 0f && liveShapeHeight > 0f) {
                                             onUpdateShapeGeometry(liveX, liveY, liveShapeWidth, liveShapeHeight, liveShapeCornerRadius, liveShapeCornerPct)
                                         } else {
@@ -1644,8 +1658,8 @@ fun CanvasWorkspace(
                                     liveScaleX = target.scaleX
                                     liveScaleY = target.scaleY
                                     liveRotation = target.rotation
-                                    liveTextWidth = if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer) startWidth else 0f
-                                    liveTextHeight = if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer) startTextHeight else 0f
+                                    liveTextWidth = if ((mode == ActiveHandle.TEXT_BOX_WIDTH || mode == ActiveHandle.TEXT_BOX_HEIGHT) && target is TextLayer) startWidth else 0f
+                                    liveTextHeight = if ((mode == ActiveHandle.TEXT_BOX_WIDTH || mode == ActiveHandle.TEXT_BOX_HEIGHT) && target is TextLayer) startTextHeight else 0f
                                     val isShapeEdge = target is ShapeLayer && (mode == ActiveHandle.RESIZE_TOP || mode == ActiveHandle.RESIZE_BOTTOM || mode == ActiveHandle.RESIZE_LEFT || mode == ActiveHandle.RESIZE_RIGHT)
                                     liveShapeWidth = if (isShapeEdge) startWidth else 0f
                                     liveShapeHeight = if (isShapeEdge) startShapeHeight else 0f
@@ -1940,7 +1954,26 @@ fun CanvasWorkspace(
                                         liveTextHeight = nextH
                                     } else {
                                         onTransformLayer(nextX, nextY, null, null, null)
-                                        onUpdateTextBox(nextW, null)
+                                        onUpdateTextBox(nextW, null, null)
+                                    }
+                                }
+                                ActiveHandle.TEXT_BOX_HEIGHT -> if (target is TextLayer) {
+                                    val deltaCanvas = (curScreen - downScreen) / curScaleNow
+                                    val localDy = deltaCanvas.x * axisYx + deltaCanvas.y * axisYy
+                                    val absSy = abs(startScaleY).coerceAtLeast(0.05f)
+                                    val minBoxH = maxOf(target.fontSize * 1.4f, 44f)
+                                    val nextH = (startTextHeight + localDy / absSy).coerceAtLeast(minBoxH)
+                                    val shiftLocalY = (nextH - startTextHeight) * absSy * 0.5f
+                                    val nextX = startLayerX + axisYx * shiftLocalY
+                                    val nextY = startLayerY + axisYy * shiftLocalY
+                                    if (liveGestureLayerId == target.id) {
+                                        liveX = nextX
+                                        liveY = nextY
+                                        liveTextWidth = startWidth
+                                        liveTextHeight = nextH
+                                    } else {
+                                        onTransformLayer(nextX, nextY, null, null, null)
+                                        onUpdateTextBox(null, null, nextH)
                                     }
                                 }
                                 ActiveHandle.TEXT_BOX_WIDTH_LEFT -> if (target is TextLayer) {
@@ -1961,7 +1994,7 @@ fun CanvasWorkspace(
                                         liveTextHeight = nextH
                                     } else {
                                         onTransformLayer(nextX, nextY, null, null, null)
-                                        onUpdateTextBox(nextW, null)
+                                        onUpdateTextBox(nextW, null, null)
                                     }
                                 }
                                 ActiveHandle.RESIZE_CORNER -> if (target != null && cornerAnchorCanvas != null) {
@@ -2534,6 +2567,7 @@ fun CanvasWorkspace(
                         if (isDirectTransformMode) {
                             val committedTextW = liveTextWidth
                             val committedTextH = liveTextHeight
+                            val committedMode = mode
                             val committedShapeW = liveShapeWidth
                             val committedShapeH = liveShapeHeight
                             val committedShapeCR = liveShapeCornerRadius
@@ -2544,7 +2578,10 @@ fun CanvasWorkspace(
                                     onCommitTextCornerResize(liveX, liveY, ratio, 1)
                                 } else if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer && liveTextWidth > 0f) {
                                     onTransformLayer(liveX, liveY, null, null, null)
-                                    onUpdateTextBox(liveTextWidth, null)
+                                    onUpdateTextBox(liveTextWidth, null, null)
+                                } else if (mode == ActiveHandle.TEXT_BOX_HEIGHT && target is TextLayer && liveTextHeight > 0f) {
+                                    onTransformLayer(liveX, liveY, null, null, null)
+                                    onUpdateTextBox(null, null, liveTextHeight)
                                 } else if (target is ShapeLayer && liveShapeWidth > 0f && liveShapeHeight > 0f) {
                                     onUpdateShapeGeometry(liveX, liveY, liveShapeWidth, liveShapeHeight, liveShapeCornerRadius, liveShapeCornerPct)
                                 } else {
@@ -2586,7 +2623,12 @@ fun CanvasWorkspace(
                                         sc,
                                         proj,
                                         activeCacheToDispose,
-                                        target.copy(x = liveX, y = liveY, width = committedTextW, height = committedTextH)
+                                        target.copy(
+                                            x = liveX, y = liveY,
+                                            width = committedTextW,
+                                            height = committedTextH,
+                                            areaHeight = if (committedMode == ActiveHandle.TEXT_BOX_HEIGHT) committedTextH else target.areaHeight
+                                        )
                                     )
                                 } else if (committedShapeW > 0f && committedShapeH > 0f && target is ShapeLayer) {
                                     CanvasRenderer.renderWithDragCacheLiveLayer(
@@ -2935,7 +2977,7 @@ fun CanvasWorkspace(
                         drawLine(Color(0xFFEF4444), start, end, rulerDeleteStroke)
                     } else {
                         drawLine(rulerShadowColor, start, end, rulerShadowStroke)
-                        drawLine(if (isSel) Color(0xFF38BDF8) else Color(0xFFE2E8F0), start, end, rulerCoreStroke)
+                        drawLine(if (isSel) Color.White else Color(0xFFE2E8F0), start, end, rulerCoreStroke)
                     }
                 }
                 rulerVerticalGuides.forEachIndexed { idx, frac ->
@@ -2950,7 +2992,7 @@ fun CanvasWorkspace(
                         drawLine(Color(0xFFEF4444), start, end, rulerDeleteStroke)
                     } else {
                         drawLine(rulerShadowColor, start, end, rulerShadowStroke)
-                        drawLine(if (isSel) Color(0xFF38BDF8) else Color(0xFFE2E8F0), start, end, rulerCoreStroke)
+                        drawLine(if (isSel) Color.White else Color(0xFFE2E8F0), start, end, rulerCoreStroke)
                     }
                 }
             }
@@ -2978,7 +3020,10 @@ fun CanvasWorkspace(
             val rawSelected = project.selectedLayer
             val selected = if (rawSelected != null && rawSelected.id == activeLiveId) {
                 if (rawSelected is TextLayer && liveGestureLayerId != null && liveTextWidth > 0f) {
-                    rawSelected.copy(x = effLiveX, y = effLiveY, width = liveTextWidth, height = liveTextHeight)
+                    val liveAreaH = if (liveTextHeight > 0f && (rawSelected.areaHeight > 0f || abs(liveTextHeight - rawSelected.height) > 1f)) {
+                        liveTextHeight
+                    } else rawSelected.areaHeight
+                    rawSelected.copy(x = effLiveX, y = effLiveY, width = liveTextWidth, height = liveTextHeight, areaHeight = liveAreaH)
                 } else if (rawSelected is ShapeLayer && liveGestureLayerId != null && liveShapeWidth > 0f && liveShapeHeight > 0f) {
                     rawSelected.copy(
                         x = effLiveX, y = effLiveY,
@@ -3038,9 +3083,9 @@ fun CanvasWorkspace(
                             val pt = pinScr(mesh[mIdx * 2], mesh[mIdx * 2 + 1])
                             val isAct = activePerspPin == ActiveHandle.PERSPECTIVE_MESH && activeWarpMeshIdx == mIdx
                             val r = if (mIdx in listOf(0, 3, 12, 15)) 9.dp.toPx() else 6.5.dp.toPx()
-                            drawCircle(Color(0x88000000), radius = r + 1.5.dp.toPx(), center = pt)
-                            drawCircle(if (isAct) Color(0xFF2680EB) else Color.White, radius = r, center = pt, style = Stroke(width = 2.2.dp.toPx()))
-                            if (isAct) drawCircle(Color(0xFF38BDF8), radius = 3.5.dp.toPx(), center = pt)
+                            drawCircle(Color(0x88262626), radius = r + 1.5.dp.toPx(), center = pt)
+                            drawCircle(if (isAct) Color.White else Color(0xFFE5E5E5), radius = r, center = pt, style = Stroke(width = 2.2.dp.toPx()))
+                            if (isAct) drawCircle(Color.White, radius = 3.5.dp.toPx(), center = pt)
                         }
                     } else {
                         val pTL = pinScr(p.tlX, p.tlY)
@@ -3077,7 +3122,7 @@ fun CanvasWorkspace(
                                 (idx == 3 && activePerspPin == ActiveHandle.PERSPECTIVE_BL)
                             drawCircle(Color(0x66000000), radius = ringR + 2.dp.toPx(), center = pt, style = Stroke(width = 2.dp.toPx()))
                             drawCircle(
-                                color = if (isActivePin) Color(0xFF2680EB) else Color(0xDDFFFFFF),
+                                color = if (isActivePin) Color.White else Color(0xDDE5E5E5),
                                 radius = ringR,
                                 center = pt,
                                 style = Stroke(width = 2.4.dp.toPx())
@@ -3096,7 +3141,7 @@ fun CanvasWorkspace(
                                 val diamond = Path().apply {
                                     moveTo(mp.x, mp.y - dr); lineTo(mp.x + dr, mp.y); lineTo(mp.x, mp.y + dr); lineTo(mp.x - dr, mp.y); close()
                                 }
-                                drawPath(diamond, if (isActEdge) Color(0xFF2680EB) else Color(0xFF38BDF8))
+                                drawPath(diamond, if (isActEdge) Color.White else Color(0xFF262626))
                                 drawPath(diamond, Color.White, style = Stroke(width = 1.6.dp.toPx()))
                             }
                         }
@@ -3107,9 +3152,9 @@ fun CanvasWorkspace(
                     if (dragScr != null) {
                         val loupeR = 26.dp.toPx()
                         val loupeCenter = Offset(dragScr.x, (dragScr.y - 68.dp.toPx()).coerceAtLeast(loupeR + 8.dp.toPx()))
-                        drawLine(Color(0x6638BDF8), dragScr, Offset(loupeCenter.x, loupeCenter.y + loupeR), strokeWidth = 1.4.dp.toPx())
+                        drawLine(Color(0x88FFFFFF), dragScr, Offset(loupeCenter.x, loupeCenter.y + loupeR), strokeWidth = 1.4.dp.toPx())
                         drawCircle(Color(0xD90A0A0A), radius = loupeR, center = loupeCenter)
-                        drawCircle(Color(0xFF38BDF8), radius = loupeR, center = loupeCenter, style = Stroke(width = 2.dp.toPx()))
+                        drawCircle(Color.White, radius = loupeR, center = loupeCenter, style = Stroke(width = 2.dp.toPx()))
                         val ch = 9.dp.toPx()
                         drawLine(Color.White, Offset(loupeCenter.x - ch, loupeCenter.y), Offset(loupeCenter.x + ch, loupeCenter.y), strokeWidth = 1.4.dp.toPx())
                         drawLine(Color.White, Offset(loupeCenter.x, loupeCenter.y - ch), Offset(loupeCenter.x, loupeCenter.y + ch), strokeWidth = 1.4.dp.toPx())
@@ -3137,10 +3182,10 @@ fun CanvasWorkspace(
                             val s = canvasToScreen(Offset(layerLeft + pt.x * lw, layerTop + pt.y * lh))
                             if (i == 0) fPath.moveTo(s.x, s.y) else fPath.lineTo(s.x, s.y)
                         }
-                        drawPath(fPath, Color(0xFF38BDF8), style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        drawPath(fPath, Color.White, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                     }
 
-                    // Photoshop-style crisp blue Bezier wireframe + tangent handles + square anchor nodes
+                    // Monochrome crisp Bezier wireframe + tangent handles + square anchor nodes
                     if (selected.nodes.size >= 2) {
                         val wirePath = Path()
                         selected.nodes.forEachIndexed { i, n ->
@@ -3163,7 +3208,8 @@ fun CanvasWorkspace(
                             wirePath.cubicTo(lc2.x, lc2.y, fc1.x, fc1.y, fa.x, fa.y)
                             wirePath.close()
                         }
-                        drawPath(wirePath, Color(0xCC2680EB), style = Stroke(width = 1.6.dp.toPx()))
+                        drawPath(wirePath, Color(0x88262626), style = Stroke(width = 2.6.dp.toPx()))
+                        drawPath(wirePath, Color(0xEEFFFFFF), style = Stroke(width = 1.5.dp.toPx()))
                     }
 
                     val sqHalf = 5.5.dp.toPx()
@@ -3174,8 +3220,8 @@ fun CanvasWorkspace(
                         val c2 = canvasToScreen(Offset(layerLeft + n.c2x * lw, layerTop + n.c2y * lh))
                         val isSel = idx == selectedBezierNodeIdx
 
-                        val hLineCol = if (n.isSmooth) Color(0xDD38BDF8) else Color(0xDDF59E0B)
-                        val hDotCol = if (n.isSmooth) Color(0xFF2680EB) else Color(0xFFF59E0B)
+                        val hLineCol = if (n.isSmooth) Color(0xDDE5E5E5) else Color(0xDDF59E0B)
+                        val hDotCol = if (n.isSmooth) Color(0xFF262626) else Color(0xFFF59E0B)
                         if (hypot(c1.x - anchor.x, c1.y - anchor.y) > 4f) {
                             drawLine(hLineCol, anchor, c1, strokeWidth = 1.4.dp.toPx())
                             drawCircle(hDotCol, radius = hRad, center = c1)
@@ -3188,12 +3234,12 @@ fun CanvasWorkspace(
                         }
 
                         drawRect(
-                            color = if (isSel) Color(0xFF2680EB) else Color.White,
+                            color = if (isSel) Color(0xFF262626) else Color.White,
                             topLeft = Offset(anchor.x - sqHalf, anchor.y - sqHalf),
                             size = Size(sqHalf * 2f, sqHalf * 2f)
                         )
                         drawRect(
-                            color = if (isSel) Color.White else Color(0xFF2680EB),
+                            color = if (isSel) Color.White else Color(0xFF262626),
                             topLeft = Offset(anchor.x - sqHalf, anchor.y - sqHalf),
                             size = Size(sqHalf * 2f, sqHalf * 2f),
                             style = Stroke(width = 1.6.dp.toPx())
@@ -3217,7 +3263,7 @@ fun CanvasWorkspace(
                             moveTo(corners[0].x, corners[0].y); lineTo(corners[1].x, corners[1].y)
                             lineTo(corners[2].x, corners[2].y); lineTo(corners[3].x, corners[3].y); close()
                         }
-                        drawPath(boxPath, Color(0x8838BDF8), style = Stroke(width = 1.5.dp.toPx()))
+                        drawPath(boxPath, Color(0xAAFFFFFF), style = Stroke(width = 1.5.dp.toPx()))
                     } else if (maskEditTabIsBezier || maskEditMode == 1) {
                         val pts = drawBezierM.points
                         if (pts.size >= 2) {
@@ -3332,6 +3378,25 @@ fun CanvasWorkspace(
                                 val pEnd = rightMid + pillDir * pillHalf
                                 drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
                                 drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
+                            }
+                            if (wScreen >= 20.dp.toPx()) {
+                                val hEdge = corners[2] - corners[3]
+                                val hLen = hypot(hEdge.x, hEdge.y).coerceAtLeast(1f)
+                                val pillDir = Offset(hEdge.x / hLen, hEdge.y / hLen)
+                                val pillHalf = (minOf(10.dp.toPx(), hLen * 0.30f)).coerceAtLeast(4.dp.toPx())
+                                val pStart = bottomMid - pillDir * pillHalf
+                                val pEnd = bottomMid + pillDir * pillHalf
+                                drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
+                                drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
+                            }
+                            if (org.lumalab.app.engine.TextWrapEngine.isLayerOverflowing(selected.id)) {
+                                val ovR = 6.5.dp.toPx()
+                                val ovC = corners[2]
+                                drawCircle(Color(0xFFEF4444), radius = ovR, center = ovC)
+                                drawCircle(Color.White, radius = ovR, center = ovC, style = Stroke(1.3.dp.toPx()))
+                                val pArm = 3.2.dp.toPx()
+                                drawLine(Color.White, Offset(ovC.x - pArm, ovC.y), Offset(ovC.x + pArm, ovC.y), 1.6.dp.toPx())
+                                drawLine(Color.White, Offset(ovC.x, ovC.y - pArm), Offset(ovC.x, ovC.y + pArm), 1.6.dp.toPx())
                             }
                         } else if (selected is ShapeLayer) {
                             // PixelLab-Exact Shape Selection: Bottom-Right corner circle + 4 distinct edge-midpoint circular drag handles
@@ -3451,7 +3516,7 @@ fun CanvasWorkspace(
                 }
                 drawCircle(Color(0x88000000), radius = ringRadiusPx + 1.5.dp.toPx(), center = ringCenter, style = Stroke(width = 2.dp.toPx()))
                 drawCircle(
-                    color = if (showFilterBrushRing) Color(0xFF38BDF8) else Color.White,
+                    color = Color.White,
                     radius = ringRadiusPx,
                     center = ringCenter,
                     style = Stroke(width = 1.6.dp.toPx())
@@ -3639,7 +3704,7 @@ fun CanvasWorkspace(
                             text = {
                                 Text(
                                     text = "${u.label} (${u.shortLabel})",
-                                    color = if (active) Color(0xFF2680EB) else Color.White,
+                                    color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                                 )
@@ -3648,7 +3713,7 @@ fun CanvasWorkspace(
                                 Icon(
                                     imageVector = LumaLabIcons.Ruler,
                                     contentDescription = null,
-                                    tint = if (active) Color(0xFF2680EB) else Color.White,
+                                    tint = Color.White,
                                     modifier = Modifier.size(16.dp)
                                 )
                             },
@@ -3657,7 +3722,7 @@ fun CanvasWorkspace(
                                     Icon(
                                         imageVector = LumaLabIcons.Check,
                                         contentDescription = "Active",
-                                        tint = Color(0xFF2680EB),
+                                        tint = Color.White,
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
@@ -3874,7 +3939,7 @@ private fun DrawScope.drawPhotoshopRulers(
     val bg = Color(0xFF1A1A1A)
     val tickCol = Color(0xFFCCCCCC)
     val borderCol = Color(0xFF333333)
-    val guideBlue = Color(0xFF2680EB)
+    val guideBlue = Color(0xFFFFFFFF)
     val labelPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFCCCCCC.toInt()
         textSize = 8.5.dp.toPx()

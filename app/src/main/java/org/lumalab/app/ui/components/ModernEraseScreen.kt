@@ -155,7 +155,7 @@ fun ModernEraseScreen(
 
     val lrPanelBg = Color(0xFF161616)
     val lrBottomBg = Color(0xFF121212)
-    val lrBlue = Color(0xFF2680EB)
+    val lrBlue = Color(0xFF262626)
     val lrActiveTile = Color(0xFF3A3A3A)
 
     Column(
@@ -492,7 +492,7 @@ fun ModernEraseScreen(
                         val pt = activeStrokePreview[i]
                         p.lineTo(imgOrigin.x + pt.x * totalScale, imgOrigin.y + pt.y * totalScale)
                     }
-                    val col = if (activeMode == PatchToolMode.RED_EYE) Color(0x8838BDF8) else Color(0x99EF4444)
+                    val col = if (activeMode == PatchToolMode.RED_EYE) Color(0x88FFFFFF) else Color(0x99EF4444)
                     drawPath(path = p, color = col, style = Stroke(width = brushSizePx * 2f * totalScale))
                 }
 
@@ -503,7 +503,7 @@ fun ModernEraseScreen(
                         for (i in 1 until lassoLoop.size) lineTo(imgOrigin.x + lassoLoop[i].x * totalScale, imgOrigin.y + lassoLoop[i].y * totalScale)
                         if (lassoLoop.size >= 3) close()
                     }
-                    drawPath(origPath, Color(0x332680EB))
+                    drawPath(origPath, Color(0x33FFFFFF))
                     drawPath(origPath, Color.White, style = Stroke(2.dp.toPx(), pathEffect = dash))
 
                     if (hypot(lassoDragOffset.x, lassoDragOffset.y) > 2f) {
@@ -514,8 +514,8 @@ fun ModernEraseScreen(
                             }
                             close()
                         }
-                        drawPath(dragPath, Color(0x4438BDF8))
-                        drawPath(dragPath, Color(0xFF38BDF8), style = Stroke(2.2.dp.toPx(), pathEffect = dash))
+                        drawPath(dragPath, Color(0x44FFFFFF))
+                        drawPath(dragPath, Color.White, style = Stroke(2.2.dp.toPx(), pathEffect = dash))
                     }
                 }
 
@@ -555,7 +555,7 @@ fun ModernEraseScreen(
                     } else {
                         if (activeMode == PatchToolMode.PATCH) "Drag loop onto clean donor texture & release" else "Drag loop to new position & release"
                     }
-                    Text(hint, color = Color(0xFF38BDF8), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(hint, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             }
 

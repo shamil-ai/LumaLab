@@ -44,7 +44,7 @@ enum class ToolKey {
     TEXT_SPACING, TEXT_LINE_SPACING, TEXT_BACKGROUND, TEXT_STROKE, TEXT_SHADOW,
     TEXT_INNER_SHADOW, TEXT_EMBOSS, TEXT_FILTER, TEXT_OPACITY, TEXT_ROTATE, TEXT_3D_ROTATE,
     TEXT_3D_DEPTH, TEXT_3D_SHADOW, TEXT_REFLECTION, TEXT_PERSPECTIVE, TEXT_CURVE,
-    TEXT_TEXTURE,
+    TEXT_TEXTURE, TEXT_WRAP, TEXT_COLUMNS,
     // Element / Image / Shape tools
     SHAPE_PICKER, STICKER_PICKER, BEZIER_EDITOR, ARROW_EDITOR, IMAGE_TO_VECTOR,
     LAYER_COLOR, LAYER_COLOR_OVERLAY, LAYER_TEXTURE, LAYER_CORNERS, LAYER_BLENDING, LAYER_FILTER, LAYER_ADJUST,
@@ -1335,7 +1335,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateSelectedTextBox(width: Float? = null, fontSize: Float? = null, recordHistory: Boolean = false) {
+    fun updateSelectedTextBox(
+        width: Float? = null,
+        fontSize: Float? = null,
+        areaHeight: Float? = null,
+        recordHistory: Boolean = false
+    ) {
         val id = _project.value.selectedLayerId ?: return
         commitProjectChange(recordHistory = recordHistory) { state ->
             state.copy(
@@ -1347,7 +1352,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val minWordW = CanvasRenderer.measureMinWordWidth(temp)
                         val targetW = if (width != null) width else (l.width * fsRatio)
                         val nextW = maxOf(targetW, minWordW, 48f)
-                        val updated = temp.copy(width = nextW)
+                        val nextAreaH = areaHeight?.coerceAtLeast(nextFs * 1.4f) ?: l.areaHeight
+                        val updated = temp.copy(width = nextW, areaHeight = nextAreaH)
                         val measured = updated.copy(height = CanvasRenderer.measureTextLayerHeight(updated))
                         if (fontSize != null) {
                             val (ax, ay) = CanvasRenderer.computeCornerAnchoredPositionAfterResize(l, measured, anchorCornerIndex = 0)
@@ -1358,6 +1364,16 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     } else l
                 }
             )
+        }
+    }
+
+    fun autoFitSelectedTextSize() {
+        val state = _project.value
+        val target = state.selectedLayer as? TextLayer ?: return
+        val fitFs = CanvasRenderer.autoFitTextFontSize(target, state.layers)
+        updateSelectedText(recordHistory = true) { l ->
+            val u = l.copy(fontSize = fitFs)
+            u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
         }
     }
 
@@ -1526,7 +1542,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             ToolKey.TEXT_STYLES, ToolKey.TEXT_PADDING, ToolKey.TEXT_FONT, ToolKey.TEXT_SIZE,
             ToolKey.TEXT_COLOR, ToolKey.TEXT_STYLE, ToolKey.TEXT_FORMAT, ToolKey.TEXT_ALIGN,
             ToolKey.TEXT_SPACING, ToolKey.TEXT_LINE_SPACING, ToolKey.TEXT_BACKGROUND,
-            ToolKey.TEXT_3D_DEPTH, ToolKey.TEXT_3D_SHADOW, ToolKey.TEXT_REFLECTION, ToolKey.TEXT_CURVE ->
+            ToolKey.TEXT_3D_DEPTH, ToolKey.TEXT_3D_SHADOW, ToolKey.TEXT_REFLECTION, ToolKey.TEXT_CURVE,
+            ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS ->
                 if (layer is TextLayer) tool else ToolKey.NONE
             ToolKey.TEXT_OPACITY, ToolKey.LAYER_OPACITY ->
                 if (layer is TextLayer) ToolKey.TEXT_OPACITY else ToolKey.LAYER_OPACITY
@@ -2029,6 +2046,51 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else {
                 _ui.update { it.copy(isBusy = false, snackbarMessage = "Failed to save edited image") }
+            }
+        }
+    }
+
+    fun applyMockupBitmap(bmp: Bitmap, replaceSelected: Boolean) {
+        val ctx = getApplication<Application>()
+        val selImg = _project.value.selectedLayer as? ImageLayer
+        _ui.update { it.copy(isBusy = true) }
+        viewModelScope.launch {
+            val newPath = withContext(Dispatchers.IO) {
+                BitmapUtils.saveBitmapAsProjectAsset(ctx, bmp)
+            }
+            if (newPath != null) {
+                if (replaceSelected && selImg != null) {
+                    val ratio = bmp.height.toFloat() / bmp.width.coerceAtLeast(1).toFloat()
+                    val newW = maxOf(selImg.width, _project.value.canvasWidth * 0.65f)
+                    val newH = newW * ratio
+                    commitProjectChange { state ->
+                        state.copy(
+                            layers = state.layers.map { l ->
+                                if (l.id == selImg.id && l is ImageLayer) {
+                                    l.copy(imagePath = newPath, width = newW, height = newH, name = "Mockup")
+                                } else l
+                            }
+                        )
+                    }
+                } else {
+                    val cw = _project.value.canvasWidth.toFloat()
+                    val ch = _project.value.canvasHeight.toFloat()
+                    val sc = minOf((cw * 0.84f) / bmp.width.coerceAtLeast(1), (ch * 0.84f) / bmp.height.coerceAtLeast(1))
+                    addDirectLayer(
+                        ImageLayer(
+                            name = "Mockup",
+                            x = cw / 2f,
+                            y = ch / 2f,
+                            width = (bmp.width * sc).coerceAtLeast(60f),
+                            height = (bmp.height * sc).coerceAtLeast(60f),
+                            imagePath = newPath
+                        )
+                    )
+                }
+                BitmapUtils.notifyAsyncUpdate()
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Mockup applied to canvas") }
+            } else {
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Failed to save mockup") }
             }
         }
     }
@@ -5119,7 +5181,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun applyVectorizeToCanvas() {
+    fun applyVectorizeToCanvas(openNodeEditor: Boolean = false) {
         val imgLayer = _project.value.selectedLayer as? ImageLayer ?: return
         val u = _ui.value
         _ui.update { it.copy(isBusy = true) }
@@ -5129,6 +5191,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(isBusy = false, snackbarMessage = "Could not trace vector paths") }
                 return@launch
             }
+            var createdLayerId = ""
             if (u.vectorizeSplitGroups && res.paths.size >= 2) {
                 val grp = GroupLayer(
                     name = "${imgLayer.name} Trace Group",
@@ -5163,6 +5226,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         sourceHeight = res.height
                     )
                 }
+                createdLayerId = grp.id
                 commitProjectChange { state ->
                     val nextList = ArrayList<CanvasLayer>()
                     for (l in state.layers) {
@@ -5201,6 +5265,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     sourceWidth = res.width,
                     sourceHeight = res.height
                 )
+                createdLayerId = vecLayer.id
                 commitProjectChange { state ->
                     state.copy(
                         layers = state.layers.map { if (it.id == imgLayer.id) vecLayer else it },
@@ -5217,6 +5282,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     vectorizePreview = null,
                     snackbarMessage = "Converted to ${res.paths.size} vector paths"
                 )
+            }
+            if (openNodeEditor && createdLayerId.isNotBlank()) {
+                convertLayerToBezierPenTool(createdLayerId)
             }
         }
     }
@@ -6473,47 +6541,43 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             is VectorLayer -> {
-                val firstPath = target.paths.firstOrNull()
-                val nodes = buildBezierNodesFromVector(target)
-                val fillCol = target.fillColorOverride ?: (firstPath?.fillColor ?: 0xFFFFFFFF.toInt())
-                val stCfg = if (target.stroke.enabled) target.stroke else if (firstPath?.strokeColor != null && firstPath.strokeWidth > 0f) {
-                    StrokeConfig(enabled = true, color = firstPath.strokeColor, width = firstPath.strokeWidth)
-                } else StrokeConfig(enabled = false)
-                val bezier = BezierLayer(
-                    name = "${target.name} (Path)",
-                    x = target.x,
-                    y = target.y,
-                    width = target.width,
-                    height = target.height,
-                    scaleX = target.scaleX,
-                    scaleY = target.scaleY,
-                    rotation = target.rotation,
-                    opacity = target.opacity,
-                    isVisible = target.isVisible,
-                    isLocked = target.isLocked,
-                    rotateX = target.rotateX,
-                    rotateY = target.rotateY,
-                    perspectiveX = target.perspectiveX,
-                    perspectiveY = target.perspectiveY,
-                    perspective = target.perspective,
-                    shadow = target.shadow,
-                    stroke = stCfg,
-                    emboss = target.emboss,
-                    isClippedToBelow = target.isClippedToBelow,
-                    blendMode = target.blendMode,
-                    parentGroupId = target.parentGroupId,
-                    nodes = nodes,
-                    isClosed = true,
-                    fillColor = fillCol,
-                    fillGradient = null,
-                    fillEnabled = true,
-                    textOnPathEnabled = false
-                )
-                commitProjectChange { cur ->
-                    cur.copy(
-                        layers = cur.layers.map { if (it.id == target.id) bezier else it },
-                        selectedLayerId = bezier.id
+                val createdBeziers = convertVectorToBeziers(target, overrideParentGroupId = target.parentGroupId)
+                if (createdBeziers.isEmpty()) return
+                if (createdBeziers.size == 1) {
+                    val single = createdBeziers.first()
+                    commitProjectChange { cur ->
+                        cur.copy(
+                            layers = cur.layers.map { if (it.id == target.id) single else it },
+                            selectedLayerId = single.id
+                        )
+                    }
+                } else {
+                    val grp = GroupLayer(
+                        name = "${target.name} (Paths)",
+                        x = target.x,
+                        y = target.y,
+                        width = target.width,
+                        height = target.height,
+                        scaleX = target.scaleX,
+                        scaleY = target.scaleY,
+                        rotation = target.rotation,
+                        opacity = target.opacity,
+                        isVisible = target.isVisible,
+                        parentGroupId = target.parentGroupId,
+                        isExpanded = true
                     )
+                    val children = createdBeziers.map { it.copy(parentGroupId = grp.id) }
+                    val firstId = children.first().id
+                    commitProjectChange { cur ->
+                        val next = ArrayList<CanvasLayer>(cur.layers.size + children.size)
+                        for (l in cur.layers) {
+                            if (l.id == target.id) {
+                                next.add(grp)
+                                next.addAll(children)
+                            } else next.add(l)
+                        }
+                        cur.copy(layers = next, selectedLayerId = firstId)
+                    }
                 }
                 toolSnapshot = _project.value
                 _ui.update {
@@ -6524,12 +6588,146 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         bezierTextMode = false,
                         selectedBezierNodeIdx = 0,
                         bezierEditMode = 0,
-                        snackbarMessage = "Vector opened in Pen Tool — edit points freely"
+                        snackbarMessage = if (createdBeziers.size == 1) {
+                            "Vector opened in Pen Tool — edit points freely"
+                        } else {
+                            "Converted ${createdBeziers.size} paths to editable Pen nodes"
+                        }
                     )
+                }
+            }
+            is GroupLayer -> {
+                val children = state.layers.filter { it.parentGroupId == target.id }
+                val hasEditableVectorOrBezier = children.any { it is VectorLayer || it is BezierLayer }
+                if (!hasEditableVectorOrBezier) {
+                    showMessage("Group has no vector paths to edit")
+                    return
+                }
+                var firstBezierId: String? = null
+                val hadVectors = children.any { it is VectorLayer }
+                if (hadVectors) {
+                    commitProjectChange { cur ->
+                        val expandedGrp = target.copy(isExpanded = true)
+                        val next = ArrayList<CanvasLayer>(cur.layers.size + 8)
+                        for (l in cur.layers) {
+                            when {
+                                l.id == target.id -> next.add(expandedGrp)
+                                l.parentGroupId == target.id && l is VectorLayer -> {
+                                    val conv = convertVectorToBeziers(l, overrideParentGroupId = target.id)
+                                    if (conv.isNotEmpty()) {
+                                        if (firstBezierId == null) firstBezierId = conv.first().id
+                                        next.addAll(conv)
+                                    } else {
+                                        next.add(l)
+                                    }
+                                }
+                                l.parentGroupId == target.id && l is BezierLayer -> {
+                                    if (firstBezierId == null) firstBezierId = l.id
+                                    next.add(l)
+                                }
+                                else -> next.add(l)
+                            }
+                        }
+                        cur.copy(layers = next, selectedLayerId = firstBezierId ?: target.id)
+                    }
+                } else {
+                    firstBezierId = children.firstOrNull { it is BezierLayer }?.id
+                    if (firstBezierId != null) {
+                        _project.update { it.copy(selectedLayerId = firstBezierId) }
+                    }
+                }
+                if (firstBezierId != null) {
+                    toolSnapshot = _project.value
+                    _ui.update {
+                        it.copy(
+                            activeTab = BottomTab.ELEMENTS,
+                            activeTool = ToolKey.BEZIER_EDITOR,
+                            isDrawMode = false,
+                            bezierTextMode = false,
+                            selectedBezierNodeIdx = 0,
+                            bezierEditMode = 0,
+                            snackbarMessage = "Editing traced vector nodes — use Prev/Next Path"
+                        )
+                    }
                 }
             }
             else -> Unit
         }
+    }
+
+    fun selectSiblingBezierInGroup(delta: Int) {
+        val state = _project.value
+        val cur = state.selectedLayer as? BezierLayer ?: return
+        val gid = cur.parentGroupId ?: return
+        val siblings = state.layers.filter { it is BezierLayer && it.parentGroupId == gid }
+        if (siblings.size <= 1) return
+        val curIdx = siblings.indexOfFirst { it.id == cur.id }.coerceAtLeast(0)
+        val nextIdx = (curIdx + delta + siblings.size) % siblings.size
+        val nextLayer = siblings[nextIdx]
+        _project.update { it.copy(selectedLayerId = nextLayer.id) }
+        _ui.update {
+            it.copy(
+                activeTab = BottomTab.ELEMENTS,
+                activeTool = ToolKey.BEZIER_EDITOR,
+                bezierTextMode = false,
+                selectedBezierNodeIdx = 0,
+                bezierEditMode = 0
+            )
+        }
+    }
+
+    private fun convertVectorToBeziers(vec: VectorLayer, overrideParentGroupId: String?): List<BezierLayer> {
+        val result = ArrayList<BezierLayer>()
+        val sw = vec.sourceWidth.coerceAtLeast(1f)
+        val sh = vec.sourceHeight.coerceAtLeast(1f)
+        vec.paths.forEachIndexed { pathIdx, vp ->
+            val contours = VectorizeEngine.svgPathToBezierContours(vp.svgPathData, sw, sh, maxNodesPerContour = 48)
+            val fillCol = vec.fillColorOverride ?: vp.fillColor
+            val stCfg = if (vec.stroke.enabled) vec.stroke else if (vp.strokeColor != null && vp.strokeWidth > 0f) {
+                StrokeConfig(enabled = true, color = vp.strokeColor, width = vp.strokeWidth)
+            } else StrokeConfig(enabled = false)
+            if (contours.isEmpty() && pathIdx == 0) {
+                val fallbackNodes = buildBezierNodesFromVector(vec)
+                result.add(
+                    BezierLayer(
+                        name = "${vec.name} (Path)",
+                        x = vec.x, y = vec.y, width = vec.width, height = vec.height,
+                        scaleX = vec.scaleX, scaleY = vec.scaleY, rotation = vec.rotation,
+                        opacity = vec.opacity, isVisible = vec.isVisible, isLocked = vec.isLocked,
+                        rotateX = vec.rotateX, rotateY = vec.rotateY,
+                        perspectiveX = vec.perspectiveX, perspectiveY = vec.perspectiveY,
+                        perspective = vec.perspective, shadow = vec.shadow, stroke = stCfg,
+                        emboss = vec.emboss, isClippedToBelow = vec.isClippedToBelow,
+                        blendMode = vec.blendMode, parentGroupId = overrideParentGroupId,
+                        nodes = fallbackNodes, isClosed = true,
+                        fillColor = fillCol, fillGradient = null, fillEnabled = true,
+                        textOnPathEnabled = false
+                    )
+                )
+            } else {
+                contours.forEach { (closed, nodes) ->
+                    val label = if (vec.paths.size == 1 && contours.size == 1) "${vec.name} (Path)"
+                    else "${vec.name} #${result.size + 1}"
+                    result.add(
+                        BezierLayer(
+                            name = label,
+                            x = vec.x, y = vec.y, width = vec.width, height = vec.height,
+                            scaleX = vec.scaleX, scaleY = vec.scaleY, rotation = vec.rotation,
+                            opacity = vec.opacity, isVisible = vec.isVisible, isLocked = vec.isLocked,
+                            rotateX = vec.rotateX, rotateY = vec.rotateY,
+                            perspectiveX = vec.perspectiveX, perspectiveY = vec.perspectiveY,
+                            perspective = vec.perspective, shadow = vec.shadow, stroke = stCfg,
+                            emboss = vec.emboss, isClippedToBelow = vec.isClippedToBelow,
+                            blendMode = vec.blendMode, parentGroupId = overrideParentGroupId,
+                            nodes = nodes, isClosed = closed,
+                            fillColor = fillCol, fillGradient = null, fillEnabled = true,
+                            textOnPathEnabled = false
+                        )
+                    )
+                }
+            }
+        }
+        return result
     }
 
     private fun buildBezierNodesForShape(shape: ShapeLayer): List<BezierNode> {

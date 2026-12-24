@@ -225,8 +225,8 @@ fun TextEditDialog(
                         Box(
                             modifier = Modifier
                                 .size(32.dp)
-                                .background(if (isUpper) LumaColors.SliderBlue else LumaColors.SubtleBox)
-                                .border(1.dp, if (isUpper) LumaColors.AccentBlue else LumaColors.Divider)
+                                .background(if (isUpper) LumaColors.StudioActive else LumaColors.SubtleBox)
+                                .border(1.dp, if (isUpper) LumaColors.StudioActiveBorder else LumaColors.Divider)
                                 .clickable {
                                     isUpper = !isUpper
                                     value = if (isUpper) value.uppercase(Locale.getDefault())
@@ -818,8 +818,8 @@ fun FontPickerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .background(Color(0xFF1E293B))
-                        .border(1.dp, Color(0xFF38BDF8))
+                        .background(Color(0xFF1A1A1A))
+                        .border(1.dp, Color(0xFF737373))
                         .clickable {
                             runCatching { context.startActivity(PixelLabStorage.buildManageStorageIntent(context)) }
                         }
@@ -834,7 +834,7 @@ fun FontPickerDialog(
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
-                    Text("ALLOW", color = Color(0xFF38BDF8), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Text("ALLOW", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -847,12 +847,12 @@ fun FontPickerDialog(
                 ) {
                     androidx.compose.material3.LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(2.dp),
-                        color = Color(0xFF38BDF8),
-                        trackColor = Color(0xFF1F2937)
+                        color = Color(0xFFE5E5E5),
+                        trackColor = Color(0xFF262626)
                     )
                     Text(
                         text = "Scanning phone fonts... ($scannedFontCount found)",
-                        color = Color(0xFF38BDF8),
+                        color = Color(0xFFE5E5E5),
                         fontSize = 11.sp
                     )
                 }
@@ -1304,13 +1304,13 @@ fun AssetLibraryBrowserBody(
                 )
                 Text(
                     text = "⤢ Full",
-                    color = Color(0xFF60A5FA),
+                    color = Color.White,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF1A2234))
+                        .background(Color(0xFF262626))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 )
             }
@@ -1340,7 +1340,8 @@ fun AssetLibraryBrowserBody(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(if (active) LumaColors.AccentBlue else Color.Transparent)
+                                .background(if (active) LumaColors.StudioActive else Color.Transparent)
+                                .border(1.dp, if (active) LumaColors.StudioActiveBorder else Color.Transparent, RoundedCornerShape(9.dp))
                                 .clickable { tab = idx }
                                 .padding(vertical = if (compactMode) 5.dp else 7.dp, horizontal = 2.dp),
                             contentAlignment = Alignment.Center
@@ -1460,10 +1461,10 @@ fun AssetLibraryBrowserBody(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(16.dp))
-                                        .background(if (active) LumaColors.AccentBlue else Color(0xFF1B202E))
+                                        .background(if (active) LumaColors.StudioActive else Color(0xFF181818))
                                         .border(
                                             1.dp,
-                                            if (active) LumaColors.AccentBlue else Color(0xFF2E3548),
+                                            if (active) LumaColors.StudioActiveBorder else Color(0xFF2E2E2E),
                                             RoundedCornerShape(16.dp)
                                         )
                                         .clickable {
@@ -1826,8 +1827,8 @@ fun BackgroundGalleryDialog(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(if (active) LumaColors.AccentBlue else Color(0xFF1B202E))
-                                    .border(1.dp, if (active) LumaColors.AccentBlue else Color(0xFF2E3548), RoundedCornerShape(16.dp))
+                                    .background(if (active) LumaColors.StudioActive else Color(0xFF181818))
+                                    .border(1.dp, if (active) LumaColors.StudioActiveBorder else Color(0xFF2E2E2E), RoundedCornerShape(16.dp))
                                     .clickable { selectedCategory = cat }
                                     .padding(horizontal = 11.dp, vertical = 5.dp)
                             ) {
@@ -2059,7 +2060,7 @@ fun StorageFilePickerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(LumaLabIcons.FolderIcon, null, tint = Color(0xFF2680EB), modifier = Modifier.size(18.dp))
+                        Icon(LumaLabIcons.FolderIcon, null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Text("Import .LB / .PLP / .PSD / .PSB / .AI / .SVG / .EPS", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2187,7 +2188,7 @@ fun StorageFilePickerDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(LumaColors.RowBg)
-                                .border(1.dp, if (isProjectFolder) Color(0xFF2680EB) else LumaColors.Divider)
+                                .border(1.dp, if (isProjectFolder) Color(0xFF737373) else LumaColors.Divider)
                                 .clickable {
                                     if (isProjectFolder) {
                                         onPickFile(f)
@@ -2204,7 +2205,7 @@ fun StorageFilePickerDialog(
                             Icon(
                                 imageVector = if (f.isDirectory) LumaLabIcons.FolderIcon else LumaLabIcons.FileDoc,
                                 contentDescription = null,
-                                tint = if (isProjectFolder) Color(0xFF38BDF8) else if (f.isDirectory) Color(0xFFFBBF24) else Color(0xFF2680EB),
+                                tint = if (isProjectFolder) Color.White else if (f.isDirectory) Color(0xFFFBBF24) else Color(0xFFE5E5E5),
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
@@ -2218,12 +2219,12 @@ fun StorageFilePickerDialog(
                             if (isProjectFolder) {
                                 Text(
                                     text = "OPEN",
-                                    color = Color(0xFF38BDF8),
+                                    color = Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
-                                        .background(Color(0xFF162238))
-                                        .border(1.dp, Color(0xFF2680EB))
+                                        .background(Color(0xFF262626))
+                                        .border(1.dp, Color(0xFF737373))
                                         .padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
@@ -2604,7 +2605,7 @@ fun QuotesPickerDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(LumaLabIcons.QuoteMark, null, tint = Color(0xFF2196F3), modifier = Modifier.size(20.dp))
+                        Icon(LumaLabIcons.QuoteMark, null, tint = Color.White, modifier = Modifier.size(20.dp))
                         Text("Quotes", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                     Box(modifier = Modifier.size(30.dp).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
@@ -2644,7 +2645,7 @@ fun QuotesPickerDialog(
                         onValueChange = { query = it },
                         singleLine = true,
                         textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                        cursorBrush = SolidColor(Color(0xFF2196F3)),
+                        cursorBrush = SolidColor(Color.White),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -2658,7 +2659,7 @@ fun QuotesPickerDialog(
                 }
             }
 
-            // Style Language filter chips (high contrast #2C2C2C fill, #FFFFFF text, #2196F3 active border)
+            // Style Language filter chips (high contrast #262626 active fill, #FFFFFF text & border)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2670,8 +2671,8 @@ fun QuotesPickerDialog(
                     val active = selectedLang == lang
                     Row(
                         modifier = Modifier
-                            .background(if (active) Color(0xFF1B3A5C) else Color(0xFF2C2C2C))
-                            .border(1.2.dp, if (active) Color(0xFF2196F3) else Color(0xFF444444))
+                            .background(if (active) Color(0xFF262626) else Color(0xFF1A1A1A))
+                            .border(1.2.dp, if (active) Color.White else Color(0xFF444444))
                             .clickable { selectedLang = lang }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2680,7 +2681,7 @@ fun QuotesPickerDialog(
                         Icon(
                             LumaLabIcons.Font,
                             null,
-                            tint = if (active) Color(0xFF2196F3) else Color.White,
+                            tint = Color.White,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(lang, color = Color.White, fontSize = 12.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
@@ -2743,7 +2744,7 @@ fun QuotesPickerDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("— ${q.author}", color = Color(0xFFBBBBBB), fontSize = 11.sp)
-                            Text(q.category, color = Color(0xFF2196F3), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(q.category, color = Color(0xFFD4D4D4), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -2908,7 +2909,7 @@ fun AboutLumaLabDialog(
                                 } else {
                                     "Status: ${updateCheckStatusText.ifBlank { "Ready" }}"
                                 },
-                                color = if (isCheckingUpdates) Color(0xFF60A5FA) else LumaColors.TextMuted,
+                                color = if (isCheckingUpdates) Color.White else LumaColors.TextMuted,
                                 fontSize = 10.5.sp
                             )
                         }
@@ -2917,12 +2918,12 @@ fun AboutLumaLabDialog(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(
-                                        if (autoCheckUpdatesEnabled) Color(0xFF1D4ED8).copy(alpha = 0.3f)
-                                        else Color(0xFF222630)
+                                        if (autoCheckUpdatesEnabled) Color(0xFF262626)
+                                        else Color(0xFF1A1A1A)
                                     )
                                     .border(
                                         1.dp,
-                                        if (autoCheckUpdatesEnabled) Color(0xFF2680EB) else Color(0xFF3A4154),
+                                        if (autoCheckUpdatesEnabled) Color(0xFF737373) else Color(0xFF333333),
                                         RoundedCornerShape(6.dp)
                                     )
                                     .clickable { onToggleAutoCheckUpdates() }
@@ -2930,7 +2931,7 @@ fun AboutLumaLabDialog(
                             ) {
                                 Text(
                                     text = if (autoCheckUpdatesEnabled) "Auto-Check: ON" else "Auto-Check: OFF",
-                                    color = if (autoCheckUpdatesEnabled) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                                    color = if (autoCheckUpdatesEnabled) Color.White else Color(0xFF94A3B8),
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -2951,8 +2952,8 @@ fun AboutLumaLabDialog(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF1D4ED8).copy(alpha = if (isCheckingUpdates) 0.15f else 0.25f))
-                                .border(1.dp, Color(0xFF2680EB), RoundedCornerShape(6.dp))
+                                .background(Color(0xFF262626))
+                                .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                                 .clickable(enabled = !isCheckingUpdates) {
                                     onCheckForUpdates()
                                 }
@@ -2960,7 +2961,7 @@ fun AboutLumaLabDialog(
                         ) {
                             Text(
                                 text = if (isCheckingUpdates) "Checking…" else "Check for Updates",
-                                color = Color(0xFF93C5FD),
+                                color = Color.White,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -3422,10 +3423,10 @@ fun ImageCropDialog(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                        .background(if (isZoomed) Color(0xFF162B4D) else Color(0xFF141414))
+                        .background(if (isZoomed) Color(0xFF262626) else Color(0xFF141414))
                         .border(
                             1.dp,
-                            if (isZoomed) Color(0xFF2680EB) else Color(0xFF8E8E8E),
+                            if (isZoomed) Color.White else Color(0xFF8E8E8E),
                             androidx.compose.foundation.shape.RoundedCornerShape(6.dp)
                         )
                         .clickable { isZoomed = !isZoomed },
@@ -3434,7 +3435,7 @@ fun ImageCropDialog(
                     Icon(
                         LumaLabIcons.Zoom,
                         "Zoom",
-                        tint = if (isZoomed) Color(0xFF2680EB) else Color.White,
+                        tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -3458,7 +3459,7 @@ fun ImageCropDialog(
                 ) {
                     aspectPresets.forEach { preset ->
                         val active = selectedPreset == preset
-                        val tintColor = if (active) Color(0xFF2680EB) else Color(0xFFE6E6E6)
+                        val tintColor = if (active) Color.White else Color(0xFFAAAAAA)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -3805,7 +3806,7 @@ fun ImageCropDialog(
 
                 if (circleCrop) {
                     drawOval(
-                        Color(0xFF2680EB),
+                        Color.White,
                         Offset(l, t),
                         Size((r - l).coerceAtLeast(4f), (b - t).coerceAtLeast(4f)),
                         style = Stroke(2.dp.toPx())
@@ -4030,11 +4031,11 @@ private fun CropBottomBtn(
     Box(
         modifier = Modifier
             .size(40.dp)
-            .background(if (active) Color(0xFF162B4D) else Color.Transparent)
+            .background(if (active) Color(0xFF262626) else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, desc, tint = if (active) Color(0xFF2680EB) else Color.White, modifier = Modifier.size(iconSize))
+        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(iconSize))
     }
 }
 
@@ -4089,8 +4090,8 @@ private fun GetFontsGuideBanner() {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF141824))
-            .border(1.dp, Color(0xFF253047), RoundedCornerShape(10.dp))
+            .background(Color(0xFF161616))
+            .border(1.dp, Color(0xFF2E2E2E), RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -4112,7 +4113,7 @@ private fun GetFontsGuideBanner() {
                 ) {
                     Text(
                         text = titles[idx],
-                        color = Color(0xFF38BDF8),
+                        color = Color.White,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = if (idx == 2) TextAlign.End else TextAlign.Start,
@@ -4127,7 +4128,8 @@ private fun GetFontsGuideBanner() {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) Color(0xFF1D4ED8) else Color(0xFF1E293B))
+                            .background(if (active) Color(0xFF262626) else Color(0xFF181818))
+                            .border(1.dp, if (active) Color(0xFF737373) else Color.Transparent, RoundedCornerShape(6.dp))
                             .clickable { langIndex = idx }
                             .padding(horizontal = 5.dp, vertical = 2.dp)
                     ) {

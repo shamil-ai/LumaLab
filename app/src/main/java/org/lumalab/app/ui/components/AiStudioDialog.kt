@@ -738,7 +738,7 @@ fun AiStudioDialog(
                                                 .border(1.dp, borderSubtle, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Box(modifier = Modifier.size(26.dp).clip(CircleShape).background(if (step.provider == AiProvider.LOCAL) Color(0xFF065F46) else Color(0xFF1E3A8A)), contentAlignment = Alignment.Center) {
+                                            Box(modifier = Modifier.size(26.dp).clip(CircleShape).background(if (step.provider == AiProvider.LOCAL) Color(0xFF065F46) else Color(0xFF262626)), contentAlignment = Alignment.Center) {
                                                 Text("${idx + 1}", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                             }
                                             Column(modifier = Modifier.weight(1f)) {
@@ -792,15 +792,15 @@ fun AiStudioDialog(
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color(0xFF14223A))
-                                                    .border(1.dp, Color(0xFF26436E), RoundedCornerShape(10.dp))
+                                                    .background(Color(0xFF262626))
+                                                    .border(1.dp, Color(0xFF4D4D4D), RoundedCornerShape(10.dp))
                                                     .clickable {
                                                         AiStudioEngine.saveConfig(ctx, cfg)
                                                         onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
                                                     }
                                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                             ) {
-                                                Text("✦ 4K Upscale", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                Text("✦ 4K Upscale", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                             }
                                             Box(
                                                 modifier = Modifier
@@ -884,7 +884,7 @@ fun AiStudioDialog(
                                                         .heightIn(max = 160.dp)
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .background(Color(0xFF0E1017))
-                                                        .border(1.dp, Color(0xFF26436E), RoundedCornerShape(10.dp))
+                                                        .border(1.dp, Color(0xFF4D4D4D), RoundedCornerShape(10.dp))
                                                 )
                                             }
                                             Row(
@@ -894,7 +894,8 @@ fun AiStudioDialog(
                                                 Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(9.dp))
-                                                        .background(Color(0xFF2563EB))
+                                                        .background(Color(0xFF262626))
+                                                        .border(1.dp, Color(0xFF737373), RoundedCornerShape(9.dp))
                                                         .clickable {
                                                             onApply4KToCanvas(msg.actionBitmapPath, msg.actionTargetLayerId)
                                                         }
@@ -905,12 +906,12 @@ fun AiStudioDialog(
                                                 Box(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(9.dp))
-                                                        .background(Color(0xFF142238))
-                                                        .border(1.dp, Color(0xFF2D4B7A), RoundedCornerShape(9.dp))
+                                                        .background(Color(0xFF1A1A1A))
+                                                        .border(1.dp, Color(0xFF4D4D4D), RoundedCornerShape(9.dp))
                                                         .clickable { onDownload4K(msg.actionBitmapPath) }
                                                         .padding(horizontal = 12.dp, vertical = 7.dp)
                                                 ) {
-                                                    Text("Download 4K", color = Color(0xFF93C5FD), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text("Download 4K", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                                                 }
                                             }
                                         }
@@ -982,7 +983,8 @@ fun AiStudioDialog(
                                                     Box(
                                                         modifier = Modifier
                                                             .clip(RoundedCornerShape(8.dp))
-                                                            .background(if (mp4Busy) Color(0xFF334155) else Color(0xFF2563EB))
+                                                            .background(if (mp4Busy) Color(0xFF1A1A1A) else Color(0xFF262626))
+                                                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(8.dp))
                                                             .clickable(enabled = !mp4Busy) {
                                                                 animPlaying = false
                                                                 scope.launch {

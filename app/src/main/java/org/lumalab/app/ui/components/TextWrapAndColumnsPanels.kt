@@ -1,0 +1,364 @@
+package org.lumalab.app.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.lumalab.app.engine.CanvasRenderer
+import org.lumalab.app.engine.TextWrapEngine
+import org.lumalab.app.model.BezierLayer
+import org.lumalab.app.model.CanvasLayer
+import org.lumalab.app.model.ShapeLayer
+import org.lumalab.app.model.TextLayer
+import org.lumalab.app.model.WrapInShapeType
+import org.lumalab.app.model.WrapOutContour
+import org.lumalab.app.model.WrapOutSide
+import org.lumalab.app.ui.icons.LumaLabIcons
+import org.lumalab.app.ui.icons.ProStudioIcons
+import org.lumalab.app.ui.theme.PixelLabFlatButton
+import kotlin.math.roundToInt
+
+@Composable
+fun TextWrapDrawerContent(
+    layer: TextLayer,
+    allLayers: List<CanvasLayer>,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
+    onUpdateText: (Boolean, (TextLayer) -> TextLayer) -> Unit
+) {
+    var tab by remember(layer.id) { mutableIntStateOf(if (layer.wrapInEnabled) 1 else 0) }
+    val shapeTargets = remember(allLayers) {
+        allLayers.filter { (it is ShapeLayer || it is BezierLayer) && it.id != layer.id }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        // Explicit Mode Selector: Wrap Out vs Wrap In
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color(0xFF141414))
+                .border(1.dp, Color(0xFF2E2E2E), RoundedCornerShape(7.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                Triple(0, "Wrap Out", ProStudioIcons.TextWrapOut),
+                Triple(1, "Wrap In", ProStudioIcons.TextWrapIn)
+            ).forEach { (idx, label, icon) ->
+                val active = tab == idx
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (active) Color(0xFF262626) else Color.Transparent)
+                        .border(1.dp, if (active) Color(0xFF737373) else Color.Transparent, RoundedCornerShape(5.dp))
+                        .clickable { tab = idx }
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(icon, label, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = label,
+                        color = if (active) Color.White else Color(0xFFAAAAAA),
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        if (tab == 0) {
+            PixelLabToggleRow("Wrap Around Objects", layer.wrapOutActive) { en ->
+                onUpdateText(true) {
+                    it.copy(
+                        wrapOutActive = en,
+                        textWrapOptIn = if (en) true else it.textWrapOptIn,
+                        textWrapMargin = if (en && it.textWrapMargin < 1f) 14f else it.textWrapMargin
+                    )
+                }
+            }
+            PixelLabSlider(
+                label = "Padding / Margin",
+                value = layer.textWrapMargin,
+                valueRange = 0f..60f,
+                displayValue = "${layer.textWrapMargin.roundToInt()} dp",
+                nudgeStep = 2f,
+                resetValue = 14f,
+                onValueChangeFinished = onEndGesture
+            ) { m ->
+                onBeginGesture()
+                onUpdateText(false) { it.copy(wrapOutActive = true, textWrapOptIn = true, textWrapMargin = m) }
+            }
+
+            Text("Wrap Side", color = Color(0xFFCCCCCC), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WrapOutSide.entries.forEach { side ->
+                    PixelLabFlatButton(side.label, layer.wrapOutSide == side, Modifier.weight(1f)) {
+                        onUpdateText(true) { it.copy(wrapOutActive = true, textWrapOptIn = true, wrapOutSide = side) }
+                    }
+                }
+            }
+
+            Text("Contour Mode", color = Color(0xFFCCCCCC), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WrapOutContour.entries.forEach { c ->
+                    PixelLabFlatButton(c.label, layer.wrapOutContour == c, Modifier.weight(1f)) {
+                        onUpdateText(true) { it.copy(wrapOutActive = true, textWrapOptIn = true, wrapOutContour = c) }
+                    }
+                }
+            }
+        } else {
+            PixelLabToggleRow("Wrap Inside Shape", layer.wrapInEnabled) { en ->
+                onUpdateText(true) { l ->
+                    val nextH = if (en && l.areaHeight <= 0f) maxOf(l.width * 0.85f, CanvasRenderer.measureTextLayerHeight(l)) else l.areaHeight
+                    val u = l.copy(wrapInEnabled = en, areaHeight = nextH)
+                    u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                }
+            }
+
+            Text("Shape Silhouette", color = Color(0xFFCCCCCC), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                WrapInShapeType.entries.forEach { shp ->
+                    val ico = when (shp) {
+                        WrapInShapeType.CIRCLE, WrapInShapeType.OVAL -> LumaLabIcons.ShapeCircle
+                        WrapInShapeType.HEART -> LumaLabIcons.ShapeHeart
+                        WrapInShapeType.CUSTOM_LAYER -> LumaLabIcons.VectorPenNodes
+                        else -> LumaLabIcons.ShapeRect
+                    }
+                    PixelLabFlatButton(shp.label, layer.wrapInEnabled && layer.wrapInShape == shp, icon = ico) {
+                        onUpdateText(true) { l ->
+                            val nextH = if (l.areaHeight <= 0f) maxOf(l.width * 0.85f, CanvasRenderer.measureTextLayerHeight(l)) else l.areaHeight
+                            val u = l.copy(wrapInEnabled = true, wrapInShape = shp, areaHeight = nextH)
+                            u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                        }
+                    }
+                }
+            }
+
+            if (layer.wrapInShape == WrapInShapeType.CUSTOM_LAYER) {
+                Text("Pick Canvas Shape / Bezier", color = Color(0xFFCCCCCC), fontSize = 10.sp)
+                if (shapeTargets.isEmpty()) {
+                    Text("Add a Shape or Bezier layer on canvas to pick it.", color = Color(0xFF888888), fontSize = 10.sp)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        shapeTargets.forEach { tgt ->
+                            PixelLabFlatButton(tgt.name.take(14), layer.wrapInTargetLayerId == tgt.id) {
+                                onUpdateText(true) { it.copy(wrapInEnabled = true, wrapInTargetLayerId = tgt.id) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            PixelLabSlider(
+                label = "Inner Padding",
+                value = layer.wrapInPadding,
+                valueRange = 0f..80f,
+                displayValue = "${layer.wrapInPadding.roundToInt()} dp",
+                nudgeStep = 2f,
+                resetValue = 16f,
+                onValueChangeFinished = onEndGesture
+            ) { pad ->
+                onBeginGesture()
+                onUpdateText(false) { it.copy(wrapInEnabled = true, wrapInPadding = pad) }
+            }
+
+            PixelLabToggleRow("Show Shape Border", layer.wrapInShowBorder) { show ->
+                onUpdateText(true) { it.copy(wrapInShowBorder = show) }
+            }
+            if (layer.wrapInShowBorder) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Border:", color = Color(0xFFCCCCCC), fontSize = 10.5.sp)
+                    listOf(
+                        0xFFFFFFFF.toInt(),
+                        0xFFD4D4D4.toInt(),
+                        0xFF262626.toInt(),
+                        0xFFF59E0B.toInt(),
+                        0xFFEF4444.toInt(),
+                        0xFF22C55E.toInt()
+                    ).forEach { col ->
+                        val sel = layer.wrapInBorderColor == col
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(col))
+                                .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color(0xFF555555), CircleShape)
+                                .clickable { onUpdateText(true) { it.copy(wrapInBorderColor = col) } }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TextColumnsDrawerContent(
+    layer: TextLayer,
+    allLayers: List<CanvasLayer>,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
+    onUpdateText: (Boolean, (TextLayer) -> TextLayer) -> Unit,
+    onAutoFitFontSize: () -> Unit
+) {
+    val isOverflowing = remember(layer, allLayers) { TextWrapEngine.isLayerOverflowing(layer.id) }
+    val curAreaH = if (layer.areaHeight > 0f) layer.areaHeight else CanvasRenderer.measureTextLayerHeight(layer)
+
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Magazine Multi-Column & Area Box", color = Color(0xFFE5E5E5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            if (isOverflowing) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xFF262626))
+                        .border(1.dp, Color(0xFFEF4444), RoundedCornerShape(5.dp))
+                        .clickable(onClick = onAutoFitFontSize)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("+ Overflow · Auto-Fit", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Column Count: 1 | 2 | 3 | 4
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Columns", color = Color(0xFFCCCCCC), fontSize = 10.5.sp, modifier = Modifier.padding(end = 4.dp))
+            (1..4).forEach { cols ->
+                val active = layer.columnCount == cols
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (active) Color(0xFF262626) else Color(0xFF141414))
+                        .border(1.dp, if (active) Color.White else Color(0xFF333333), RoundedCornerShape(6.dp))
+                        .clickable {
+                            onUpdateText(true) { l ->
+                                val nextAreaH = if (cols > 1 && l.areaHeight <= 0f) {
+                                    maxOf(CanvasRenderer.measureTextLayerHeight(l) / cols * 1.35f, l.fontSize * 3f)
+                                } else l.areaHeight
+                                val u = l.copy(columnCount = cols, areaHeight = nextAreaH)
+                                u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                            }
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("$cols Col", color = Color.White, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                }
+            }
+        }
+
+        // Area Frame Width & Fixed Height (plus 1-tap Auto Height reset)
+        PixelLabSlider(
+            label = "Frame Width",
+            value = layer.width,
+            valueRange = 120f..1600f,
+            displayValue = "${layer.width.roundToInt()} px",
+            nudgeStep = 8f,
+            onValueChangeFinished = onEndGesture
+        ) { nw ->
+            onBeginGesture()
+            onUpdateText(false) { l ->
+                val u = l.copy(width = nw)
+                u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                PixelLabSlider(
+                    label = if (layer.areaHeight > 0f) "Area Height (Fixed)" else "Area Height (Auto)",
+                    value = curAreaH.coerceIn(48f, 1800f),
+                    valueRange = 48f..1800f,
+                    displayValue = "${curAreaH.roundToInt()} px",
+                    nudgeStep = 8f,
+                    onValueChangeFinished = onEndGesture
+                ) { nh ->
+                    onBeginGesture()
+                    onUpdateText(false) { l ->
+                        l.copy(areaHeight = nh, height = nh)
+                    }
+                }
+            }
+            if (layer.areaHeight > 0f) {
+                PixelLabFlatButton("Auto", false) {
+                    onUpdateText(true) { l ->
+                        val u = l.copy(areaHeight = 0f)
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                }
+            }
+        }
+
+        if (layer.columnCount > 1) {
+            PixelLabSlider(
+                label = "Gutter / Gap",
+                value = layer.columnGap,
+                valueRange = 4f..60f,
+                displayValue = "${layer.columnGap.roundToInt()} dp",
+                nudgeStep = 2f,
+                resetValue = 24f,
+                onValueChangeFinished = onEndGesture
+            ) { g ->
+                onBeginGesture()
+                onUpdateText(false) { it.copy(columnGap = g) }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(modifier = Modifier.weight(1f)) {
+                    PixelLabToggleRow("Divider Line", layer.columnDivider) { en ->
+                        onUpdateText(true) { it.copy(columnDivider = en) }
+                    }
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    PixelLabToggleRow("Balance", layer.balanceColumns) { en ->
+                        onUpdateText(true) { it.copy(balanceColumns = en) }
+                    }
+                }
+            }
+        }
+    }
+}

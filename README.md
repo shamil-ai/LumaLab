@@ -8,7 +8,7 @@
 </p>
 
 <!-- LUMALAB_UPDATED_START -->
-> **Last Updated:** `23 Dec 2026, 05:33 PM IST` | **Version:** `v1.0.7` | **APK Size:** `164.2 MB` | **SHA-256:** `3e3d3d8fb6fe…`
+> **Last Updated:** `24 Dec 2026, 10:05 AM IST` | **Version:** `v1.0.8` | **APK Size:** `164.3 MB` | **SHA-256:** `4995af5e964d…`
 <!-- LUMALAB_UPDATED_END -->
 
 <div align="center">
@@ -19,12 +19,12 @@
 
 **Mobile-First, Offline-Capable Graphic Design, Typography & Vector Studio for Android**
 
-[![Latest Release](https://img.shields.io/github/v/release/shamil-ai/LumaLab?style=for-the-badge&color=2680EB)](https://github.com/shamil-ai/LumaLab/releases/latest)
-[![License: MIT](https://img.shields.io/github/license/shamil-ai/LumaLab?style=for-the-badge&color=38BDF8)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/shamil-ai/LumaLab?style=for-the-badge&color=262626)](https://github.com/shamil-ai/LumaLab/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/shamil-ai/LumaLab?style=for-the-badge&color=404040)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
-[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
-[![GitHub Downloads](https://img.shields.io/github/downloads/shamil-ai/LumaLab/total?style=for-the-badge&color=0EA5E9)](https://github.com/shamil-ai/LumaLab/releases)
+[![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material3-262626?style=for-the-badge&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![GitHub Downloads](https://img.shields.io/github/downloads/shamil-ai/LumaLab/total?style=for-the-badge&color=404040)](https://github.com/shamil-ai/LumaLab/releases)
 
 <p>
   <a href="#features">Features</a> ·
@@ -38,7 +38,7 @@
 </div>
 
 > [!TIP]
-> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.7.apk` and verify it against `checksums.sha256`.
+> **Ready to install?** Jump straight to [**GitHub Releases → Assets**](https://github.com/shamil-ai/LumaLab/releases/latest) to download `LumaLab-v1.0.8.apk` and verify it against `checksums.sha256`.
 
 ---
 
@@ -147,7 +147,7 @@ flowchart TD
 
 <p align="center">
   <a href="https://github.com/shamil-ai/LumaLab/releases/download/v1.0.5/LumaLab-v1.0.5.apk">
-    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.5%20APK%20(~165%20MB)-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
+    <img src="https://img.shields.io/badge/Download-LumaLab%20v1.0.5%20APK%20(~165%20MB)-262626?style=for-the-badge&logo=android&logoColor=white" alt="Download LumaLab APK" />
   </a>
 </p>
 

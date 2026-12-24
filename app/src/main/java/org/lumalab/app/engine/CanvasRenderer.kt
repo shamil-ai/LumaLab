@@ -1689,7 +1689,10 @@ object CanvasRenderer {
             append(layer.spaceBefore).append('|').append(layer.spaceAfter).append('|')
             append(layer.curveAngle).append('|').append(layer.listStyle.ordinal).append('|').append(layer.hangingIndent).append('|')
             append(layer.dropCapEnabled).append('|').append(layer.dropCapLines).append('|').append(layer.dropCapChars).append('|').append(layer.dropCapGap).append('|')
-            append(layer.fauxBold).append('|').append(layer.fauxItalic).append('|').append(layer.hyphenate)
+            append(layer.fauxBold).append('|').append(layer.fauxItalic).append('|').append(layer.hyphenate).append('|')
+            append(layer.wrapOutActive).append('|').append(layer.wrapOutSide.ordinal).append('|').append(layer.wrapOutContour.ordinal).append('|')
+            append(layer.wrapInEnabled).append('|').append(layer.wrapInShape.ordinal).append('|').append(layer.wrapInTargetLayerId).append('|').append(layer.wrapInPadding).append('|')
+            append(layer.columnCount).append('|').append(layer.columnGap).append('|').append(layer.columnDivider).append('|').append(layer.balanceColumns).append('|').append(layer.areaHeight)
             if (includeBoxAlign) {
                 append('|').append(layer.height).append('|').append(layer.verticalAlignment.ordinal).append('|')
                 append(layer.baselineShift).append('|').append(layer.antiAliasMode.ordinal).append('|')
@@ -2838,9 +2841,65 @@ object CanvasRenderer {
                 builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
             }
         }
+        if (layer.areaHeight > 0f) {
+            return layer.areaHeight.coerceAtLeast(layer.fontSize * 1.25f)
+        }
         val layout = builder.build()
-        return (layout.height * vScale + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+        val naturalH = (layout.height * vScale + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
             .coerceAtLeast(layer.fontSize * 1.25f)
+        return if (layer.wrapInEnabled) maxOf(layer.width * 0.85f, naturalH) else naturalH
+    }
+
+    fun autoFitTextFontSize(layer: TextLayer, allLayers: List<CanvasLayer>): Float {
+        val availW = (layer.width - layer.paddingH * 2f - layer.indentLeft - layer.indentRight).coerceAtLeast(32f)
+        val boxH = if (layer.areaHeight > 0f) layer.areaHeight else maxOf(layer.height, measureTextLayerHeight(layer))
+        var lo = 8f
+        var hi = layer.fontSize.coerceIn(10f, 320f)
+        var best = lo
+        repeat(9) {
+            val mid = (lo + hi) * 0.5f
+            val probe = layer.copy(fontSize = mid)
+            val typeface = FontManager.resolveTypeface(probe.fontKey, probe.isBold, probe.isItalic, probe.fontWeight)
+            val formatted = buildFormattedText(probe)
+            val paint = AndroidTextPaint(Paint.ANTI_ALIAS_FLAG)
+            configureTextPaintForLayer(paint, probe, typeface)
+            val effLeading = if (probe.autoLeading) 1.15f else probe.lineSpacing
+            val lineH = (paint.fontMetrics.descent - paint.fontMetrics.ascent) * effLeading
+            val sp = SpannableString(formatted)
+            applyPhysicalParagraphAlignSpans(sp, probe.alignment, probe.textDirection)
+            applyParagraphIndentSpans(sp, probe, paint)
+            val layoutAlign = resolveStaticLayoutAlignment(sp, probe.alignment, probe.textDirection)
+            val dirH = resolveTextDirectionHeuristic(probe.textDirection)
+            val obstacles = if (probe.textWrapOptIn || probe.wrapOutActive) {
+                TextWrapEngine.collectObstacles(probe, allLayers, -probe.width / 2f + probe.paddingH + probe.indentLeft, -boxH / 2f + probe.paddingV) {
+                    computeWorldTightCorners(it)
+                }
+            } else emptyList()
+            val targetLayer = allLayers.firstOrNull { it.id == probe.wrapInTargetLayerId }
+            val res = TextWrapEngine.flowMagazineText(
+                canvas = null,
+                layer = probe,
+                spannable = sp,
+                fillPaint = paint,
+                strokePaint = null,
+                availW = availW,
+                boxH = (boxH - probe.paddingV * 2f).coerceAtLeast(lineH),
+                lineHeight = lineH,
+                effLeading = effLeading,
+                layoutAlign = layoutAlign,
+                dirHeuristic = dirH,
+                obstacles = obstacles,
+                targetWrapInLayer = targetLayer,
+                dryRun = true
+            )
+            if (!res.overflows) {
+                best = mid
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return best
     }
 
     /** Computes tight selection bounding box (width, height) hugging rendered text lines cleanly. */
@@ -2988,6 +3047,9 @@ object CanvasRenderer {
             "${layer.isBold}|${layer.isItalic}|${layer.isUnderline}|${layer.isStrikethrough}|${layer.letterSpacing}|${layer.lineSpacing}|" +
             "${layer.indentLeft}|${layer.indentRight}|${layer.indentFirstLine}|${layer.spaceBefore}|${layer.spaceAfter}|${layer.hyphenate}|${layer.hangingIndent}|${layer.listStyle}|" +
             "${layer.dropCapEnabled}|${layer.dropCapLines}|${layer.dropCapChars}|${layer.dropCapGap}|${layer.textWrapOptIn}|${layer.textWrapMargin}|${layer.curveAngle}|" +
+            "${layer.wrapOutActive}|${layer.wrapOutSide}|${layer.wrapOutContour}|${layer.wrapInEnabled}|${layer.wrapInShape}|${layer.wrapInTargetLayerId}|" +
+            "${layer.wrapInPadding}|${layer.wrapInShowBorder}|${layer.wrapInBorderColor}|${layer.wrapInBorderWidth}|" +
+            "${layer.columnCount}|${layer.columnGap}|${layer.columnDivider}|${layer.balanceColumns}|${layer.areaHeight}|" +
             "${layer.paddingH}|${layer.paddingV}|${layer.paddingLeft}|${layer.paddingRight}|${layer.paddingTop}|${layer.paddingBottom}|" +
             "${layer.textBgColor}|${layer.textBgGradient?.hashCode()}|${layer.textBgRadius}|${layer.texturePath}|${layer.textureScale}|" +
             "${layer.textureMaintainRatio}|${layer.stroke.hashCode()}|${layer.shadow.hashCode()}|${layer.innerShadow.hashCode()}|" +
@@ -3389,7 +3451,12 @@ object CanvasRenderer {
             .also { textLayoutCache.put(layoutCacheKey, it) }
         val unscaledHeight = tempLayout.height.toFloat().coerceAtLeast(lineHeight)
         val scaledContentH = unscaledHeight * vScale
-        val boxH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+        val boxH = if (layer.areaHeight > 0f) {
+            layer.areaHeight.coerceAtLeast(lineHeight + layer.paddingV * 2f)
+        } else {
+            val baseH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+            if (layer.wrapInEnabled) maxOf(layer.width * 0.85f, baseH) else baseH
+        }
         val hh = boxH / 2f
         val availTop = -boxH / 2f + layer.paddingV + layer.spaceBefore
         val availBot = boxH / 2f - layer.paddingV - layer.spaceAfter
@@ -3398,11 +3465,15 @@ object CanvasRenderer {
             layer.isSubscript -> layer.fontSize * 0.16f
             else -> 0f
         }
-        val contentTopY = when (layer.verticalAlignment) {
-            TextVerticalAlign.TOP, TextVerticalAlign.JUSTIFY_TOP, TextVerticalAlign.JUSTIFY_ALL -> availTop
-            TextVerticalAlign.MIDDLE, TextVerticalAlign.JUSTIFY_CENTER -> (availTop + availBot - scaledContentH) / 2f
-            TextVerticalAlign.BOTTOM, TextVerticalAlign.JUSTIFY_BOTTOM -> availBot - scaledContentH
-        } - layer.baselineShift + scriptShift
+        val contentTopY = if (layer.areaHeight > 0f || layer.wrapInEnabled || layer.columnCount > 1) {
+            availTop - layer.baselineShift + scriptShift
+        } else {
+            when (layer.verticalAlignment) {
+                TextVerticalAlign.TOP, TextVerticalAlign.JUSTIFY_TOP, TextVerticalAlign.JUSTIFY_ALL -> availTop
+                TextVerticalAlign.MIDDLE, TextVerticalAlign.JUSTIFY_CENTER -> (availTop + availBot - scaledContentH) / 2f
+                TextVerticalAlign.BOTTOM, TextVerticalAlign.JUSTIFY_BOTTOM -> availBot - scaledContentH
+            } - layer.baselineShift + scriptShift
+        }
         val totalHeight = scaledContentH
         val maxLineW = (0 until tempLayout.lineCount).maxOfOrNull { tempLayout.getLineWidth(it) }?.coerceAtLeast(12f) ?: 12f
 
@@ -3590,31 +3661,57 @@ object CanvasRenderer {
         canvas.translate(boxLeft, contentTopY)
         canvas.scale(1f, vScale)
 
-        val wrapObstacles = if (layer.textWrapOptIn) collectLocalWrapObstacles(layer, boxLeft, contentTopY) else emptyList()
-        if (layer.dropCapEnabled || wrapObstacles.isNotEmpty() || layer.hangingIndent > 0.5f) {
-            drawMagazineFlowText(
+        val allLayers = activeProjectLayers.get() ?: emptyList()
+        val wrapObstaclesV2 = if (layer.textWrapOptIn || layer.wrapOutActive) {
+            TextWrapEngine.collectObstacles(layer, allLayers, boxLeft, contentTopY) { computeWorldTightCorners(it) }
+        } else emptyList()
+        if (layer.columnCount > 1 || layer.areaHeight > 0f || layer.wrapInEnabled || layer.wrapOutActive || (wrapObstaclesV2.isNotEmpty() && !layer.dropCapEnabled)) {
+            val contentAreaH = (boxH - layer.paddingV * 2f - layer.spaceBefore - layer.spaceAfter).coerceAtLeast(lineHeight)
+            val targetWrapInLayer = allLayers.firstOrNull { it.id == layer.wrapInTargetLayerId }
+            TextWrapEngine.flowMagazineText(
                 canvas = canvas,
                 layer = layer,
-                rawText = rawText,
+                spannable = spannable,
                 fillPaint = AndroidTextPaint(fillPaint),
                 strokePaint = strokePaint,
                 availW = availW.toFloat(),
+                boxH = contentAreaH,
                 lineHeight = lineHeight,
-                obstacles = wrapObstacles
+                effLeading = effLeading,
+                layoutAlign = layoutAlign,
+                dirHeuristic = dirHeuristic,
+                obstacles = wrapObstaclesV2,
+                targetWrapInLayer = targetWrapInLayer,
+                dryRun = false
             )
         } else {
-            val extraComplexWs = if (isComplexUnicodeScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
-            if (strokePaint != null) {
-                val strokeLayout = buildStatic(strokePaint, spannable)
+            TextWrapEngine.updateOverflowFlag(layer.id, false)
+            val wrapObstacles = if (layer.textWrapOptIn) collectLocalWrapObstacles(layer, boxLeft, contentTopY) else emptyList()
+            if (layer.dropCapEnabled || wrapObstacles.isNotEmpty() || layer.hangingIndent > 0.5f) {
+                drawMagazineFlowText(
+                    canvas = canvas,
+                    layer = layer,
+                    rawText = rawText,
+                    fillPaint = AndroidTextPaint(fillPaint),
+                    strokePaint = strokePaint,
+                    availW = availW.toFloat(),
+                    lineHeight = lineHeight,
+                    obstacles = wrapObstacles
+                )
+            } else {
+                val extraComplexWs = if (isComplexUnicodeScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
+                if (strokePaint != null) {
+                    val strokeLayout = buildStatic(strokePaint, spannable)
+                    drawStaticLayoutWithJustify(
+                        canvas, strokeLayout, spannable, strokePaint, availW.toFloat(), layer.alignment,
+                        extraComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
+                    )
+                }
                 drawStaticLayoutWithJustify(
-                    canvas, strokeLayout, spannable, strokePaint, availW.toFloat(), layer.alignment,
+                    canvas, fillLayout, spannable, AndroidTextPaint(fillPaint), availW.toFloat(), layer.alignment,
                     extraComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
                 )
             }
-            drawStaticLayoutWithJustify(
-                canvas, fillLayout, spannable, AndroidTextPaint(fillPaint), availW.toFloat(), layer.alignment,
-                extraComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
-            )
         }
         canvas.restore()
         canvas.restore()

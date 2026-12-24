@@ -157,7 +157,16 @@ fun LumaProSuiteHost(
             BulkGeneratorDialog(project = project, onDismiss = onDismiss)
         }
         ProSuiteDialogType.MOCKUP_STUDIO -> {
-            MockupStudioDialog(project = project, onDismiss = onDismiss)
+            MockupStudioDialog(
+                project = project,
+                onApplyToCanvas = { bmp ->
+                    vm.applyMockupBitmap(bmp, replaceSelected = project.selectedLayer is ImageLayer)
+                },
+                onAddAsLayer = { bmp ->
+                    vm.applyMockupBitmap(bmp, replaceSelected = false)
+                },
+                onDismiss = onDismiss
+            )
         }
         ProSuiteDialogType.MAGIC_RESIZE -> {
             MagicResizeDialog(

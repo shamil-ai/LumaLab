@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [v1.0.8] - 2026-12-24
+
+### Added
+- **Monochrome Studio Re-Theme (`#262626`):** Replaced all bright/AI-blue accents, buttons, sliders, selection bounding boxes, multi-select checkboxes, launcher icon (`ic_launcher_foreground.xml` / `ic_launcher_background.xml`), and README logo (`docs/assets/lumalab-logo.png`) with a unified matte charcoal (`#262626`) and pure crisp white (`#FFFFFF`) studio aesthetic.
+- **Photoshop-Grade `Lasso` & `Select` Tools inside Eraser (`EraserSelectionEngine.kt`, `FullScreenEraser.kt`):** Added interactive **Freehand**, **Polygonal**, and OpenCV edge-snapping **Magnetic Lasso** plus GrabCut **Object Selection**, watershed **Quick Selection Brush**, tolerance **Magic Wand**, and **Selection Brush** with animated marching ants and instant **Erase In**, **Erase Out**, **Invert**, and **Feather** (`0–25px`).
+- **Dual Text Wrap — `Wrap In` & `Wrap Out` (`TextWrapEngine.kt`, `TextWrapAndColumnsPanels.kt`):** Paragraph text flows around overlapping objects (respecting real transparent PNG contours or bounding boxes) OR cleanly fills inside custom shapes (`Circle`, `Oval`, `Rounded`, `Diamond`, `Hexagon`, `Heart`, `Arch`, `Star`, `Speech`, or picked canvas Shape/Bezier layers) across Malayalam, Arabic RTL, Hindi, Urdu, and Latin scripts.
+- **Magazine Multi-Column & Draggable Area Text (`TextWrapEngine.kt`, `CanvasRenderer.kt`, `CanvasWorkspace.kt`):** 1–4 auto-flowing columns with adjustable gutter, optional column divider rule, column balancing, bottom area-frame height handle, overflow indicator badge, and 1-tap `Auto-Fit Font Size`.
+- **Full Logo, Product, Print & Device Mockup Studio (`MockupStudioEngine.kt`, `MockupStudioDialog.kt`):** Direct `mockup` tool on canvas layers featuring 20 procedural high-res scenes across `Logo` (8), `Product` (6), `Print` (4), and `Device` (2) with cylindrical/perspective warp, live `Scale`/`Offset`/`Lighting`/studio background controls, `Apply to Canvas`, `Add Layer`, and 2048px `Download HD` (`Pictures/LumaLab/Mockups`).
+- **Pen-Editable Vector Nodes for ALL Traced Images (`VectorizeEngine.kt`, `LumaViewModel.kt`, `BottomGlassDock.kt`):** Preserved cubic Bezier control handles (`C`/`Q`) across compound subpaths and multi-color traced `GroupLayer`s, added direct `edit nodes` buttons and `Apply & Edit Nodes` inside Trace, closing-edge Add Anchor Point support, and `Prev Path` / `Next Path` navigation inside `BezierEditorDrawerContent`.
+
 ## [v1.0.7] - 2026-12-23
 
 ### Restored & Fixed

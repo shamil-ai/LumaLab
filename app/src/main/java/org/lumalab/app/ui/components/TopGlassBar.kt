@@ -209,10 +209,10 @@ fun TopGlassBar(
                         .height(32.dp)
                         .widthIn(min = 32.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (hasClipboard) Color(0xFF162B4D) else Color.Transparent)
+                        .background(if (hasClipboard) Color(0xFF262626) else Color.Transparent)
                         .border(
                             width = if (hasClipboard) 1.dp else 0.8.dp,
-                            color = if (hasClipboard) Color(0xFF2680EB) else Color(0xFF2A2A30),
+                            color = if (hasClipboard) Color(0xFF737373) else Color(0xFF2A2A30),
                             shape = RoundedCornerShape(6.dp)
                         )
                         .alpha(if (hasClipboard) 1f else 0.42f)
@@ -230,14 +230,15 @@ fun TopGlassBar(
                         Icon(
                             imageVector = LumaLabIcons.Paste,
                             contentDescription = "Paste",
-                            tint = if (hasClipboard) Color(0xFF93C5FD) else Color.White,
+                            tint = Color.White,
                             modifier = Modifier.size(17.dp)
                         )
                         if (hasClipboard) {
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(Color(0xFF2680EB))
+                                    .background(Color(0xFF262626))
+                                    .border(0.8.dp, Color(0xFF737373), CircleShape)
                                     .padding(horizontal = 4.dp, vertical = 0.5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -260,7 +261,7 @@ fun TopGlassBar(
                 ) {
                     DropdownMenuItem(
                         text = { Text("Paste Here", color = Color.White, fontSize = 13.sp) },
-                        leadingIcon = { Icon(LumaLabIcons.Paste, null, tint = Color(0xFF60A5FA), modifier = Modifier.size(16.dp)) },
+                        leadingIcon = { Icon(LumaLabIcons.Paste, null, tint = Color.White, modifier = Modifier.size(16.dp)) },
                         onClick = { showPasteMenu = false; onPasteInPlace() }
                     )
                     DropdownMenuItem(
@@ -283,8 +284,8 @@ fun TopGlassBar(
                 modifier = Modifier
                     .height(27.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF1D4ED8))
-                    .border(1.dp, Color(0xFF60A5FA), RoundedCornerShape(14.dp))
+                    .background(Color(0xFF262626))
+                    .border(1.dp, Color(0xFF737373), RoundedCornerShape(14.dp))
                     .clickable(onClick = onOpenAiStudio)
                     .padding(horizontal = 9.dp),
                 contentAlignment = Alignment.Center
@@ -437,7 +438,7 @@ fun TopGlassBar(
                             .clickable(enabled = hasSelection) { showQuickEditMenu = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        PixelLabIcon(R.drawable.pl_quick_edit, "Quick Edit", LumaColors.AccentBlue, Modifier.size(18.dp))
+                        PixelLabIcon(R.drawable.pl_quick_edit, "Quick Edit", Color.White, Modifier.size(18.dp))
                     }
                     DropdownMenu(
                         expanded = showQuickEditMenu,
@@ -465,7 +466,7 @@ fun TopGlassBar(
                         .clickable(enabled = hasSelection, onClick = onDeleteSelected),
                     contentAlignment = Alignment.Center
                 ) {
-                    PixelLabIcon(R.drawable.pl_quick_delete, "Delete", LumaColors.AccentBlue, Modifier.size(17.dp))
+                    PixelLabIcon(R.drawable.pl_quick_delete, "Delete", Color.White, Modifier.size(17.dp))
                 }
             }
 
@@ -511,10 +512,10 @@ fun TopGlassBar(
                     modifier = Modifier
                         .height(32.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (isZoomMode) Color(0xFF162B4D) else Color.Transparent)
+                        .background(if (isZoomMode) Color(0xFF262626) else Color.Transparent)
                         .border(
                             width = if (isZoomMode) 1.dp else 0.dp,
-                            color = if (isZoomMode) LumaColors.AccentBlue else Color.Transparent,
+                            color = if (isZoomMode) Color(0xFF737373) else Color.Transparent,
                             shape = RoundedCornerShape(6.dp)
                         ),
                     verticalAlignment = Alignment.CenterVertically
@@ -531,7 +532,7 @@ fun TopGlassBar(
                         PixelLabIcon(
                             R.drawable.pl_action_zoom,
                             "Zoom",
-                            if (isZoomMode) LumaColors.AccentBlue else Color.White,
+                            if (isZoomMode) Color.White else Color(0xFFD4D4D4),
                             Modifier.size(17.dp)
                         )
                     }
@@ -540,8 +541,8 @@ fun TopGlassBar(
                             modifier = Modifier
                                 .padding(end = 3.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isZoomMode) Color(0xFF2680EB) else Color(0xFF1E293B))
-                                .border(0.8.dp, Color(0xFF60A5FA).copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                .background(if (isZoomMode) Color(0xFF262626) else Color(0xFF1A1A1A))
+                                .border(0.8.dp, if (isZoomMode) Color(0xFF737373) else Color(0xFF4D4D4D), RoundedCornerShape(10.dp))
                                 .clickable(onClick = onResetZoom)
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                             contentAlignment = Alignment.Center
@@ -565,7 +566,12 @@ fun TopGlassBar(
                         modifier = Modifier
                             .size(29.dp)
                             .clip(RoundedCornerShape(5.dp))
-                            .background(if (isRulerEnabled) Color(0xFF162B4D) else Color.Transparent)
+                            .background(if (isRulerEnabled) Color(0xFF262626) else Color.Transparent)
+                            .border(
+                                width = if (isRulerEnabled) 1.dp else 0.dp,
+                                color = if (isRulerEnabled) Color(0xFF737373) else Color.Transparent,
+                                shape = RoundedCornerShape(5.dp)
+                            )
                             .combinedClickable(
                                 onClick = onToggleRuler,
                                 onLongClick = { showRulerUnitPopup = true }
@@ -575,7 +581,7 @@ fun TopGlassBar(
                         Icon(
                             imageVector = LumaLabIcons.Ruler,
                             contentDescription = "Scale / Ruler",
-                            tint = if (isRulerEnabled) Color(0xFF2680EB) else Color.White,
+                            tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -591,7 +597,7 @@ fun TopGlassBar(
                                 text = {
                                     Text(
                                         text = "${u.label} (${u.shortLabel})",
-                                        color = if (active) Color(0xFF2680EB) else Color.White,
+                                        color = Color.White,
                                         fontSize = 13.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1
@@ -601,7 +607,7 @@ fun TopGlassBar(
                                     Icon(
                                         imageVector = LumaLabIcons.Ruler,
                                         contentDescription = null,
-                                        tint = if (active) Color(0xFF2680EB) else Color.White,
+                                        tint = Color.White,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 },
@@ -610,7 +616,7 @@ fun TopGlassBar(
                                         Icon(
                                             imageVector = LumaLabIcons.Check,
                                             contentDescription = "Active",
-                                            tint = Color(0xFF2680EB),
+                                            tint = Color.White,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -658,6 +664,13 @@ private fun TopFlatIconBtn(
     Box(
         modifier = Modifier
             .size(29.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(if (active) Color(0xFF262626) else Color.Transparent)
+            .border(
+                width = if (active) 1.dp else 0.dp,
+                color = if (active) Color(0xFF737373) else Color.Transparent,
+                shape = RoundedCornerShape(5.dp)
+            )
             .alpha(if (enabled) 1f else 0.35f)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
@@ -665,7 +678,7 @@ private fun TopFlatIconBtn(
         PixelLabIcon(
             resId = resId,
             contentDescription = contentDescription,
-            tint = if (active) Color(0xFF2680EB) else Color.White,
+            tint = Color.White,
             modifier = Modifier.size(iconSize.dp)
         )
     }
@@ -729,7 +742,7 @@ private fun CompactOverflowRow(
             }
         }
         if (trailingCheck) {
-            Icon(LumaLabIcons.Check, "Enabled", tint = Color(0xFF2680EB), modifier = Modifier.size(16.dp))
+            Icon(LumaLabIcons.Check, "Enabled", tint = Color.White, modifier = Modifier.size(16.dp))
         }
     }
 }

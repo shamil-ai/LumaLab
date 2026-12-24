@@ -66,9 +66,9 @@ private val RowCardShape = RoundedCornerShape(8.dp)
 private val ThumbBoxShape = RoundedCornerShape(6.dp)
 private val BadgeShape = RoundedCornerShape(4.dp)
 private val RowCardBg = Color(0xFF151518)
-private val RowCardSelectedBg = Color(0xFF16243A)
+private val RowCardSelectedBg = Color(0xFF262626)
 private val RowCardBorder = Color(0xFF26262C)
-private val RowCardSelectedBorder = Color(0xFF2680EB)
+private val RowCardSelectedBorder = Color(0xFF737373)
 private val ThumbBoxBg = Color(0xFF0E0E10)
 private val ThumbBoxBorder = Color(0xFF2C2C34)
 private val RowTitleMuted = Color(0xFF475569)
@@ -82,7 +82,7 @@ private val RowCheckBorder = Color(0xFF52525B)
 private val ListContentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
 
 private fun sourceBadgeBg(source: ProjectSource): Color = when (source) {
-    ProjectSource.LUMALAB -> Color(0xFF1E3A5F)
+    ProjectSource.LUMALAB -> Color(0xFF262626)
     ProjectSource.PIXELLAB -> Color(0xFF27272A)
     ProjectSource.PHOTOSHOP -> Color(0xFF001E36)
     ProjectSource.ILLUSTRATOR -> Color(0xFF331800)
@@ -90,7 +90,7 @@ private fun sourceBadgeBg(source: ProjectSource): Color = when (source) {
 }
 
 private fun sourceBadgeFg(source: ProjectSource): Color = when (source) {
-    ProjectSource.LUMALAB -> Color(0xFF60A5FA)
+    ProjectSource.LUMALAB -> Color(0xFFFFFFFF)
     ProjectSource.PIXELLAB -> Color(0xFFA1A1AA)
     ProjectSource.PHOTOSHOP -> Color(0xFF31A8FF)
     ProjectSource.ILLUSTRATOR -> Color(0xFFFF9A00)
@@ -266,7 +266,8 @@ fun MyProjectsScreen(
                         modifier = Modifier
                             .height(32.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF2680EB))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                             .clickable(onClick = onImportExternal)
                             .padding(horizontal = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -289,10 +290,10 @@ fun MyProjectsScreen(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isMultiSelectMode) Color(0xFF162B4D) else Color.Transparent)
+                            .background(if (isMultiSelectMode) Color(0xFF262626) else Color.Transparent)
                             .border(
                                 width = if (isMultiSelectMode) 1.dp else 0.dp,
-                                color = if (isMultiSelectMode) Color(0xFF2680EB) else Color.Transparent,
+                                color = if (isMultiSelectMode) Color(0xFF737373) else Color.Transparent,
                                 shape = RoundedCornerShape(6.dp)
                             )
                             .clickable {
@@ -304,7 +305,7 @@ fun MyProjectsScreen(
                         Icon(
                             imageVector = Icons.Default.Check,
                             contentDescription = "Multi-Select",
-                            tint = if (isMultiSelectMode) Color(0xFF2680EB) else Color.White,
+                            tint = Color.White,
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -320,14 +321,14 @@ fun MyProjectsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF162032))
+                            .background(Color(0xFF1A1A1A))
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
                             text = if (activeSelCount == displayed.size && displayed.isNotEmpty()) "Clear All" else "Select All",
-                            color = Color(0xFF38BDF8),
+                            color = Color.White,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
@@ -347,7 +348,7 @@ fun MyProjectsScreen(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(0xFF1E293B))
+                                        .background(Color(0xFF262626))
                                         .clickable { onSharePreset(firstSelected.fileName, ExportFormat.PLP) }
                                         .padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -422,10 +423,10 @@ fun MyProjectsScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(7.dp))
-                            .background(if (allSelected) Color(0xFF2680EB) else Color(0xFF17171A))
+                            .background(if (allSelected) Color(0xFF262626) else Color(0xFF17171A))
                             .border(
                                 1.dp,
-                                if (allSelected) Color(0xFF2680EB) else Color(0xFF2A2A32),
+                                if (allSelected) Color(0xFF737373) else Color(0xFF2A2A32),
                                 RoundedCornerShape(7.dp)
                             )
                             .clickable { activeTab = MyProjectsTab.ALL }
@@ -449,9 +450,9 @@ fun MyProjectsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val formatTabs = listOf(
-                            Triple(MyProjectsTab.LUMALAB, "LumaLab ($lumaCount)", Color(0xFF2680EB)),
+                            Triple(MyProjectsTab.LUMALAB, "LumaLab ($lumaCount)", Color(0xFF262626)),
                             Triple(MyProjectsTab.PIXELLAB, "PixelLab ($pixelCount)", Color(0xFF3F3F46)),
-                            Triple(MyProjectsTab.PHOTOSHOP, "Photoshop ($psdCount)", Color(0xFF0066CC)),
+                            Triple(MyProjectsTab.PHOTOSHOP, "Photoshop ($psdCount)", Color(0xFF262626)),
                             Triple(MyProjectsTab.ILLUSTRATOR, "Illustrator ($aiCount)", Color(0xFFD97706)),
                             Triple(MyProjectsTab.VECTOR, "Vector ($svgCount)", Color(0xFF059669))
                         )
@@ -494,7 +495,7 @@ fun MyProjectsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF162032))
+                        .background(Color(0xFF1A1A1A))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -508,7 +509,8 @@ fun MyProjectsScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF2680EB))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                             .clickable(onClick = onRequestStorageAccess)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center
@@ -522,8 +524,8 @@ fun MyProjectsScreen(
             if (isScanning) {
                 androidx.compose.material3.LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = Color(0xFF2680EB),
-                    trackColor = Color(0xFF1F2937)
+                    color = Color(0xFFE5E5E5),
+                    trackColor = Color(0xFF262626)
                 )
             }
 
@@ -652,7 +654,7 @@ fun MyProjectsScreen(
                                         showSortDialog = false
                                     },
                                     colors = RadioButtonDefaults.colors(
-                                        selectedColor = Color(0xFF2680EB),
+                                        selectedColor = Color.White,
                                         unselectedColor = Color(0xFF71717A)
                                     ),
                                     modifier = Modifier.size(20.dp)
@@ -733,8 +735,8 @@ fun MyProjectsScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (fmt == ExportFormat.PLP) Color(0xFF2680EB) else Color(0xFF1E293B))
-                                    .border(1.dp, if (fmt == ExportFormat.PLP) Color(0xFF38BDF8) else Color(0xFF334155), RoundedCornerShape(8.dp))
+                                    .background(if (fmt == ExportFormat.PLP) Color(0xFF262626) else Color(0xFF1A1A1A))
+                                    .border(1.dp, if (fmt == ExportFormat.PLP) Color.White else Color(0xFF333333), RoundedCornerShape(8.dp))
                                     .clickable {
                                         val fn = meta.fileName
                                         pendingShare = null

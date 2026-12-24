@@ -97,7 +97,7 @@ fun PosterBackgroundDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(LumaLabIcons.BackgroundTab, null, tint = Color(0xFF60A5FA), modifier = Modifier.size(18.dp))
+                        Icon(LumaLabIcons.BackgroundTab, null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Text("Poster Backgrounds", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                     }
                     Text(
@@ -119,8 +119,8 @@ fun PosterBackgroundDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) LumaColors.AccentBlue else Color(0xFF1A1E29))
-                                .border(1.dp, if (active) Color(0xFF60A5FA) else Color(0xFF2B3245), RoundedCornerShape(8.dp))
+                                .background(if (active) Color(0xFF262626) else Color(0xFF181818))
+                                .border(1.dp, if (active) Color.White else Color(0xFF333333), RoundedCornerShape(8.dp))
                                 .clickable { tab = idx }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
@@ -136,8 +136,8 @@ fun PosterBackgroundDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF60A5FA))
-                        Text(statusText.ifBlank { "Preparing background..." }, color = Color(0xFF93C5FD), fontSize = 11.sp)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                        Text(statusText.ifBlank { "Preparing background..." }, color = Color(0xFFE5E5E5), fontSize = 11.sp)
                     }
                 }
 
@@ -208,7 +208,8 @@ fun PosterBackgroundDialog(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(LumaColors.AccentBlue)
+                                    .background(LumaColors.StudioActive)
+                                    .border(1.dp, LumaColors.StudioActiveBorder, RoundedCornerShape(8.dp))
                                     .clickable(enabled = !isSearching) { runSearch(searchQuery) }
                                     .padding(horizontal = 12.dp, vertical = 8.dp)
                             ) {
@@ -224,8 +225,8 @@ fun PosterBackgroundDialog(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(if (searchQuery == chip) Color(0xFF1D4ED8) else Color(0xFF181C26))
-                                        .border(1.dp, Color(0xFF2B3245), RoundedCornerShape(14.dp))
+                                        .background(if (searchQuery == chip) Color(0xFF262626) else Color(0xFF181818))
+                                        .border(1.dp, if (searchQuery == chip) Color(0xFF737373) else Color(0xFF2E2E2E), RoundedCornerShape(14.dp))
                                         .clickable { searchQuery = chip; runSearch(chip) }
                                         .padding(horizontal = 9.dp, vertical = 4.dp)
                                 ) {
@@ -236,7 +237,7 @@ fun PosterBackgroundDialog(
 
                         if (isSearching) {
                             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = Color(0xFF60A5FA))
+                                CircularProgressIndicator(color = Color.White)
                             }
                         } else if (statusText.isNotBlank() && onlineResults.isEmpty()) {
                             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -255,15 +256,15 @@ fun PosterBackgroundDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(if (isSel) Color(0xFF1A253A) else Color(0xFF141720))
-                                            .border(1.dp, if (isSel) Color(0xFF60A5FA) else Color(0xFF262D3E), RoundedCornerShape(8.dp))
+                                            .background(if (isSel) Color(0xFF262626) else Color(0xFF141720))
+                                            .border(1.dp, if (isSel) Color.White else Color(0xFF262D3E), RoundedCornerShape(8.dp))
                                             .clickable { selectedOnline = item }
                                             .padding(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         OnlineThumbPreview(item.thumbUrl, Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(6.dp)))
                                         Text(item.title, color = Color.White, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(item.source, color = Color(0xFF60A5FA), fontSize = 8.5.sp)
+                                        Text(item.source, color = Color(0xFFD4D4D4), fontSize = 8.5.sp)
                                     }
                                 }
                             }

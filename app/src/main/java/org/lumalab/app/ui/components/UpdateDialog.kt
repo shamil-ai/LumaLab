@@ -116,13 +116,13 @@ fun UpdateDialog(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF1D4ED8).copy(alpha = 0.25f))
-                            .border(1.dp, Color(0xFF2680EB), RoundedCornerShape(6.dp))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = update.tagName,
-                            color = Color(0xFF60A5FA),
+                            color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -203,10 +203,10 @@ fun UpdateDialog(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (active) Color(0xFF2680EB) else Color(0xFF222630))
+                                        .background(if (active) Color(0xFF262626) else Color(0xFF1A1A1A))
                                         .border(
                                             1.dp,
-                                            if (active) Color(0xFF60A5FA) else Color(0xFF2E3443),
+                                            if (active) Color(0xFF737373) else Color(0xFF333333),
                                             RoundedCornerShape(6.dp)
                                         )
                                         .clickable { selectedLang = lang }
@@ -295,8 +295,8 @@ fun UpdateDialog(
                                 .fillMaxWidth()
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
-                            color = Color(0xFF2680EB),
-                            trackColor = Color(0xFF282D3B)
+                            color = Color(0xFFE5E5E5),
+                            trackColor = Color(0xFF262626)
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -313,7 +313,7 @@ fun UpdateDialog(
                             )
                             Text(
                                 text = if (p.totalBytes > 0L) "$pct%" else "...",
-                                color = Color(0xFF60A5FA),
+                                color = Color.White,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -362,7 +362,8 @@ fun UpdateDialog(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF2680EB))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(8.dp))
                             .clickable(onClick = onUpdateNow)
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
@@ -379,7 +380,8 @@ fun UpdateDialog(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF2680EB))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(8.dp))
                             .clickable(onClick = onUpdateNow)
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
@@ -395,7 +397,8 @@ fun UpdateDialog(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF2680EB))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(8.dp))
                             .clickable(onClick = onOpenInstallPermissionSettings)
                             .padding(horizontal = 14.dp, vertical = 9.dp)
                     ) {
@@ -441,7 +444,7 @@ private fun LanguageNotesBlock(
         ) {
             Text(
                 text = heading,
-                color = Color(0xFF60A5FA),
+                color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -516,7 +519,7 @@ fun DeveloperUpdateContactCard(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 ContactChip("WhatsApp", Color(0xFF16A34A), onClick = launchWhatsApp)
-                ContactChip("Telegram", Color(0xFF0284C7)) {
+                ContactChip("Telegram", Color(0xFF262626)) {
                     runCatching {
                         context.startActivity(
                             Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/+916238986403"))
@@ -524,7 +527,7 @@ fun DeveloperUpdateContactCard(
                         )
                     }
                 }
-                ContactChip("Call", Color(0xFF2680EB)) {
+                ContactChip("Call", Color(0xFF262626)) {
                     runCatching {
                         context.startActivity(
                             Intent(Intent.ACTION_DIAL, Uri.parse("tel:+916238986403"))

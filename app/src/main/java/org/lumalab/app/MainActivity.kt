@@ -230,7 +230,7 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
                 )
             } else {
                 Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFF2196F3))
+                    CircularProgressIndicator(color = Color.White)
                 }
             }
         } else {
@@ -261,7 +261,7 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
                 )
             } else {
                 Box(Modifier.fillMaxSize().background(Color(0xCC000000)), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFF2196F3))
+                    CircularProgressIndicator(color = Color.White)
                 }
             }
         } else {
@@ -281,12 +281,12 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
                 .padding(top = 60.dp, start = 16.dp, end = 16.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color(0xEE181818))
-                .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                .border(1.dp, Color(0xFF737373), RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(LumaLabIcons.VectorPenNodes, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+            Icon(LumaLabIcons.VectorPenNodes, null, tint = Color.White, modifier = Modifier.size(16.dp))
             Text(
                 text = "Saved ${(ui.svgSavedLabel ?: "").substringAfterLast('/')}",
                 color = Color.White,
@@ -295,7 +295,7 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
             )
             Text(
                 text = "SHARE",
-                color = Color(0xFF38BDF8),
+                color = Color(0xFFE5E5E5),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
@@ -336,13 +336,13 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(prog.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text("${(prog.fraction * 100f).roundToInt()}%", color = Color(0xFF38BDF8), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("${(prog.fraction * 100f).roundToInt()}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     LinearProgressIndicator(
                         progress = { prog.fraction.coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-                        color = Color(0xFF2680EB),
-                        trackColor = Color(0xFF2A3142)
+                        color = Color(0xFFE5E5E5),
+                        trackColor = Color(0xFF262626)
                     )
                     Text(prog.step, color = LumaColors.TextSecondary, fontSize = 11.5.sp, maxLines = 2)
                     Row(
@@ -938,7 +938,7 @@ fun LumaLabScreen(
                         onUpdateShapeGeometry = { x, y, w, h, cr, crPct ->
                             vm.updateSelectedShapeGeometry(x, y, w, h, cr, crPct, recordHistory = false)
                         },
-                        onUpdateTextBox = { w, fs -> vm.updateSelectedTextBox(w, fs, recordHistory = false) },
+                        onUpdateTextBox = { w, fs, ah -> vm.updateSelectedTextBox(w, fs, ah, recordHistory = false) },
                         onCommitTextCornerResize = { x, y, ratio, anchorIdx -> vm.commitTextCornerResize(x, y, ratio, anchorIdx) },
                         onCommitDrawStroke = { vm.commitDrawStroke(it) },
                         isEraseLoupeActive = ui.isEraseLoupeActive,
@@ -968,7 +968,7 @@ fun LumaLabScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(LumaLabIcons.PagesIcon, null, tint = Color(0xFF2680EB), modifier = Modifier.size(13.dp))
+                                Icon(LumaLabIcons.PagesIcon, null, tint = Color.White, modifier = Modifier.size(13.dp))
                                 Text(
                                     text = "Page ${curP + 1}/${allPages.size}",
                                     color = Color.White,
@@ -980,7 +980,8 @@ fun LumaLabScreen(
                                 modifier = Modifier
                                     .size(18.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF2680EB))
+                                    .background(Color(0xFF262626))
+                                    .border(0.8.dp, Color(0xFF737373), RoundedCornerShape(4.dp))
                                     .clickable { vm.addPage() },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1175,7 +1176,10 @@ fun LumaLabScreen(
                         onUpdateVectorizeParams = { m, c, s, rb, thr, inv, desp, gs, sg, cf ->
                             vm.updateVectorizeParams(m, c, s, rb, thr, inv, desp, gs, sg, cf)
                         },
-                        onApplyVectorize = { vm.applyVectorizeToCanvas() },
+                        onApplyVectorize = { vm.applyVectorizeToCanvas(openNodeEditor = false) },
+                        onApplyVectorizeAndEditNodes = { vm.applyVectorizeToCanvas(openNodeEditor = true) },
+                        onConvertLayerToEditNodes = { lid -> vm.convertLayerToBezierPenTool(lid) },
+                        onSelectSiblingBezier = { delta -> vm.selectSiblingBezierInGroup(delta) },
                         onSaveVectorSvg = { fmt -> vm.saveVectorizeAsSvg(fmt) },
                         onEnterDrawMode = { vm.enterDrawMode() },
                         onExitDrawMode = { commit -> vm.exitDrawMode(commit) },
@@ -1210,6 +1214,7 @@ fun LumaLabScreen(
                         onSaveTextStyle = { vm.saveCurrentTextStyle() },
                         onOpenProSuiteDialog = { activeProSuiteDialog = it },
                         onConvertTextToPath = { vm.convertSelectedTextToVectorPath() },
+                        onAutoFitTextFontSize = { vm.autoFitSelectedTextSize() },
                         onPickDesignerIcon = { vm.addDesignerVectorIcon(it) },
                         onCommitEditedImageBitmap = { lid, bmp -> vm.commitEditedImageBitmap(lid, bmp) }
                     )
@@ -1902,8 +1907,8 @@ private fun MultiPageRail(
                     }
 
                     val borderCol = when {
-                        isDragging -> Color(0xFF3B82F6)
-                        active -> Color(0xFF2680EB)
+                        isDragging -> Color.White
+                        active -> Color(0xFF737373)
                         else -> Color(0xFF3A3A3A)
                     }
 
@@ -1917,7 +1922,7 @@ private fun MultiPageRail(
                             }
                             .width(cardWidthDp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (isDragging) Color(0xFF1D3557) else if (active) Color(0xFF162B4D) else Color(0xFF1E1E1E))
+                            .background(if (isDragging) Color(0xFF333333) else if (active) Color(0xFF262626) else Color(0xFF1E1E1E))
                             .border(if (isDragging) 2.dp else 1.5.dp, borderCol, RoundedCornerShape(6.dp))
                             .pointerInput(p.id) {
                                 detectDragGesturesAfterLongPress(
@@ -1991,7 +1996,7 @@ private fun MultiPageRail(
                         }
                         Text(
                             text = "${idx + 1}",
-                            color = if (isDragging || active) Color(0xFF60A5FA) else Color.White,
+                            color = Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )

@@ -100,7 +100,7 @@ class CrashReportActivity : Activity() {
 
         val restartBtn = Button(this).apply {
             text = "Restart LumaLab"
-            setBackgroundColor(Color.parseColor("#2680EB"))
+            setBackgroundColor(Color.parseColor("#262626"))
             setTextColor(Color.WHITE)
             setOnClickListener {
                 val launch = Intent(this@CrashReportActivity, MainActivity::class.java).apply {

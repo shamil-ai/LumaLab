@@ -66,8 +66,8 @@ fun DesignerIconsGrid(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (active) LumaColors.AccentBlue else Color(0xFF181C26))
-                        .border(1.dp, if (active) Color(0xFF60A5FA) else Color(0xFF282E3E), RoundedCornerShape(14.dp))
+                        .background(if (active) Color(0xFF262626) else Color(0xFF181818))
+                        .border(1.dp, if (active) Color(0xFF737373) else Color(0xFF2E2E2E), RoundedCornerShape(14.dp))
                         .clickable { selectedCat = cat }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {

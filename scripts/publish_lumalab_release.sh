@@ -188,7 +188,7 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 git add -A
 git reset -- '*.apk' '*.jks' '*.keystore' '*.lpatch' '.release_tmp' '.release_tmp/*' 2>/dev/null || true
 if ! git diff --cached --quiet; then
-    git commit -m "Release ${TAG}: Restored Malayalam Typography & Icons, Minimal Toolbar, AI 4K/Animation, Clean Remove BG & 60fps Rescue"
+    git commit -m "Release ${TAG}: Monochrome Studio #262626, Photoshop Lasso/Select Eraser, Wrap In/Out, Magazine Columns, 20-Scene Mockup Studio & Pen-Editable Image Trace"
 fi
 git tag -f "$TAG"
 git push origin "$BRANCH"
@@ -388,27 +388,31 @@ done
 cat > "$NOTES_FILE" <<'EOF'
 <!-- LANG:ML -->
 ### മലയാളം
-- **ഒറിജിനൽ മലയാളം ടൈപ്പോഗ്രഫി & ക്ലീൻ Icons (`Stickers`):** 713 ഒറിജിനൽ മലയാളം ടൈപ്പോഗ്രഫി അസറ്റുകൾ പൂർണ്ണമായും തിരികെ കൊണ്ടുവന്നു; `Icons` ടാബിലെ ക്ലിപ്പ് ആകുന്ന പ്രശ്നം പരിഹരിച്ചു (`fitCenter`), `My` ടാബിൽ ഒന്നിലധികം PNG/SVG ഐക്കണുകൾ ഒരുമിച്ച് ഇംപോർട്ട് ചെയ്യാം.
-- **മിനിമൽ ടൂൾബാർ & സ്മാർട്ട് Placement:** പ്രധാന ബോട്ടം ടൂൾബാറിൽ നിന്ന് `4k upscale`, `bg remove`, `clip mask`, `animate` എന്നിവ ഒഴിവാക്കി; **Auto Remove BG** ഇറേസ് ഡ്രോയറിലും, **Clip Mask** `LayerDrawer`-ലും, **4K Upscale** & **Animation -> MP4** കമാൻഡുകൾ **+ AI** സ്റ്റുഡിയോയിലും സജ്ജമാക്കി.
-- **60fps സ്മൂത്ത്‌നസ് & സ്മാർട്ട് ഡെൽറ്റ:** സീറോ-ഓവർഹെഡ് ഡയറക്ട് GPU റെൻഡറിംഗ്, `v1.0.6`/`v1.0.5`/`v1.0.4` വേർഷനുകളിൽ നിന്നുള്ള ചെറിയ `.lpatch` ഡെൽറ്റ അപ്‌ഡേറ്റ്, `+91 6238986403` WhatsApp സപ്പോർട്ട്.
+- **മോണോക്രോം സ്റ്റുഡിയോ തീം (`#262626`):** ആപ്പിലുടനീളമുള്ള നീല നിറങ്ങൾ മാറ്റി പ്രൊഫഷണൽ `#262626` ചാർക്കോൾ + ശുദ്ധ വെള്ള (`#FFFFFF`) മോണോക്രോം സ്റ്റുഡിയോ തീമും പുതിയ ആപ്പ് ലോഗോയും നൽകി.
+- **Photoshop Lasso & Select ടൂളുകൾ (Eraser-ൽ):** `AI-Auto | Lasso | Auto-Color | Select | Magic | Manual | Repair | Zoom` ബാറിൽ Freehand / Polygonal / Magnetic Lasso, GrabCut Object Select, Quick Selection, Magic Wand, `Erase In / Out / Invert / Feather` എന്നിവ.
+- **Dual Text Wrap (`Wrap In` / `Wrap Out`) & Magazine Columns:** PNG/Shape/Bezier ഒബ്ജക്റ്റുകൾക്ക് ചുറ്റും അല്ലെങ്കിൽ കസ്റ്റം ആകൃതികൾക്കുള്ളിൽ ടെക്സ്റ്റ് ഒഴുകുന്ന സംവിധാനം; മലയാളം/അറബിക്/ഇംഗ്ലീഷ് പിന്തുണയുള്ള 1–4 കോളം മാഗസിൻ ടെക്സ്റ്റ് ഫ്ലോയും Auto-Fit സൗകര്യവും.
+- **20-Scene Mockup Studio & Pen-Editable Vector Trace:** Logo, Product, Print, Device വിഭാഗങ്ങളിലായി 20 റിയലിസ്റ്റിക് മോക്കപ്പുകൾ (`mockup` ടൂൾ + 2048px Download HD) കൂടാതെ `color trace`/`line trace` ചെയ്ത എല്ലാ വെക്ടറുകളുടെയും നോഡുകൾ നേരിട്ട് Pen Tool-ൽ എഡിറ്റ് ചെയ്യാം (`edit nodes`).
 
 <!-- LANG:EN -->
 ### English
-- **Restored Original Malayalam Typography & Clean Centered Icons:** Restored all 713 original bundled Malayalam Typography assets (`Typography`), fixed top-edge icon clipping with centered `fitCenter` previews (`Icons` — Contact/Social/Business/Arrows), and added multi-select PNG/SVG import in `My`.
-- **Minimal Bottom Toolbar & Smart AI/Drawer Integration:** Removed `4k upscale`, `bg remove`, `clip mask`, and `animate` clutter from the bottom toolbar; integrated upgraded 5-iteration OpenCV GrabCut **Auto Remove BG** (with `Edge Softness`, `Keep/Erase`, `Undo`, `Apply ✓`) inside the Remove/Erase drawer; moved **Clip Mask** strictly inside `LayerDrawer`; and made **+ AI** execute `"upscale 4k"` / `"4k ആക്കുക"` (with inline **Apply to Canvas** + **Download 4K**) and `"animate"` / `"reels video"` (with live preview + inline **Export MP4**).
-- **60fps Smoothness Rescue & Multi-Baseline Smart Delta:** Direct GPU fast path without redundant `saveLayer` or offscreen bitmaps, structural integer cache keys with bounded LRU + `onTrimMemory`, `>= 30s` `Dispatchers.IO` autosave, and tiny `.lpatch` delta updates from `v1.0.6` / `v1.0.5` / `v1.0.4`.
+- **Monochrome Studio Re-Theme (`#262626`):** Replaced all bright blue surfaces, CTAs, sliders, checkboxes, selection bounding boxes, launcher icons, and docs logo with a sleek `#262626` matte charcoal & `#FFFFFF` monochrome studio aesthetic.
+- **Photoshop-Grade `Lasso` & `Select` inside Eraser:** Full 8-mode bottom strip (`AI-Auto | Lasso | Auto-Color | Select | Magic | Manual | Repair | Zoom`) with Freehand / Polygonal / Magnetic Lasso, GrabCut Object Selection, Quick Selection Brush, Magic Wand, Selection Brush, animated marching ants, and `Erase In / Erase Out / Invert / Feather`.
+- **Dual Text Wrap (`Wrap In` & `Wrap Out`) + Magazine Columns:** Paragraph text wraps around PNG alpha contours & canvas shapes (`Wrap Out`) or flows inside custom shape boxes (`Wrap In`), plus draggable 1–4 column auto-flowing magazine frames with divider rules, column balance, and `Auto-Fit Font Size`.
+- **20-Scene Logo/Product Mockup Studio & Pen-Editable Image Trace:** Direct `mockup` tool with 20 procedural scenes (`Logo`, `Product`, `Print`, `Device`), interactive scale/offset/lighting controls, `Download HD`, and cubic-Bezier Pen Node editing (`edit nodes` & `Prev/Next Path`) for all traced images.
 
 <!-- LANG:AR -->
 ### العربية
-- **استعادة الخطوط الأصلية وأيقونات متمركزة:** استعادة جميع أصول Malayalam Typography الأصلية (713)، إصلاح قص الأيقونات في الحافة العلوية، ودعم استيراد متعدد لملفات PNG/SVG في تبويب `My`.
-- **شريط أدوات نظيف وأوامر ذكية عبر + AI:** دمج **Auto Remove BG** داخل درج الممحاة، ونقل **Clip Mask** داخل **LayerDrawer**، وتشغيل تكبير **4K** وتصدير **Animation MP4** مباشرة عبر أوامر **+ AI**.
-- **أداء 60fps وتحديثات دلتا ذكية:** مسار رسم GPU مباشر وسريع مع تحديثات `.lpatch` صغيرة الحجم والتحقق الكامل من SHA-256.
+- **مظهر ستوديو أحادي اللون (`#262626`):** استبدال جميع درجات الأزرق بمظهر احترافي رمادي داكن `#262626` وأبيض ناصع، مع تحديث شعار التطبيق.
+- **أدوات Lasso و Select الاحترافية داخل الممحاة:** التحديد الحر والمضلع والمغناطيسي وتحديد العناصر GrabCut والعصا السحرية مع أوامر `Erase In / Erase Out / Invert / Feather`.
+- **التفاف النص الثنائي وأعمدة المجلات:** تدفق النص حول العناصر أو داخل الأشكال المخصصة مع دعم كامل للعربية RTL والمالايالامية، وإطارات نصية متعددة الأعمدة (1–4).
+- **استوديو الموكاب (20 مشهداً) وتحرير عقد المسارات المتتبعة:** أداة `mockup` مباشرة للشعارات والمنتجات والأجهزة بدقة HD، وتحويل تتبع الصور مباشرة إلى عقد Bezier قابلة للتعديل بأداة القلم (`edit nodes`).
 
 <!-- LANG:HI -->
 ### हिन्दी
-- **मूल मलयालम टाइपोग्राफ़ी और साफ़ सेंटर्ड आइकन बहाल:** सभी 713 मूल मलयालम टाइपोग्राफ़ी एसेट्स बहाल, आइकन क्लिपिंग फिक्स (`fitCenter`), और `My` टैब में मल्टी-सेलेक्ट PNG/SVG इम्पोर्ट।
-- **मिनिमल टूलबार और + AI स्मार्ट कमांड:** इरेज़र ड्रॉअर में अपग्रेडेड **Auto Remove BG**, लेयर ड्रॉअर में **Clip Mask**, और **+ AI** से सीधे **4K Upscale** (`Apply to Canvas` / `Download 4K`) व **Animation -> MP4** (`Export MP4`)।
-- **60fps स्मूदनेस और स्मार्ट डेल्टा अपडेट:** डायरेक्ट GPU फ़ास्ट पाथ, बाउंडेड LRU कैश, और पिछले वर्ज़नों से छोटा `.lpatch` अपडेट।
+- **मोनोक्रोम स्टूडियो थीम (`#262626`):** पूरे ऐप, बटनों, स्लाइडर, लोगो और डॉक्स से नीले रंग हटाकर शार्प `#262626` चारकोल और `#FFFFFF` स्टूडियो लुक।
+- **इरेज़र में Photoshop Lasso और Select टूल:** Freehand, Polygonal, Magnetic Lasso, GrabCut Object Selection, Quick Select, Magic Wand और `Erase In / Erase Out / Invert / Feather`।
+- **डुअल टेक्स्ट रैप (`Wrap In / Out`) और मैगज़ीन कॉलम:** इमेज/शेप के चारों ओर या अंदर टेक्स्ट फ्लो, साथ ही 1–4 कॉलम ड्रैगेबल एरिया टेक्स्ट और `Auto-Fit`।
+- **20-सीन मॉकअप स्टूडियो और Pen-Editable इमेज ट्रेस:** Logo, Product, Print, Device मॉकअप सीधे कैनवास से (`Download HD`), और सभी ट्रेस किए गए वेक्टर सीधे `edit nodes` से एडिटेबल।
 
 ---
 **Release Info:** `__APK_NAME__` · `__NEW_MB__ MB` · Updated `__IST_TIME__` · SHA-256: `__NEW_SHORT12__…`
@@ -438,7 +442,7 @@ with open(notes_path, "r", encoding="utf-8") as f:
     body = f.read()
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump({
-        "name": f"LumaLab {tag} — Restored Typography & Icons, AI 4K/Animation & 60fps Rescue",
+        "name": f"LumaLab {tag} — Monochrome Studio #262626, Lasso/Select, Wrap/Columns, Mockup Studio & Pen Trace",
         "body": body,
         "draft": False,
         "make_latest": "true"
@@ -450,7 +454,7 @@ EDIT_CODE="$(curl -4 --retry 4 --retry-delay 3 --retry-all-errors --connect-time
     "https://api.github.com/repos/${REPO}/releases/${REL_ID}")"
 if [ "$EDIT_CODE" != "200" ]; then
     gh release edit "$TAG" --repo "$REPO" \
-        --title "LumaLab ${TAG} — Restored Typography & Icons, AI 4K/Animation & 60fps Rescue" \
+        --title "LumaLab ${TAG} — Monochrome Studio #262626, Lasso/Select, Wrap/Columns, Mockup Studio & Pen Trace" \
         --notes-file "$NOTES_FILE" \
         --latest --draft=false
 fi

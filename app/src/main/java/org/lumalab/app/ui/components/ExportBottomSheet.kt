@@ -145,21 +145,21 @@ fun ExportBottomSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PixelLabIcon(R.drawable.pl_action_save, null, Color(0xFF2680EB), Modifier.size(18.dp))
+                        PixelLabIcon(R.drawable.pl_action_save, null, Color.White, Modifier.size(18.dp))
                         Text("Export As", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF1A2234))
-                                .border(1.dp, Color(0xFF2B3852), RoundedCornerShape(6.dp))
+                                .background(Color(0xFF262626))
+                                .border(1.dp, Color(0xFF4D4D4D), RoundedCornerShape(6.dp))
                                 .clickable { onDismiss(); onOpenMockupStudio() }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(LumaLabIcons.TemplateStore, null, tint = Color(0xFF60A5FA), modifier = Modifier.size(13.dp))
+                            Icon(LumaLabIcons.TemplateStore, null, tint = Color.White, modifier = Modifier.size(13.dp))
                             Text("Mockup", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                         Row(
@@ -196,8 +196,8 @@ fun ExportBottomSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (active) Color(0xFF2680EB) else Color(0xFF1A1A1A))
-                                .border(1.dp, if (active) Color(0xFF2680EB) else Color(0xFF2A2A2A), RoundedCornerShape(6.dp))
+                                .background(if (active) Color(0xFF262626) else Color(0xFF1A1A1A))
+                                .border(1.dp, if (active) Color(0xFF737373) else Color(0xFF2A2A2A), RoundedCornerShape(6.dp))
                                 .clickable {
                                     selectedCategory = cat
                                     if (selectedFormat.category != cat) {
@@ -240,8 +240,8 @@ fun ExportBottomSheet(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (active) Color(0xFF2680EB) else LumaColors.SubtleBox)
-                                        .border(1.dp, if (active) Color(0xFF38BDF8) else LumaColors.Divider, RoundedCornerShape(6.dp))
+                                        .background(if (active) Color(0xFF262626) else LumaColors.SubtleBox)
+                                        .border(1.dp, if (active) Color.White else LumaColors.Divider, RoundedCornerShape(6.dp))
                                         .clickable {
                                         selectedFormat = fmt
                                         colorMode = if (fmt == ExportFormat.CMYK_PDF) "CMYK" else if (fmt !in listOf(ExportFormat.PDF, ExportFormat.TIFF)) "RGB" else colorMode
@@ -381,8 +381,8 @@ fun ExportBottomSheet(
                                 modifier = Modifier
                                     .size(32.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(if (aspectLocked) Color(0xFF162B4D) else Color(0xFF1A1A1A))
-                                    .border(1.dp, if (aspectLocked) LumaColors.AccentBlue else LumaColors.Divider, RoundedCornerShape(6.dp))
+                                    .background(if (aspectLocked) Color(0xFF262626) else Color(0xFF1A1A1A))
+                                    .border(1.dp, if (aspectLocked) Color(0xFF737373) else LumaColors.Divider, RoundedCornerShape(6.dp))
                                     .clickable { aspectLocked = !aspectLocked },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -432,7 +432,7 @@ fun ExportBottomSheet(
                         val mp = (effW.toLong() * effH.toLong()) / 1_000_000.0
                         Text(
                             text = "Output: ${effW} × ${effH} px  •  ${String.format(java.util.Locale.US, "%.1f", mp)} MP",
-                            color = Color(0xFF60A5FA),
+                            color = Color(0xFFE5E5E5),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -528,7 +528,8 @@ fun ExportBottomSheet(
                             .weight(1f)
                             .height(42.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(LumaColors.SliderBlue)
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                             .clickable(enabled = !isBusy) {
                                 onExport(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode, pdfSizeTarget.maxBytes, showBleedCropMarks)
                             },

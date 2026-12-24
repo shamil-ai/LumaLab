@@ -286,8 +286,8 @@ fun SlideOutLayerDrawer(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(if (hasValidMulti) Color(0xFF162B4D) else Color(0xFF222227))
-                                        .border(1.dp, if (hasValidMulti) LumaColors.AccentBlue else Color(0xFF33333B), RoundedCornerShape(4.dp))
+                                        .background(if (hasValidMulti) Color(0xFF262626) else Color(0xFF222227))
+                                        .border(1.dp, if (hasValidMulti) Color(0xFF737373) else Color(0xFF33333B), RoundedCornerShape(4.dp))
                                         .clickable {
                                             guardSelection { ids -> onBatchCopyToClipboard(ids) }
                                         }
@@ -298,7 +298,7 @@ fun SlideOutLayerDrawer(
                                     Icon(
                                         imageVector = LumaLabIcons.Copy,
                                         contentDescription = "Copy",
-                                        tint = if (hasValidMulti) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                                        tint = if (hasValidMulti) Color.White else Color(0xFF94A3B8),
                                         modifier = Modifier.size(11.dp)
                                     )
                                     Text(
@@ -319,10 +319,10 @@ fun SlideOutLayerDrawer(
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(if (selectedLayer.isClippedToBelow) Color(0xFF16325C) else Color(0xFF222227))
+                                            .background(if (selectedLayer.isClippedToBelow) Color(0xFF262626) else Color(0xFF222227))
                                             .border(
                                                 1.dp,
-                                                if (selectedLayer.isClippedToBelow) Color(0xFF38BDF8) else Color(0xFF33333B),
+                                                if (selectedLayer.isClippedToBelow) Color(0xFF737373) else Color(0xFF33333B),
                                                 RoundedCornerShape(4.dp)
                                             )
                                             .clickable { onToggleClippingMask(selectedLayer.id) }
@@ -333,12 +333,12 @@ fun SlideOutLayerDrawer(
                                         Icon(
                                             imageVector = LumaLabIcons.ClippingMask,
                                             contentDescription = "Clip Mask",
-                                            tint = if (selectedLayer.isClippedToBelow) Color(0xFF60A5FA) else Color(0xFFCBD5E1),
+                                            tint = if (selectedLayer.isClippedToBelow) Color.White else Color(0xFFCBD5E1),
                                             modifier = Modifier.size(10.dp)
                                         )
                                         Text(
                                             text = if (selectedLayer.isClippedToBelow) "Unclip" else "Clip",
-                                            color = if (selectedLayer.isClippedToBelow) Color(0xFF93C5FD) else Color(0xFFE2E8F0),
+                                            color = if (selectedLayer.isClippedToBelow) Color.White else Color(0xFFE2E8F0),
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1
@@ -407,8 +407,8 @@ fun SlideOutLayerDrawer(
                                 valueRange = 0f..1f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = Color.White,
-                                    activeTrackColor = Color(0xFF2680EB),
-                                    inactiveTrackColor = Color(0xFF34343B)
+                                    activeTrackColor = Color(0xFFE5E5E5),
+                                    inactiveTrackColor = Color(0xFF262626)
                                 ),
                                 modifier = Modifier.weight(1f)
                             )
@@ -430,8 +430,8 @@ fun SlideOutLayerDrawer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF111928))
-                                    .border(0.8.dp, Color(0xFF24436E), RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF1A1A1A))
+                                    .border(0.8.dp, Color(0xFF3D3D3D), RoundedCornerShape(6.dp))
                                     .padding(horizontal = 7.dp, vertical = 5.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
@@ -440,10 +440,10 @@ fun SlideOutLayerDrawer(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Clip Mask Pan & Zoom", color = Color(0xFF93C5FD), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    Text("Clip Mask Pan & Zoom", color = Color(0xFFE5E5E5), fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                     Text(
                                         "Reset",
-                                        color = Color(0xFF60A5FA),
+                                        color = Color.White,
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.clickable {
@@ -848,7 +848,7 @@ fun SlideOutLayerDrawer(
                         MultiBarCompactBtn(
                             icon = LumaLabIcons.Check,
                             label = "Done",
-                            tint = Color(0xFF60A5FA),
+                            tint = Color.White,
                             modifier = Modifier.weight(1f)
                         ) {
                             showGroupMergePopup = false
@@ -890,7 +890,7 @@ fun SlideOutLayerDrawer(
                         MultiBarCompactBtn(
                             icon = LumaLabIcons.GridView,
                             label = "Batch",
-                            tint = if (isBatchMenuExpanded) Color(0xFF60A5FA) else Color.White,
+                            tint = Color.White,
                             activeBg = isBatchMenuExpanded,
                             modifier = Modifier.weight(1f)
                         ) {
@@ -967,10 +967,10 @@ fun SlideOutLayerDrawer(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (grp.id == primaryTargetGroup?.id) Color(0xFF162B4D) else Color(0xFF1B1F2A))
+                                        .background(if (grp.id == primaryTargetGroup?.id) Color(0xFF262626) else Color(0xFF1A1A1A))
                                         .border(
                                             1.dp,
-                                            if (grp.id == primaryTargetGroup?.id) Color(0xFF2196F3) else Color(0xFF334155),
+                                            if (grp.id == primaryTargetGroup?.id) Color.White else Color(0xFF3D3D3D),
                                             RoundedCornerShape(10.dp)
                                         )
                                         .clickable {
@@ -1012,8 +1012,8 @@ fun SlideOutLayerDrawer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1A2233))
-                        .border(1.2.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                        .background(Color(0xFF262626))
+                        .border(1.2.dp, Color(0xFF737373), RoundedCornerShape(10.dp))
                         .clickable {
                             showFolderActionDialog = false
                             onGroupLayers(selectedTargets)
@@ -1025,7 +1025,7 @@ fun SlideOutLayerDrawer(
                     Icon(
                         imageVector = LumaLabIcons.FolderIcon,
                         contentDescription = "Create New Folder",
-                        tint = Color(0xFF60A5FA),
+                        tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -1349,10 +1349,10 @@ private fun PixelLabLayerRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
-                .background(rowBg)
+                .background(if (multiSelectMode && isChecked) Color(0xFF262626) else rowBg)
                 .border(
                     width = if (multiSelectMode && isChecked) 1.dp else 0.5.dp,
-                    color = if (multiSelectMode && isChecked) Color(0xFF2196F3) else Color(0xFF222228)
+                    color = if (multiSelectMode && isChecked) Color(0xFF737373) else Color(0xFF222228)
                 )
                 .combinedClickable(
                     onClick = {
@@ -1391,7 +1391,7 @@ private fun PixelLabLayerRow(
                     val r = 1.15.dp.toPx()
                     val x1 = size.width * 0.25f
                     val x2 = size.width * 0.75f
-                    val dotColor = if (isDragging) Color(0xFF38BDF8) else Color(0xFF7A808D)
+                    val dotColor = if (isDragging) Color.White else Color(0xFF7A808D)
                     for (row in 0 until 4) {
                         val cy = size.height * (0.14f + row * 0.24f)
                         drawCircle(dotColor, r, Offset(x1, cy))
@@ -1411,7 +1411,7 @@ private fun PixelLabLayerRow(
                                 .width(2.dp)
                                 .height(34.dp)
                                 .clip(RoundedCornerShape(1.dp))
-                                .background(Color(0xFF38BDF8).copy(alpha = 0.55f))
+                                .background(Color(0xFF737373))
                         )
                     }
                 }
@@ -1421,7 +1421,7 @@ private fun PixelLabLayerRow(
                 Icon(
                     imageVector = LumaLabIcons.ClippingMask,
                     contentDescription = "Clipped to below",
-                    tint = Color(0xFF38BDF8),
+                    tint = Color.White,
                     modifier = Modifier
                         .padding(start = 2.dp, end = 4.dp)
                         .size(13.dp)
@@ -1434,12 +1434,12 @@ private fun PixelLabLayerRow(
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (layer is GroupLayer) Color(0xFF18202C) else Color(0xFF1A1B1F))
+                    .background(if (layer is GroupLayer) Color(0xFF1F1F1F) else Color(0xFF1A1B1F))
                     .border(
                         width = if (isSelected || layer is GroupLayer) 1.2.dp else 1.dp,
                         color = when {
-                            isSelected -> LumaColors.AccentBlue
-                            layer is GroupLayer -> Color(0xFF3B4D6B)
+                            isSelected -> Color.White
+                            layer is GroupLayer -> Color(0xFF4D4D4D)
                             else -> Color(0xFF30323A)
                         },
                         shape = RoundedCornerShape(4.dp)
@@ -1462,13 +1462,13 @@ private fun PixelLabLayerRow(
                                 modifier = Modifier
                                     .size(20.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF222B3A))
+                                    .background(Color(0xFF262626))
                                     .clickable { onToggleGroupExpanded() },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = if (isGroupExpanded) "▾" else "▸",
-                                    color = Color(0xFF93C5FD),
+                                    color = Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1477,8 +1477,8 @@ private fun PixelLabLayerRow(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFF0F141D))
-                                    .border(0.8.dp, Color(0xFF334155), RoundedCornerShape(4.dp)),
+                                    .background(Color(0xFF141414))
+                                    .border(0.8.dp, Color(0xFF3D3D3D), RoundedCornerShape(4.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (grpThumb != null) {
@@ -1522,7 +1522,7 @@ private fun PixelLabLayerRow(
                                 )
                                 Text(
                                     text = "$groupChildCount item${if (groupChildCount == 1) "" else "s"}",
-                                    color = Color(0xFF93C5FD),
+                                    color = Color(0xFFD4D4D4),
                                     fontSize = 8.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1
@@ -1616,14 +1616,14 @@ private fun PixelLabLayerRow(
                             .align(Alignment.TopEnd)
                             .padding(2.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xCC0F172A))
-                            .border(0.6.dp, Color(0xFF38BDF8), RoundedCornerShape(4.dp))
+                            .background(Color(0xCC262626))
+                            .border(0.6.dp, Color(0xFF737373), RoundedCornerShape(4.dp))
                             .padding(2.dp)
                     ) {
                         Icon(
                             imageVector = LumaLabIcons.Link,
                             contentDescription = "Linked",
-                            tint = Color(0xFF38BDF8),
+                            tint = Color.White,
                             modifier = Modifier.size(9.dp)
                         )
                     }
@@ -1644,10 +1644,10 @@ private fun PixelLabLayerRow(
                         modifier = Modifier
                             .size(22.dp)
                             .clip(RoundedCornerShape(5.dp))
-                            .background(if (isChecked) Color(0xFF2196F3) else Color(0xFF141418))
+                            .background(if (isChecked) Color(0xFF262626) else Color(0xFF141418))
                             .border(
                                 width = 1.6.dp,
-                                color = if (isChecked) Color(0xFF60A5FA) else Color(0xFFD1D5DB),
+                                color = if (isChecked) Color.White else Color(0xFF737373),
                                 shape = RoundedCornerShape(5.dp)
                             ),
                         contentAlignment = Alignment.Center
@@ -1810,8 +1810,8 @@ fun PixelLabBatchBottomBar(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(5.dp))
-                        .background(if (active) LumaColors.AccentBlue else Color(0xFF1A1B20))
-                        .border(1.dp, if (active) LumaColors.AccentBlue else Color(0xFF2D2F38), RoundedCornerShape(5.dp))
+                        .background(if (active) Color(0xFF262626) else Color(0xFF1A1B20))
+                        .border(1.dp, if (active) Color(0xFF737373) else Color(0xFF2D2F38), RoundedCornerShape(5.dp))
                         .clickable { onSwitchMode(tab) }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
@@ -1834,15 +1834,15 @@ fun PixelLabBatchBottomBar(
                     modifier = Modifier
                         .padding(start = 6.dp)
                         .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xFF1E293B))
-                        .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                        .background(Color(0xFF262626))
+                        .border(1.dp, Color(0xFF737373), RoundedCornerShape(5.dp))
                         .clickable(onClick = onUndoStep)
                         .padding(horizontal = 7.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(LumaLabIcons.Undo, "Undo Step", tint = Color(0xFF93C5FD), modifier = Modifier.size(12.dp))
-                    Text("Undo", color = Color(0xFF93C5FD), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(LumaLabIcons.Undo, "Undo Step", tint = Color.White, modifier = Modifier.size(12.dp))
+                    Text("Undo", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -2129,8 +2129,8 @@ private fun LayerContextMenu(
         }
         if (layer is GroupLayer) {
             DropdownMenuItem(
-                text = { Text("Edit Inside Group", color = Color(0xFF60A5FA), fontSize = 12.sp) },
-                leadingIcon = { Icon(LumaLabIcons.GroupWorkspaces, null, tint = Color(0xFF60A5FA), modifier = Modifier.size(16.dp)) },
+                text = { Text("Edit Inside Group", color = Color.White, fontSize = 12.sp) },
+                leadingIcon = { Icon(LumaLabIcons.GroupWorkspaces, null, tint = Color.White, modifier = Modifier.size(16.dp)) },
                 onClick = { onDismiss(); onEditInsideGroup() }
             )
             DropdownMenuItem(
@@ -2147,7 +2147,7 @@ private fun LayerContextMenu(
         }
         availableGroups.asSequence().filter { it.id != layer.id && it.id != layer.parentGroupId }.take(8).forEach { grp ->
             DropdownMenuItem(
-                text = { Text("Move into ${grp.name}", color = Color(0xFF93C5FD), fontSize = 12.sp) },
+                text = { Text("Move into ${grp.name}", color = Color(0xFFE5E5E5), fontSize = 12.sp) },
                 leadingIcon = { Icon(LumaLabIcons.FolderIcon, null, tint = Color(0xFFFBBF24), modifier = Modifier.size(15.dp)) },
                 onClick = { onDismiss(); onMoveToGroup(grp.id) }
             )
@@ -2207,7 +2207,7 @@ private fun MultiBarCompactBtn(
             .fillMaxHeight()
             .padding(vertical = 3.dp)
             .clip(RoundedCornerShape(5.dp))
-            .background(if (activeBg) Color(0xFF1D2A3D) else Color.Transparent)
+            .background(if (activeBg) Color(0xFF262626) else Color.Transparent)
             .alpha(if (enabled) 1f else 0.4f)
             .clickable(enabled = enabled, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,

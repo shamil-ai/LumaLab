@@ -8,6 +8,12 @@ import android.graphics.Paint as AndroidPaint
 import android.graphics.PointF
 import android.graphics.Shader
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,6 +47,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -64,8 +72,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.BrushStampCache
+import org.lumalab.app.engine.EraserSelectionEngine
 import org.lumalab.app.engine.OpenCvEraseEngine
 import org.lumalab.app.engine.MaskRenderer
+import org.lumalab.app.engine.SelectionCombineMode
 import org.lumalab.app.model.LocalMaskAdjustment
 import org.lumalab.app.model.LrMaskType
 import org.lumalab.app.ui.icons.LumaLabIcons
@@ -77,11 +87,26 @@ import kotlin.math.*
 
 private enum class EraserProMode(val label: String) {
     AI_AUTO("AI-Auto"),
+    LASSO("Lasso"),
     AUTO_COLOR("Auto-Color"),
+    SELECT("Select"),
     MAGIC("Magic"),
     MANUAL("Manual"),
     REPAIR("Repair"),
     ZOOM("Zoom")
+}
+
+private enum class LassoSubTool(val label: String) {
+    FREEHAND("Freehand"),
+    POLYGONAL("Polygonal"),
+    MAGNETIC("Magnetic")
+}
+
+private enum class SelectSubTool(val label: String) {
+    OBJECT_SELECT("Object"),
+    QUICK_SELECT("Quick Sel"),
+    MAGIC_WAND("Magic Wand"),
+    SEL_BRUSH("Sel Brush")
 }
 
 private enum class EraserBgStyle(val label: String) {
@@ -91,13 +116,6 @@ private enum class EraserBgStyle(val label: String) {
     RED("Red"),
     WHITE("White"),
     GREEN("Green")
-}
-
-private enum class LassoShape {
-    FREEHAND,
-    POLYGON,
-    SQUARE,
-    CIRCLE
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -155,22 +173,37 @@ fun FullScreenEraserEditor(
     val redoStack = remember { mutableStateListOf<ByteArray>() }
 
     var activeMode by remember { mutableStateOf(EraserProMode.MANUAL) }
-    var isSelectionMode by remember { mutableStateOf(false) }
+    var activeLassoTool by remember { mutableStateOf(LassoSubTool.FREEHAND) }
+    var activeSelectTool by remember { mutableStateOf(SelectSubTool.OBJECT_SELECT) }
+    var showSubToolStrip by remember { mutableStateOf(true) }
     var bgStyle by remember { mutableStateOf(EraserBgStyle.DARK_CHECK) }
     var showBgColorBar by remember { mutableStateOf(false) }
 
     // Controls matching Background Eraser exact defaults
     var cursorOffsetDp by remember { mutableFloatStateOf(65f) } // 0..140.dp
     val cursorOffsetPx = with(density) { cursorOffsetDp.dp.toPx() }
-    var manualSize by remember { mutableFloatStateOf(24f) } // 5..100
+    var manualSize by remember { mutableFloatStateOf(24f) } // 5..300
     var manualSmooth by remember { mutableFloatStateOf(25f) } // 0..100 soft blur-fade
     var repairSize by remember { mutableFloatStateOf(50f) } // 5..100
     var repairSmooth by remember { mutableFloatStateOf(25f) } // 0..100 soft blur-fade
-    var magicSize by remember { mutableFloatStateOf(50f) } // 10..100
+    var magicSize by remember { mutableFloatStateOf(50f) } // 10..1000
     var autoColorThreshold by remember { mutableFloatStateOf(50f) } // 0..100
     var autoColorContiguous by remember { mutableStateOf(true) }
     var aiEdgeRefine by remember { mutableIntStateOf(2) } // 0..5
     var isProcessing by remember { mutableStateOf(false) }
+
+    // Photoshop Lasso & Selection parameters + unified selection mask
+    var selectionMask by remember(safeSource) { mutableStateOf<ByteArray?>(null) }
+    var selectionTick by remember { mutableIntStateOf(0) }
+    var selectionContourPath by remember(safeSource) { mutableStateOf<Path?>(null) }
+    var selectionOverlayBmp by remember(safeSource) { mutableStateOf<Bitmap?>(null) }
+    var selectionCombineMode by remember { mutableStateOf(SelectionCombineMode.REPLACE) }
+    var magneticSnapRadius by remember { mutableFloatStateOf(18f) } // 6..36px
+    var selectBrushSize by remember { mutableFloatStateOf(36f) } // 8..160px
+    var magicWandTolerance by remember { mutableFloatStateOf(28f) } // 0..100
+    var magicWandContiguous by remember { mutableStateOf(true) }
+    var selectionFeatherPx by remember { mutableFloatStateOf(0f) } // 0..25px
+    var showFeatherSlider by remember { mutableStateOf(false) }
 
     var showStopConfirm by remember { mutableStateOf(false) }
     var showEraserMaskMenu by remember { mutableStateOf(false) }
@@ -179,13 +212,10 @@ fun FullScreenEraserEditor(
     var finalSmoothLevel by remember { mutableIntStateOf(0) }
     var smoothPreviewBmp by remember { mutableStateOf<Bitmap?>(null) }
 
-    // Selection Mode state
-    var lassoShape by remember { mutableStateOf(LassoShape.FREEHAND) }
+    // Live interactive Lasso / Object-Rect preview geometry
     var lassoPoints by remember { mutableStateOf<List<PointF>>(emptyList()) }
-    var selRectLeft by remember { mutableFloatStateOf(w * 0.2f) }
-    var selRectTop by remember { mutableFloatStateOf(h * 0.2f) }
-    var selRectRight by remember { mutableFloatStateOf(w * 0.8f) }
-    var selRectBottom by remember { mutableFloatStateOf(h * 0.8f) }
+    var livePolyCursorBmp by remember { mutableStateOf<PointF?>(null) }
+    var objDragRect by remember { mutableStateOf<Rect?>(null) }
 
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var userZoom by remember { mutableFloatStateOf(1f) }
@@ -280,10 +310,47 @@ fun FullScreenEraserEditor(
         }
     }
 
+    LaunchedEffect(selectionMask, selectionTick) {
+        val m = selectionMask
+        if (m == null) {
+            selectionContourPath = null
+            val old = selectionOverlayBmp
+            selectionOverlayBmp = null
+            if (old != null && !old.isRecycled) old.recycle()
+        } else {
+            val (cPath, oBmp) = withContext(Dispatchers.Default) {
+                val p = EraserSelectionEngine.extractSelectionContourPath(m, w, h)
+                val b = EraserSelectionEngine.buildSelectionTintOverlayBitmap(m, w, h)
+                p to b
+            }
+            selectionContourPath = cPath
+            val old = selectionOverlayBmp
+            selectionOverlayBmp = oBmp
+            if (old != null && old !== oBmp && !old.isRecycled) old.recycle()
+        }
+    }
+
+    val marchingInf = rememberInfiniteTransition(label = "marching_ants")
+    val marchingPhase by marchingInf.animateFloat(
+        initialValue = 0f,
+        targetValue = 24f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "marching_phase"
+    )
+
     val curOrigin by rememberUpdatedState(imgOrigin)
     val curScale by rememberUpdatedState(totalScale)
     val curMode by rememberUpdatedState(activeMode)
-    val curSelectionMode by rememberUpdatedState(isSelectionMode)
+    val curLassoTool by rememberUpdatedState(activeLassoTool)
+    val curSelectTool by rememberUpdatedState(activeSelectTool)
+    val curCombineMode by rememberUpdatedState(selectionCombineMode)
+    val curSnapRadius by rememberUpdatedState(magneticSnapRadius)
+    val curSelBrushSize by rememberUpdatedState(selectBrushSize)
+    val curWandTol by rememberUpdatedState(magicWandTolerance)
+    val curWandContig by rememberUpdatedState(magicWandContiguous)
     val curOffsetPx by rememberUpdatedState(cursorOffsetPx)
     val curManualSize by rememberUpdatedState(manualSize)
     val curManualSmooth by rememberUpdatedState(manualSmooth)
@@ -292,12 +359,13 @@ fun FullScreenEraserEditor(
     val curMagicSize by rememberUpdatedState(magicSize)
     val curAutoThresh by rememberUpdatedState(autoColorThreshold)
     val curAutoContig by rememberUpdatedState(autoColorContiguous)
-    val curLassoShape by rememberUpdatedState(lassoShape)
 
-    val matBlue = Color(0xFF2196F3)
-    val topBarBg = Color(0xFF212121)
-    val midStripBg = Color(0xFF303030)
-    val botBarBg = Color(0xFF212121)
+    val studioActive = Color(0xFF262626)
+    val studioActiveBorder = Color(0xFF737373)
+    val matBlue = Color(0xFF262626)
+    val topBarBg = Color(0xFF141414)
+    val midStripBg = Color(0xFF1C1C1C)
+    val botBarBg = Color(0xFF141414)
 
     Column(
         modifier = Modifier
@@ -338,9 +406,9 @@ fun FullScreenEraserEditor(
                     onValueChange = { cursorOffsetDp = it },
                     valueRange = 0f..140f,
                     colors = SliderDefaults.colors(
-                        thumbColor = matBlue,
-                        activeTrackColor = matBlue,
-                        inactiveTrackColor = Color(0xFF616161)
+                        thumbColor = Color.White,
+                        activeTrackColor = Color(0xFFE5E5E5),
+                        inactiveTrackColor = Color(0xFF262626)
                     ),
                     modifier = Modifier.fillMaxWidth().height(26.dp)
                 )
@@ -352,8 +420,8 @@ fun FullScreenEraserEditor(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (showEraserMaskMenu) matBlue.copy(alpha = 0.25f) else Color.Transparent)
-                    .border(1.dp, if (showEraserMaskMenu) matBlue else Color.Transparent, RoundedCornerShape(4.dp))
+                    .background(if (showEraserMaskMenu) studioActive else Color.Transparent)
+                    .border(1.dp, if (showEraserMaskMenu) studioActiveBorder else Color.Transparent, RoundedCornerShape(4.dp))
                     .clickable {
                         showSmoothFinishBar = false
                         showEraserMaskMenu = !showEraserMaskMenu
@@ -363,28 +431,33 @@ fun FullScreenEraserEditor(
                 Icon(
                     ProStudioIcons.MaskButtonIcon,
                     "Add New Mask",
-                    tint = if (showEraserMaskMenu) matBlue else Color.White,
+                    tint = Color.White,
                     modifier = Modifier.size(21.dp)
                 )
             }
 
-            // Selection Mode dotted box toggle
+            // Selection Mode dotted box shortcut -> opens Select mode
             Box(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (isSelectionMode) matBlue.copy(alpha = 0.25f) else Color.Transparent)
-                    .border(1.dp, if (isSelectionMode) matBlue else Color.Transparent, RoundedCornerShape(4.dp))
+                    .background(if (activeMode == EraserProMode.SELECT || activeMode == EraserProMode.LASSO) studioActive else Color.Transparent)
+                    .border(1.dp, if (activeMode == EraserProMode.SELECT || activeMode == EraserProMode.LASSO) studioActiveBorder else Color.Transparent, RoundedCornerShape(4.dp))
                     .clickable {
                         showSmoothFinishBar = false
-                        isSelectionMode = !isSelectionMode
+                        if (activeMode != EraserProMode.SELECT && activeMode != EraserProMode.LASSO) {
+                            activeMode = EraserProMode.SELECT
+                            showSubToolStrip = true
+                        } else {
+                            showSubToolStrip = !showSubToolStrip
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     LumaLabIcons.SelectionDottedBox,
                     "Selection Mode",
-                    tint = if (isSelectionMode) matBlue else Color.White,
+                    tint = Color.White,
                     modifier = Modifier.size(21.dp)
                 )
             }
@@ -393,7 +466,8 @@ fun FullScreenEraserEditor(
             Column(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (showSmoothFinishBar) matBlue else Color.Transparent)
+                    .background(if (showSmoothFinishBar) studioActive else Color.Transparent)
+                    .border(1.dp, if (showSmoothFinishBar) studioActiveBorder else Color.Transparent, RoundedCornerShape(4.dp))
                     .clickable {
                         finalSmoothLevel = 0
                         showSmoothFinishBar = true
@@ -466,50 +540,71 @@ fun FullScreenEraserEditor(
             }
         }
 
-        // Optional PixelLab Selection Sub-Mode floating bar above canvas when Selection Mode active
-        if (isSelectionMode) {
+        // Sub-tool strip when Lasso or Select is active
+        if (!showSmoothFinishBar && (activeMode == EraserProMode.LASSO || activeMode == EraserProMode.SELECT) && showSubToolStrip) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF282828))
+                    .background(Color(0xFF1A1A1A))
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SelectionActionBtn("Lasso", LumaLabIcons.Lasso, lassoShape == LassoShape.FREEHAND) {
-                    lassoShape = LassoShape.FREEHAND; lassoPoints = emptyList()
-                }
-                SelectionActionBtn("Polygon", LumaLabIcons.NodePoint, lassoShape == LassoShape.POLYGON) {
-                    lassoShape = LassoShape.POLYGON; lassoPoints = emptyList()
-                }
-                SelectionActionBtn("Rect", LumaLabIcons.ShapeRect, lassoShape == LassoShape.SQUARE) {
-                    lassoShape = LassoShape.SQUARE
-                }
-                SelectionActionBtn("Circle", LumaLabIcons.ShapeCircle, lassoShape == LassoShape.CIRCLE) {
-                    lassoShape = LassoShape.CIRCLE
-                }
-                if ((lassoShape == LassoShape.FREEHAND || lassoShape == LassoShape.POLYGON) && lassoPoints.isNotEmpty()) {
-                    SelectionActionBtn("Clear", LumaLabIcons.Close, false) {
-                        lassoPoints = emptyList()
+                if (activeMode == EraserProMode.LASSO) {
+                    LassoSubTool.entries.forEach { st ->
+                        val ico = when (st) {
+                            LassoSubTool.FREEHAND -> ProStudioIcons.LassoFreehand
+                            LassoSubTool.POLYGONAL -> ProStudioIcons.LassoPolygonal
+                            LassoSubTool.MAGNETIC -> ProStudioIcons.LassoMagnetic
+                        }
+                        SelectionActionBtn(st.label, ico, activeLassoTool == st) {
+                            activeLassoTool = st
+                            lassoPoints = emptyList()
+                            livePolyCursorBmp = null
+                        }
+                    }
+                    if (activeLassoTool == LassoSubTool.POLYGONAL && lassoPoints.size >= 3) {
+                        SelectionActionBtn("Close", LumaLabIcons.Check, true) {
+                            val next = EraserSelectionEngine.rasterizePolygonSelection(
+                                w, h, lassoPoints, selectionMask, selectionCombineMode
+                            )
+                            selectionMask = next
+                            selectionTick++
+                            lassoPoints = emptyList()
+                            livePolyCursorBmp = null
+                        }
+                    }
+                } else {
+                    SelectSubTool.entries.forEach { st ->
+                        val ico = when (st) {
+                            SelectSubTool.OBJECT_SELECT -> ProStudioIcons.ObjectSelection
+                            SelectSubTool.QUICK_SELECT -> ProStudioIcons.QuickSelection
+                            SelectSubTool.MAGIC_WAND -> ProStudioIcons.MagicWand
+                            SelectSubTool.SEL_BRUSH -> ProStudioIcons.SelectionBrush
+                        }
+                        SelectionActionBtn(st.label, ico, activeSelectTool == st) {
+                            activeSelectTool = st
+                            objDragRect = null
+                        }
                     }
                 }
-                SelectionActionBtn("Erase In", LumaLabIcons.ManualEraserBlock, false) {
-                    val path = buildNativeSelectionPath(lassoShape, lassoPoints, selRectLeft, selRectTop, selRectRight, selRectBottom)
-                    if (path != null) {
-                        pushUndoSnapshot(alphaMask)
-                        val next = OpenCvEraseEngine.applySelectionEraseToMask(originalPixels, alphaMask, w, h, path, eraseInside = true)
-                        syncWorkingBitmapFromMask(next)
-                        lassoPoints = emptyList()
-                    }
-                }
-                SelectionActionBtn("Erase Out", LumaLabIcons.InvertIcon, false) {
-                    val path = buildNativeSelectionPath(lassoShape, lassoPoints, selRectLeft, selRectTop, selRectRight, selRectBottom)
-                    if (path != null) {
-                        pushUndoSnapshot(alphaMask)
-                        val next = OpenCvEraseEngine.applySelectionEraseToMask(originalPixels, alphaMask, w, h, path, eraseInside = false)
-                        syncWorkingBitmapFromMask(next)
-                        lassoPoints = emptyList()
+                // Replace / + Add / - Sub combine mode chips
+                listOf(
+                    SelectionCombineMode.REPLACE to "New",
+                    SelectionCombineMode.ADD to "+ Add",
+                    SelectionCombineMode.SUBTRACT to "- Sub"
+                ).forEach { (cm, lbl) ->
+                    val act = selectionCombineMode == cm
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (act) studioActive else Color(0xFF141414))
+                            .border(1.dp, if (act) Color.White else Color(0xFF3A3A3A), RoundedCornerShape(5.dp))
+                            .clickable { selectionCombineMode = cm }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Text(lbl, color = Color.White, fontSize = 10.5.sp, fontWeight = if (act) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
             }
@@ -524,7 +619,7 @@ fun FullScreenEraserEditor(
                 .background(Color(0xFF1A1A1A))
                 .onSizeChanged { viewSize = it }
         ) {
-            val zoomOnly = !isSelectionMode && activeMode == EraserProMode.ZOOM
+            val zoomOnly = activeMode == EraserProMode.ZOOM
             val gestureMod = if (showSmoothFinishBar) {
                 Modifier
             } else if (zoomOnly) {
@@ -538,7 +633,7 @@ fun FullScreenEraserEditor(
                 }
             } else {
                 Modifier.systemGestureExclusion()
-                .pointerInput(sourceBitmap, isSelectionMode, activeMode, lassoShape) {
+                .pointerInput(sourceBitmap, activeMode, activeLassoTool, activeSelectTool) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
@@ -551,84 +646,252 @@ fun FullScreenEraserEditor(
                             )
                         }
 
-                        fun rawScrToBmp(pos: Offset): PointF = PointF(
-                            ((pos.x - curOrigin.x) / curScale).coerceIn(0f, w - 1f),
-                            ((pos.y - curOrigin.y) / curScale).coerceIn(0f, h - 1f)
-                        )
-
-                        if (curSelectionMode) {
-                            val firstRaw = rawScrToBmp(down.position)
-                            if (curLassoShape == LassoShape.FREEHAND) {
-                                lassoPoints = listOf(firstRaw)
-                                activeFingerScreen = down.position
-                                activeCursorBmp = firstRaw
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) { ch.consume(); break }
-                                    if (ch.positionChanged()) {
-                                        ch.consume()
-                                        val pt = rawScrToBmp(ch.position)
-                                        activeFingerScreen = ch.position
-                                        activeCursorBmp = pt
-                                        lassoPoints = lassoPoints + pt
-                                    }
-                                }
-                                activeFingerScreen = null
-                                activeCursorBmp = null
-                            } else if (curLassoShape == LassoShape.POLYGON) {
-                                val tol = 28f / curScale.coerceAtLeast(0.1f)
-                                val hitIdx = lassoPoints.indexOfFirst { hypot(firstRaw.x - it.x, firstRaw.y - it.y) <= tol }
-                                if (hitIdx >= 0) {
+                        if (curMode == EraserProMode.LASSO) {
+                            val firstBmp = scrToBmp(down.position)
+                            when (curLassoTool) {
+                                LassoSubTool.FREEHAND -> {
+                                    val pts = ArrayList<PointF>(64).apply { add(firstBmp) }
+                                    lassoPoints = pts.toList()
+                                    activeFingerScreen = down.position
+                                    activeCursorBmp = firstBmp
+                                    var pinched = false
                                     while (true) {
                                         val ev = awaitPointerEvent()
+                                        if (ev.changes.count { it.pressed } >= 2) {
+                                            pinched = true
+                                            activeFingerScreen = null; activeCursorBmp = null
+                                            val zc = ev.calculateZoom(); val pc = ev.calculatePan()
+                                            val nz = (userZoom * zc).coerceIn(1f, 10f)
+                                            userZoom = nz
+                                            userPan = if (nz <= 1.001f) Offset.Zero else userPan + pc
+                                            ev.changes.forEach { it.consume() }
+                                            continue
+                                        }
                                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                                         if (!ch.pressed) { ch.consume(); break }
-                                        if (ch.positionChanged()) {
+                                        if (!pinched && ch.positionChanged()) {
                                             ch.consume()
-                                            val next = lassoPoints.toMutableList()
-                                            next[hitIdx] = rawScrToBmp(ch.position)
-                                            lassoPoints = next
+                                            val pt = scrToBmp(ch.position)
+                                            activeFingerScreen = ch.position; activeCursorBmp = pt
+                                            val last = pts.last()
+                                            if (hypot(pt.x - last.x, pt.y - last.y) >= 2.5f) {
+                                                pts.add(pt)
+                                                lassoPoints = pts.toList()
+                                            }
                                         }
                                     }
-                                } else {
-                                    lassoPoints = lassoPoints + firstRaw
+                                    activeFingerScreen = null; activeCursorBmp = null
+                                    if (!pinched && pts.size >= 3) {
+                                        val nextMask = EraserSelectionEngine.rasterizePolygonSelection(w, h, pts, selectionMask, curCombineMode)
+                                        selectionMask = nextMask; selectionTick++
+                                    }
+                                    lassoPoints = emptyList()
                                 }
-                            } else {
-                                val tol = 34f / curScale.coerceAtLeast(0.1f)
-                                val hitTL = hypot(firstRaw.x - selRectLeft, firstRaw.y - selRectTop) <= tol
-                                val hitTR = hypot(firstRaw.x - selRectRight, firstRaw.y - selRectTop) <= tol
-                                val hitBL = hypot(firstRaw.x - selRectLeft, firstRaw.y - selRectBottom) <= tol
-                                val hitBR = hypot(firstRaw.x - selRectRight, firstRaw.y - selRectBottom) <= tol
-                                val hitInside = firstRaw.x in selRectLeft..selRectRight && firstRaw.y in selRectTop..selRectBottom
-                                val startL = selRectLeft; val startT = selRectTop; val startR = selRectRight; val startB = selRectBottom
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) { ch.consume(); break }
-                                    if (ch.positionChanged()) {
-                                        ch.consume()
-                                        val cur = rawScrToBmp(ch.position)
-                                        val dx = cur.x - firstRaw.x; val dy = cur.y - firstRaw.y
-                                        when {
-                                            hitTL -> { selRectLeft = (startL + dx).coerceIn(0f, selRectRight - 20f); selRectTop = (startT + dy).coerceIn(0f, selRectBottom - 20f) }
-                                            hitTR -> { selRectRight = (startR + dx).coerceIn(selRectLeft + 20f, w.toFloat()); selRectTop = (startT + dy).coerceIn(0f, selRectBottom - 20f) }
-                                            hitBL -> { selRectLeft = (startL + dx).coerceIn(0f, selRectRight - 20f); selRectBottom = (startB + dy).coerceIn(selRectTop + 20f, h.toFloat()) }
-                                            hitBR -> { selRectRight = (startR + dx).coerceIn(selRectLeft + 20f, w.toFloat()); selRectBottom = (startB + dy).coerceIn(selRectTop + 20f, h.toFloat()) }
-                                            hitInside -> {
-                                                val rw = startR - startL; val rh = startB - startT
-                                                val nl = (startL + dx).coerceIn(0f, w - rw)
-                                                val nt = (startT + dy).coerceIn(0f, h - rh)
-                                                selRectLeft = nl; selRectTop = nt; selRectRight = nl + rw; selRectBottom = nt + rh
-                                            }
-                                            else -> {
-                                                selRectLeft = minOf(firstRaw.x, cur.x).coerceIn(0f, w - 10f)
-                                                selRectTop = minOf(firstRaw.y, cur.y).coerceIn(0f, h - 10f)
-                                                selRectRight = maxOf(firstRaw.x, cur.x).coerceIn(selRectLeft + 10f, w.toFloat())
-                                                selRectBottom = maxOf(firstRaw.y, cur.y).coerceIn(selRectTop + 10f, h.toFloat())
+                                LassoSubTool.MAGNETIC -> {
+                                    val grad = sobelGrad
+                                    val snappedFirst = EraserSelectionEngine.snapMagneticPoint(grad, w, h, firstBmp, curSnapRadius)
+                                    val pts = ArrayList<PointF>(64).apply { add(snappedFirst) }
+                                    lassoPoints = pts.toList()
+                                    activeFingerScreen = down.position
+                                    activeCursorBmp = snappedFirst
+                                    var pinched = false
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.count { it.pressed } >= 2) {
+                                            pinched = true
+                                            activeFingerScreen = null; activeCursorBmp = null
+                                            val zc = ev.calculateZoom(); val pc = ev.calculatePan()
+                                            val nz = (userZoom * zc).coerceIn(1f, 10f)
+                                            userZoom = nz
+                                            userPan = if (nz <= 1.001f) Offset.Zero else userPan + pc
+                                            ev.changes.forEach { it.consume() }
+                                            continue
+                                        }
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) { ch.consume(); break }
+                                        if (!pinched && ch.positionChanged()) {
+                                            ch.consume()
+                                            val rawPt = scrToBmp(ch.position)
+                                            val snapped = EraserSelectionEngine.snapMagneticPoint(grad, w, h, rawPt, curSnapRadius)
+                                            activeFingerScreen = ch.position; activeCursorBmp = snapped
+                                            val last = pts.last()
+                                            if (hypot(snapped.x - last.x, snapped.y - last.y) >= 3f) {
+                                                pts.add(snapped)
+                                                lassoPoints = pts.toList()
                                             }
                                         }
                                     }
+                                    activeFingerScreen = null; activeCursorBmp = null
+                                    if (!pinched && pts.size >= 3) {
+                                        val nextMask = EraserSelectionEngine.rasterizePolygonSelection(w, h, pts, selectionMask, curCombineMode)
+                                        selectionMask = nextMask; selectionTick++
+                                    }
+                                    lassoPoints = emptyList()
+                                }
+                                LassoSubTool.POLYGONAL -> {
+                                    val closeTol = 24f / curScale.coerceAtLeast(0.1f)
+                                    val startPt = lassoPoints.firstOrNull()
+                                    if (lassoPoints.size >= 3 && startPt != null && hypot(firstBmp.x - startPt.x, firstBmp.y - startPt.y) <= closeTol) {
+                                        val nextMask = EraserSelectionEngine.rasterizePolygonSelection(w, h, lassoPoints, selectionMask, curCombineMode)
+                                        selectionMask = nextMask; selectionTick++
+                                        lassoPoints = emptyList()
+                                        livePolyCursorBmp = null
+                                    } else {
+                                        activeFingerScreen = down.position; activeCursorBmp = firstBmp
+                                        livePolyCursorBmp = firstBmp
+                                        var dragged = false
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                            if (!ch.pressed) { ch.consume(); break }
+                                            if (ch.positionChanged()) {
+                                                ch.consume()
+                                                dragged = true
+                                                val p = scrToBmp(ch.position)
+                                                activeFingerScreen = ch.position; activeCursorBmp = p
+                                                livePolyCursorBmp = p
+                                            }
+                                        }
+                                        val endPt = livePolyCursorBmp ?: firstBmp
+                                        if (lassoPoints.size >= 3 && startPt != null && hypot(endPt.x - startPt.x, endPt.y - startPt.y) <= closeTol) {
+                                            val nextMask = EraserSelectionEngine.rasterizePolygonSelection(w, h, lassoPoints, selectionMask, curCombineMode)
+                                            selectionMask = nextMask; selectionTick++
+                                            lassoPoints = emptyList()
+                                            livePolyCursorBmp = null
+                                        } else if (!dragged || lassoPoints.isEmpty() || hypot(endPt.x - lassoPoints.last().x, endPt.y - lassoPoints.last().y) > 2f) {
+                                            lassoPoints = lassoPoints + endPt
+                                        }
+                                        activeFingerScreen = null; activeCursorBmp = null
+                                    }
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        if (curMode == EraserProMode.SELECT) {
+                            val firstBmp = scrToBmp(down.position)
+                            when (curSelectTool) {
+                                SelectSubTool.OBJECT_SELECT -> {
+                                    objDragRect = Rect(firstBmp.x, firstBmp.y, firstBmp.x, firstBmp.y)
+                                    activeFingerScreen = down.position; activeCursorBmp = firstBmp
+                                    var pinched = false
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.count { it.pressed } >= 2) {
+                                            pinched = true; objDragRect = null
+                                            activeFingerScreen = null; activeCursorBmp = null
+                                            val zc = ev.calculateZoom(); val pc = ev.calculatePan()
+                                            val nz = (userZoom * zc).coerceIn(1f, 10f)
+                                            userZoom = nz
+                                            userPan = if (nz <= 1.001f) Offset.Zero else userPan + pc
+                                            ev.changes.forEach { it.consume() }
+                                            continue
+                                        }
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) { ch.consume(); break }
+                                        if (!pinched && ch.positionChanged()) {
+                                            ch.consume()
+                                            val pt = scrToBmp(ch.position)
+                                            activeFingerScreen = ch.position; activeCursorBmp = pt
+                                            objDragRect = Rect(minOf(firstBmp.x, pt.x), minOf(firstBmp.y, pt.y), maxOf(firstBmp.x, pt.x), maxOf(firstBmp.y, pt.y))
+                                        }
+                                    }
+                                    activeFingerScreen = null; activeCursorBmp = null
+                                    val r = objDragRect
+                                    objDragRect = null
+                                    if (!pinched && r != null && r.width > 8f && r.height > 8f) {
+                                        scope.launch {
+                                            isProcessing = true
+                                            val next = EraserSelectionEngine.objectSelectionGrabCut(
+                                                originalPixels, w, h, r.left, r.top, r.right, r.bottom, selectionMask, curCombineMode
+                                            )
+                                            selectionMask = next; selectionTick++
+                                            isProcessing = false
+                                        }
+                                    }
+                                }
+                                SelectSubTool.MAGIC_WAND -> {
+                                    activeFingerScreen = down.position; activeCursorBmp = firstBmp
+                                    var pinched = false
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.count { it.pressed } >= 2) {
+                                            pinched = true
+                                            activeFingerScreen = null; activeCursorBmp = null
+                                            val zc = ev.calculateZoom(); val pc = ev.calculatePan()
+                                            val nz = (userZoom * zc).coerceIn(1f, 10f)
+                                            userZoom = nz
+                                            userPan = if (nz <= 1.001f) Offset.Zero else userPan + pc
+                                            ev.changes.forEach { it.consume() }
+                                            continue
+                                        }
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) { ch.consume(); break }
+                                        if (!pinched && ch.positionChanged()) {
+                                            ch.consume()
+                                            activeFingerScreen = ch.position
+                                            activeCursorBmp = scrToBmp(ch.position)
+                                        }
+                                    }
+                                    val targetPt = activeCursorBmp ?: firstBmp
+                                    activeFingerScreen = null; activeCursorBmp = null
+                                    if (!pinched) {
+                                        scope.launch {
+                                            isProcessing = true
+                                            val next = EraserSelectionEngine.magicWandSelect(
+                                                originalPixels, w, h,
+                                                targetPt.x.roundToInt(), targetPt.y.roundToInt(),
+                                                curWandTol, curWandContig, selectionMask, curCombineMode
+                                            )
+                                            selectionMask = next; selectionTick++
+                                            isProcessing = false
+                                        }
+                                    }
+                                }
+                                SelectSubTool.QUICK_SELECT, SelectSubTool.SEL_BRUSH -> {
+                                    val isSub = curCombineMode == SelectionCombineMode.SUBTRACT
+                                    val isQuick = curSelectTool == SelectSubTool.QUICK_SELECT
+                                    val rad = (curSelBrushSize / 2f).coerceAtLeast(3f)
+                                    var curMask = if (curCombineMode == SelectionCombineMode.REPLACE && selectionMask != null && !isQuick) {
+                                        ByteArray(w * h)
+                                    } else selectionMask
+                                    curMask = if (isQuick) {
+                                        EraserSelectionEngine.quickSelectBrushGrow(originalPixels, sobelGrad, w, h, curMask, null, firstBmp, rad, isSub)
+                                    } else {
+                                        EraserSelectionEngine.paintSelectionBrush(w, h, curMask, null, firstBmp, rad, 0.25f, isSub, stampCache)
+                                    }
+                                    selectionMask = curMask; selectionTick++
+                                    activeFingerScreen = down.position; activeCursorBmp = firstBmp
+                                    var prev = firstBmp
+                                    var pinched = false
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.count { it.pressed } >= 2) {
+                                            pinched = true
+                                            activeFingerScreen = null; activeCursorBmp = null
+                                            val zc = ev.calculateZoom(); val pc = ev.calculatePan()
+                                            val nz = (userZoom * zc).coerceIn(1f, 10f)
+                                            userZoom = nz
+                                            userPan = if (nz <= 1.001f) Offset.Zero else userPan + pc
+                                            ev.changes.forEach { it.consume() }
+                                            continue
+                                        }
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) { ch.consume(); break }
+                                        if (!pinched) {
+                                            val pt = scrToBmp(ch.position)
+                                            ch.consume()
+                                            activeFingerScreen = ch.position; activeCursorBmp = pt
+                                            curMask = if (isQuick) {
+                                                EraserSelectionEngine.quickSelectBrushGrow(originalPixels, sobelGrad, w, h, curMask, prev, pt, rad, isSub)
+                                            } else {
+                                                EraserSelectionEngine.paintSelectionBrush(w, h, curMask, prev, pt, rad, 0.25f, isSub, stampCache)
+                                            }
+                                            selectionMask = curMask; selectionTick++
+                                            prev = pt
+                                        }
+                                    }
+                                    activeFingerScreen = null; activeCursorBmp = null
                                 }
                             }
                             return@awaitEachGesture
@@ -784,7 +1047,7 @@ fun FullScreenEraserEditor(
                                     pushUndoSnapshot(preStrokeMask)
                                 }
                             }
-                            EraserProMode.AI_AUTO, EraserProMode.ZOOM -> {
+                            EraserProMode.AI_AUTO, EraserProMode.ZOOM, EraserProMode.LASSO, EraserProMode.SELECT -> {
                                 activeFingerScreen = null
                                 activeCursorBmp = null
                             }
@@ -832,56 +1095,87 @@ fun FullScreenEraserEditor(
                     dstSize = IntSize(imgW.roundToInt().coerceAtLeast(1), imgH.roundToInt().coerceAtLeast(1))
                 )
 
-                // Selection Mode translucent pink overlay + resize handles
-                if (isSelectionMode && !showSmoothFinishBar) {
-                    when (lassoShape) {
-                        LassoShape.FREEHAND -> if (lassoPoints.size >= 2) {
-                            val lp = Path().apply {
-                                moveTo(imgOrigin.x + lassoPoints[0].x * totalScale, imgOrigin.y + lassoPoints[0].y * totalScale)
-                                for (i in 1 until lassoPoints.size) {
-                                    lineTo(imgOrigin.x + lassoPoints[i].x * totalScale, imgOrigin.y + lassoPoints[i].y * totalScale)
-                                }
+                // Active selection tint overlay + animated monochrome Marching Ants
+                val selBmp = selectionOverlayBmp
+                if (selBmp != null && !selBmp.isRecycled && !showSmoothFinishBar) {
+                    drawImage(
+                        image = selBmp.asImageBitmap(),
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(selBmp.width, selBmp.height),
+                        dstOffset = IntOffset(imgOrigin.x.roundToInt(), imgOrigin.y.roundToInt()),
+                        dstSize = IntSize(imgW.roundToInt().coerceAtLeast(1), imgH.roundToInt().coerceAtLeast(1))
+                    )
+                }
+                val selPath = selectionContourPath
+                if (selPath != null && !showSmoothFinishBar) {
+                    drawIntoCanvas { c ->
+                        c.nativeCanvas.save()
+                        c.nativeCanvas.translate(imgOrigin.x, imgOrigin.y)
+                        c.nativeCanvas.scale(totalScale, totalScale)
+                        c.nativeCanvas.restore()
+                    }
+                    // Transform selection contour path to screen coordinates cleanly
+                    val screenSelPath = Path()
+                    val pm = android.graphics.Matrix().apply {
+                        setScale(totalScale, totalScale)
+                        postTranslate(imgOrigin.x, imgOrigin.y)
+                    }
+                    val androidSelPath = android.graphics.Path()
+                    // Rebuild or draw via compose graphics translate/scale on DrawScope:
+                    drawContext.canvas.save()
+                    drawContext.canvas.translate(imgOrigin.x, imgOrigin.y)
+                    drawContext.canvas.scale(totalScale, totalScale)
+                    val invStroke = (1.8.dp.toPx() / totalScale.coerceAtLeast(0.1f))
+                    val dashLen = (12f / totalScale.coerceAtLeast(0.1f))
+                    val gapLen = (8f / totalScale.coerceAtLeast(0.1f))
+                    val phaseScaled = (marchingPhase / totalScale.coerceAtLeast(0.1f))
+                    drawPath(selPath, Color(0xCC262626), style = Stroke(width = invStroke))
+                    drawPath(
+                        selPath,
+                        Color.White,
+                        style = Stroke(
+                            width = invStroke,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashLen, gapLen), phaseScaled)
+                        )
+                    )
+                    drawContext.canvas.restore()
+                }
+
+                // Live interactive Lasso / Object Rect preview while drawing
+                if (!showSmoothFinishBar) {
+                    if (activeMode == EraserProMode.LASSO && lassoPoints.isNotEmpty()) {
+                        val lp = Path().apply {
+                            moveTo(imgOrigin.x + lassoPoints[0].x * totalScale, imgOrigin.y + lassoPoints[0].y * totalScale)
+                            for (i in 1 until lassoPoints.size) {
+                                lineTo(imgOrigin.x + lassoPoints[i].x * totalScale, imgOrigin.y + lassoPoints[i].y * totalScale)
+                            }
+                            if (activeLassoTool == LassoSubTool.POLYGONAL && livePolyCursorBmp != null) {
+                                lineTo(imgOrigin.x + livePolyCursorBmp!!.x * totalScale, imgOrigin.y + livePolyCursorBmp!!.y * totalScale)
+                            } else if (lassoPoints.size >= 3) {
                                 close()
                             }
-                            drawPath(lp, Color(0x4DFF4081))
-                            drawPath(lp, Color(0xFFFF4081), style = Stroke(2.2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f))))
                         }
-                        LassoShape.POLYGON -> if (lassoPoints.isNotEmpty()) {
-                            if (lassoPoints.size >= 2) {
-                                val lp = Path().apply {
-                                    moveTo(imgOrigin.x + lassoPoints[0].x * totalScale, imgOrigin.y + lassoPoints[0].y * totalScale)
-                                    for (i in 1 until lassoPoints.size) {
-                                        lineTo(imgOrigin.x + lassoPoints[i].x * totalScale, imgOrigin.y + lassoPoints[i].y * totalScale)
-                                    }
-                                    if (lassoPoints.size >= 3) close()
-                                }
-                                if (lassoPoints.size >= 3) drawPath(lp, Color(0x4DFF4081))
-                                drawPath(lp, Color(0xFFFF4081), style = Stroke(2.2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))))
-                            }
-                            val vr = 5.5.dp.toPx()
+                        drawPath(lp, Color(0x88262626), style = Stroke(2.6.dp.toPx()))
+                        drawPath(lp, Color.White, style = Stroke(1.8.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), marchingPhase)))
+                        if (activeLassoTool == LassoSubTool.POLYGONAL || activeLassoTool == LassoSubTool.MAGNETIC) {
+                            val vr = if (activeLassoTool == LassoSubTool.POLYGONAL) 5.dp.toPx() else 2.8.dp.toPx()
                             lassoPoints.forEachIndexed { idx, pt ->
                                 val sp = Offset(imgOrigin.x + pt.x * totalScale, imgOrigin.y + pt.y * totalScale)
                                 drawCircle(Color.White, radius = vr, center = sp)
-                                drawCircle(if (idx == 0) matBlue else Color(0xFFFF4081), radius = vr, center = sp, style = Stroke(2.dp.toPx()))
+                                drawCircle(if (idx == 0) Color(0xFF262626) else Color(0xFF525252), radius = vr, center = sp, style = Stroke(1.5.dp.toPx()))
                             }
                         }
-                        LassoShape.SQUARE, LassoShape.CIRCLE -> {
-                            val l = imgOrigin.x + selRectLeft * totalScale
-                            val t = imgOrigin.y + selRectTop * totalScale
-                            val r = imgOrigin.x + selRectRight * totalScale
-                            val b = imgOrigin.y + selRectBottom * totalScale
-                            val p = Path().apply {
-                                if (lassoShape == LassoShape.SQUARE) addRect(Rect(l, t, r, b))
-                                else addOval(Rect(l, t, r, b))
-                            }
-                            drawPath(p, Color(0x4DFF4081))
-                            drawPath(p, Color(0xFFFF4081), style = Stroke(2.dp.toPx()))
-                            val hr = 6.dp.toPx()
-                            listOf(Offset(l, t), Offset(r, t), Offset(l, b), Offset(r, b)).forEach { pt ->
-                                drawCircle(Color.White, radius = hr, center = pt)
-                                drawCircle(Color(0xFFFF4081), radius = hr, center = pt, style = Stroke(2.dp.toPx()))
-                            }
-                        }
+                    }
+                    objDragRect?.let { r ->
+                        val sr = Rect(
+                            imgOrigin.x + r.left * totalScale,
+                            imgOrigin.y + r.top * totalScale,
+                            imgOrigin.x + r.right * totalScale,
+                            imgOrigin.y + r.bottom * totalScale
+                        )
+                        drawRect(Color(0x28FFFFFF), sr.topLeft, sr.size)
+                        drawRect(Color(0xAA262626), sr.topLeft, sr.size, style = Stroke(2.5.dp.toPx()))
+                        drawRect(Color.White, sr.topLeft, sr.size, style = Stroke(1.6.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), marchingPhase)))
                     }
                 }
 
@@ -891,22 +1185,29 @@ fun FullScreenEraserEditor(
                 if (cur != null && fingerScr != null && !showSmoothFinishBar) {
                     val targetScr = Offset(imgOrigin.x + cur.x * totalScale, imgOrigin.y + cur.y * totalScale)
 
-                    // Blue finger anchor indicator (circle + thin crosshair ticks + center dot)
+                    // Monochrome finger anchor indicator (circle + thin crosshair ticks + center dot)
                     if (cursorOffsetPx > 6f) {
                         val anchorR = 9.dp.toPx()
                         val tick = 4.dp.toPx()
-                        drawCircle(matBlue, radius = anchorR, center = fingerScr, style = Stroke(1.8.dp.toPx()))
-                        drawCircle(matBlue, radius = 2.5.dp.toPx(), center = fingerScr)
-                        drawLine(matBlue, Offset(fingerScr.x - anchorR - tick, fingerScr.y), Offset(fingerScr.x - anchorR + 2f, fingerScr.y), 1.4.dp.toPx())
-                        drawLine(matBlue, Offset(fingerScr.x + anchorR - 2f, fingerScr.y), Offset(fingerScr.x + anchorR + tick, fingerScr.y), 1.4.dp.toPx())
-                        drawLine(matBlue, Offset(fingerScr.x, fingerScr.y - anchorR - tick), Offset(fingerScr.x, fingerScr.y - anchorR + 2f), 1.4.dp.toPx())
-                        drawLine(matBlue, Offset(fingerScr.x, fingerScr.y + anchorR - 2f), Offset(fingerScr.x, fingerScr.y + anchorR + tick), 1.4.dp.toPx())
+                        drawCircle(Color.White, radius = anchorR, center = fingerScr, style = Stroke(1.8.dp.toPx()))
+                        drawCircle(Color.White, radius = 2.5.dp.toPx(), center = fingerScr)
+                        drawLine(Color.White, Offset(fingerScr.x - anchorR - tick, fingerScr.y), Offset(fingerScr.x - anchorR + 2f, fingerScr.y), 1.4.dp.toPx())
+                        drawLine(Color.White, Offset(fingerScr.x + anchorR - 2f, fingerScr.y), Offset(fingerScr.x + anchorR + tick, fingerScr.y), 1.4.dp.toPx())
+                        drawLine(Color.White, Offset(fingerScr.x, fingerScr.y - anchorR - tick), Offset(fingerScr.x, fingerScr.y - anchorR + 2f), 1.4.dp.toPx())
+                        drawLine(Color.White, Offset(fingerScr.x, fingerScr.y + anchorR - 2f), Offset(fingerScr.x, fingerScr.y + anchorR + tick), 1.4.dp.toPx())
                     }
 
-                    // Active target reticle (red for Auto-Color/Magic/Manual, blue/violet for Repair)
-                    val reticleColor = if (activeMode == EraserProMode.REPAIR) Color(0xFF7C4DFF) else Color(0xFFEF4444)
+                    // Active target reticle
+                    val reticleColor = when (activeMode) {
+                        EraserProMode.REPAIR -> Color.White
+                        EraserProMode.LASSO, EraserProMode.SELECT -> Color(0xFFE5E5E5)
+                        else -> Color(0xFFEF4444)
+                    }
                     val brushScreenR = when (activeMode) {
-                        EraserProMode.AUTO_COLOR -> 16.dp.toPx()
+                        EraserProMode.AUTO_COLOR, EraserProMode.LASSO -> 14.dp.toPx()
+                        EraserProMode.SELECT -> if (activeSelectTool == SelectSubTool.QUICK_SELECT || activeSelectTool == SelectSubTool.SEL_BRUSH) {
+                            (selectBrushSize / 2f * totalScale).coerceAtLeast(6f)
+                        } else 14.dp.toPx()
                         EraserProMode.MANUAL -> (manualSize / 2f * totalScale).coerceAtLeast(6f)
                         EraserProMode.REPAIR -> (repairSize / 2f * totalScale).coerceAtLeast(6f)
                         EraserProMode.MAGIC -> (magicSize / 2f * totalScale).coerceAtLeast(6f)
@@ -956,7 +1257,7 @@ fun FullScreenEraserEditor(
                         )
                         drawCircle(reticleColor, radius = 3.5.dp.toPx(), center = loupeCenter, style = Stroke(1.6.dp.toPx()))
                     }
-                    drawCircle(matBlue, radius = loupeRadius, center = loupeCenter, style = Stroke(2.2.dp.toPx()))
+                    drawCircle(Color.White, radius = loupeRadius, center = loupeCenter, style = Stroke(2.2.dp.toPx()))
                 }
             }
 
@@ -965,7 +1266,80 @@ fun FullScreenEraserEditor(
                     modifier = Modifier.fillMaxSize().background(Color(0x66000000)),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = matBlue)
+                    CircularProgressIndicator(color = Color.White)
+                }
+            }
+        }
+
+        // Compact Selection Action Row whenever a selectionMask is active (Erase In, Erase Out, Invert, Feather, Clear)
+        val activeSelMask = selectionMask
+        if (activeSelMask != null && !showSmoothFinishBar) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF181818))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SelectionActionBtn("Erase In", LumaLabIcons.ManualEraserBlock, false) {
+                        pushUndoSnapshot(alphaMask)
+                        val next = EraserSelectionEngine.applySelectionErase(alphaMask, activeSelMask, eraseInside = true)
+                        syncWorkingBitmapFromMask(next)
+                        selectionMask = null; selectionTick++
+                    }
+                    SelectionActionBtn("Erase Out", LumaLabIcons.InvertIcon, false) {
+                        pushUndoSnapshot(alphaMask)
+                        val next = EraserSelectionEngine.applySelectionErase(alphaMask, activeSelMask, eraseInside = false)
+                        syncWorkingBitmapFromMask(next)
+                        selectionMask = null; selectionTick++
+                    }
+                    SelectionActionBtn("Invert", LumaLabIcons.InvertIcon, false) {
+                        selectionMask = EraserSelectionEngine.invertSelectionMask(activeSelMask)
+                        selectionTick++
+                    }
+                    SelectionActionBtn("Feather ${selectionFeatherPx.roundToInt()}px", LumaLabIcons.BlurDrop, showFeatherSlider) {
+                        showFeatherSlider = !showFeatherSlider
+                    }
+                    SelectionActionBtn("Clear", LumaLabIcons.Close, false) {
+                        selectionMask = null; selectionTick++
+                        lassoPoints = emptyList(); livePolyCursorBmp = null; showFeatherSlider = false
+                    }
+                }
+                if (showFeatherSlider) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Feather", color = Color(0xFFD4D4D4), fontSize = 10.5.sp)
+                        Slider(
+                            value = selectionFeatherPx,
+                            onValueChange = { selectionFeatherPx = it },
+                            valueRange = 0f..25f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = Color(0xFFE5E5E5),
+                                inactiveTrackColor = Color(0xFF262626)
+                            ),
+                            modifier = Modifier.weight(1f).height(24.dp)
+                        )
+                        SelectionActionBtn("Apply", LumaLabIcons.Check, true) {
+                            scope.launch {
+                                isProcessing = true
+                                val feathered = EraserSelectionEngine.featherSelectionMask(activeSelMask, w, h, selectionFeatherPx)
+                                selectionMask = feathered; selectionTick++
+                                isProcessing = false
+                                showFeatherSlider = false
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -994,8 +1368,8 @@ fun FullScreenEraserEditor(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) Color(0xFF162B4D) else Color(0xFF2B2B30))
-                            .border(1.dp, if (active) matBlue else Color(0xFF444444), RoundedCornerShape(6.dp))
+                            .background(if (active) studioActive else Color(0xFF222222))
+                            .border(1.dp, if (active) studioActiveBorder else Color(0xFF3D3D3D), RoundedCornerShape(6.dp))
                             .clickable {
                                 bgStyle = st
                                 showBgColorBar = false
@@ -1040,7 +1414,8 @@ fun FullScreenEraserEditor(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
-                                    .background(if (sel) matBlue else Color(0xFF333333))
+                                    .background(if (sel) studioActive else Color(0xFF222222))
+                                    .border(1.dp, if (sel) Color.White else Color.Transparent, CircleShape)
                                     .clickable { finalSmoothLevel = lvl },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1066,7 +1441,8 @@ fun FullScreenEraserEditor(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(matBlue)
+                        .background(studioActive)
+                        .border(1.dp, studioActiveBorder, RoundedCornerShape(4.dp))
                         .clickable {
                             val finalOut = smoothPreviewBmp?.let {
                                 if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null
@@ -1095,7 +1471,7 @@ fun FullScreenEraserEditor(
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (showBgColorBar) Color(0xFF162B4D) else Color.Transparent)
+                        .background(if (showBgColorBar) studioActive else Color.Transparent)
                         .clickable { showBgColorBar = !showBgColorBar }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1104,7 +1480,7 @@ fun FullScreenEraserEditor(
                     Canvas(
                         modifier = Modifier
                             .size(26.dp)
-                            .border(1.dp, if (showBgColorBar) matBlue else Color(0xFF757575))
+                            .border(1.dp, if (showBgColorBar) Color.White else Color(0xFF757575))
                     ) {
                         when (bgStyle) {
                             EraserBgStyle.DARK_CHECK -> drawEraserChecker(Offset.Zero, size.width, size.height, size.width / 4f, Color(0xFF888888), Color(0xFF424242))
@@ -1122,8 +1498,8 @@ fun FullScreenEraserEditor(
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (finalSmoothLevel > 0) Color(0xFF162B4D) else Color(0xFF262626))
-                        .border(1.dp, if (finalSmoothLevel > 0) matBlue else Color(0xFF444444), RoundedCornerShape(4.dp))
+                        .background(if (finalSmoothLevel > 0) studioActive else Color(0xFF222222))
+                        .border(1.dp, if (finalSmoothLevel > 0) Color.White else Color(0xFF444444), RoundedCornerShape(4.dp))
                         .clickable { showSmoothFinishBar = true }
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -1144,7 +1520,8 @@ fun FullScreenEraserEditor(
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(matBlue)
+                                        .background(studioActive)
+                                        .border(1.dp, studioActiveBorder, RoundedCornerShape(4.dp))
                                         .clickable(enabled = !isProcessing) { runAiAutoCut() }
                                         .padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1161,6 +1538,77 @@ fun FullScreenEraserEditor(
                                     matBlue = matBlue,
                                     modifier = Modifier.weight(1f)
                                 ) { aiEdgeRefine = it.roundToInt().coerceIn(0, 5) }
+                            }
+                        }
+                        EraserProMode.LASSO -> {
+                            if (activeLassoTool == LassoSubTool.MAGNETIC) {
+                                MiddleBlueSlider(
+                                    valueText = "${magneticSnapRadius.roundToInt()} px",
+                                    label = "Magnetic Snap Radius",
+                                    value = magneticSnapRadius,
+                                    range = 6f..36f,
+                                    matBlue = matBlue,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { magneticSnapRadius = it }
+                            } else {
+                                Text(
+                                    text = when (activeLassoTool) {
+                                        LassoSubTool.FREEHAND -> "Draw freeform loop around area to select"
+                                        LassoSubTool.POLYGONAL -> "Tap vertices; tap start point or Close to finish"
+                                        LassoSubTool.MAGNETIC -> "Trace edge to snap magnetically"
+                                    },
+                                    color = Color(0xFFD4D4D4),
+                                    fontSize = 11.sp,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                        EraserProMode.SELECT -> {
+                            when (activeSelectTool) {
+                                SelectSubTool.OBJECT_SELECT -> {
+                                    Text(
+                                        text = "Drag a rectangle around any subject to auto-select",
+                                        color = Color(0xFFD4D4D4),
+                                        fontSize = 11.sp,
+                                        maxLines = 2
+                                    )
+                                }
+                                SelectSubTool.QUICK_SELECT, SelectSubTool.SEL_BRUSH -> {
+                                    MiddleBlueSlider(
+                                        valueText = "${selectBrushSize.roundToInt()} px",
+                                        label = if (activeSelectTool == SelectSubTool.QUICK_SELECT) "Quick Select Brush" else "Selection Brush",
+                                        value = selectBrushSize,
+                                        range = 8f..160f,
+                                        matBlue = matBlue,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { selectBrushSize = it }
+                                }
+                                SelectSubTool.MAGIC_WAND -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        MiddleBlueSlider(
+                                            valueText = "${magicWandTolerance.roundToInt()}",
+                                            label = "Tolerance",
+                                            value = magicWandTolerance,
+                                            range = 0f..100f,
+                                            matBlue = matBlue,
+                                            modifier = Modifier.weight(1f)
+                                        ) { magicWandTolerance = it }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(if (magicWandContiguous) studioActive else Color(0xFF222222))
+                                                .border(1.dp, if (magicWandContiguous) studioActiveBorder else Color(0xFF444444), RoundedCornerShape(4.dp))
+                                                .clickable { magicWandContiguous = !magicWandContiguous }
+                                                .padding(horizontal = 7.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(if (magicWandContiguous) "Contig" else "Global", color = Color.White, fontSize = 10.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
                         EraserProMode.AUTO_COLOR -> {
@@ -1180,7 +1628,8 @@ fun FullScreenEraserEditor(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(if (autoColorContiguous) matBlue else Color(0xFF424242))
+                                        .background(if (autoColorContiguous) studioActive else Color(0xFF222222))
+                                        .border(1.dp, if (autoColorContiguous) studioActiveBorder else Color(0xFF444444), RoundedCornerShape(4.dp))
                                         .clickable { autoColorContiguous = !autoColorContiguous }
                                         .padding(horizontal = 7.dp, vertical = 5.dp)
                                 ) {
@@ -1262,7 +1711,7 @@ fun FullScreenEraserEditor(
                                         .clickable { userZoom = 1f; userPan = Offset.Zero }
                                         .padding(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Reset Zoom", color = matBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Reset Zoom", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1274,54 +1723,96 @@ fun FullScreenEraserEditor(
             }
         }
 
-        // 4. BOTTOM 6-TAB MODE BAR (60.dp, #212121, solid Material Blue #2196F3 active block)
-        Row(
+        // 4. BOTTOM 8-TAB MODE BAR (AI-Auto | Lasso | Auto-Color | Select | Magic | Manual | Repair | Zoom)
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(60.dp)
-                .background(botBarBg),
-            verticalAlignment = Alignment.CenterVertically
+                .background(botBarBg)
         ) {
-            EraserProMode.entries.forEach { mode ->
-                val active = !isSelectionMode && activeMode == mode
-                val mIcon = when (mode) {
-                    EraserProMode.AI_AUTO -> LumaLabIcons.AiAutoBrackets
-                    EraserProMode.AUTO_COLOR -> LumaLabIcons.AutoColorStar
-                    EraserProMode.MAGIC -> LumaLabIcons.MagicCircleStar
-                    EraserProMode.MANUAL -> LumaLabIcons.ManualEraserBlock
-                    EraserProMode.REPAIR -> LumaLabIcons.RepairBrush
-                    EraserProMode.ZOOM -> LumaLabIcons.Zoom
-                }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .background(if (active) matBlue else botBarBg)
-                        .clickable {
-                            showSmoothFinishBar = false
-                            isSelectionMode = false
-                            activeMode = mode
-                            if (mode == EraserProMode.AI_AUTO && undoStack.isEmpty()) {
-                                runAiAutoCut()
-                            }
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = mIcon,
-                        contentDescription = mode.label,
-                        tint = if (active) Color.White else Color(0xFFE0E0E0),
-                        modifier = Modifier.size(21.dp)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = mode.label,
-                        color = if (active) Color.White else Color(0xFFE0E0E0),
-                        fontSize = 10.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1
-                    )
+            val itemW = maxOf(48.dp, maxWidth / 8)
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                EraserProMode.entries.forEach { mode ->
+                    val active = activeMode == mode
+                    val hasSub = mode == EraserProMode.LASSO || mode == EraserProMode.SELECT
+                    val mIcon = when (mode) {
+                        EraserProMode.AI_AUTO -> LumaLabIcons.AiAutoBrackets
+                        EraserProMode.LASSO -> when (activeLassoTool) {
+                            LassoSubTool.FREEHAND -> ProStudioIcons.LassoFreehand
+                            LassoSubTool.POLYGONAL -> ProStudioIcons.LassoPolygonal
+                            LassoSubTool.MAGNETIC -> ProStudioIcons.LassoMagnetic
+                        }
+                        EraserProMode.AUTO_COLOR -> LumaLabIcons.AutoColorStar
+                        EraserProMode.SELECT -> when (activeSelectTool) {
+                            SelectSubTool.OBJECT_SELECT -> ProStudioIcons.ObjectSelection
+                            SelectSubTool.QUICK_SELECT -> ProStudioIcons.QuickSelection
+                            SelectSubTool.MAGIC_WAND -> ProStudioIcons.MagicWand
+                            SelectSubTool.SEL_BRUSH -> ProStudioIcons.SelectionBrush
+                        }
+                        EraserProMode.MAGIC -> LumaLabIcons.MagicCircleStar
+                        EraserProMode.MANUAL -> LumaLabIcons.ManualEraserBlock
+                        EraserProMode.REPAIR -> LumaLabIcons.RepairBrush
+                        EraserProMode.ZOOM -> LumaLabIcons.Zoom
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(itemW)
+                            .fillMaxHeight()
+                            .background(if (active) studioActive else botBarBg)
+                            .border(
+                                width = if (active) 1.dp else 0.dp,
+                                color = if (active) studioActiveBorder else Color.Transparent
+                            )
+                            .clickable {
+                                showSmoothFinishBar = false
+                                if (activeMode == mode && hasSub) {
+                                    showSubToolStrip = !showSubToolStrip
+                                } else {
+                                    activeMode = mode
+                                    if (hasSub) showSubToolStrip = true
+                                    if (mode == EraserProMode.AI_AUTO && undoStack.isEmpty()) {
+                                        runAiAutoCut()
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = mIcon,
+                                contentDescription = mode.label,
+                                tint = if (active) Color.White else Color(0xFFD4D4D4),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = mode.label,
+                                color = if (active) Color.White else Color(0xFFD4D4D4),
+                                fontSize = 9.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                        if (hasSub) {
+                            Text(
+                                text = "▾",
+                                color = if (active) Color.White else Color(0xFF999999),
+                                fontSize = 8.sp,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 2.dp, end = 3.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1417,9 +1908,9 @@ private fun MiddleBlueSlider(
                 onValueChange = onValueChange,
                 valueRange = safeStart..safeEnd,
                 colors = SliderDefaults.colors(
-                    thumbColor = matBlue,
-                    activeTrackColor = matBlue,
-                    inactiveTrackColor = Color(0xFF616161)
+                    thumbColor = Color.White,
+                    activeTrackColor = Color(0xFFE5E5E5),
+                    inactiveTrackColor = Color(0xFF262626)
                 ),
                 modifier = Modifier.weight(1f).height(20.dp)
             )
@@ -1494,8 +1985,8 @@ private fun SelectionActionBtn(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(5.dp))
-            .background(if (active) Color(0xFF2196F3) else Color(0xFF222222))
-            .border(1.dp, if (active) Color(0xFF64B5F6) else Color(0xFF444444), RoundedCornerShape(5.dp))
+            .background(if (active) Color(0xFF262626) else Color(0xFF1A1A1A))
+            .border(1.dp, if (active) Color(0xFF737373) else Color(0xFF3A3A3A), RoundedCornerShape(5.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1522,34 +2013,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawEraserChecker(
             if ((r + c) % 2 == 0) {
                 drawRect(c1, Offset(origin.x + c * step, origin.y + r * step), Size(step, step))
             }
-        }
-    }
-}
-
-private fun buildNativeSelectionPath(
-    shape: LassoShape,
-    pts: List<PointF>,
-    l: Float,
-    t: Float,
-    r: Float,
-    b: Float
-): android.graphics.Path? {
-    val p = android.graphics.Path()
-    return when (shape) {
-        LassoShape.FREEHAND, LassoShape.POLYGON -> {
-            if (pts.size < 3) return null
-            p.moveTo(pts[0].x, pts[0].y)
-            for (i in 1 until pts.size) p.lineTo(pts[i].x, pts[i].y)
-            p.close()
-            p
-        }
-        LassoShape.SQUARE -> {
-            p.addRect(minOf(l, r), minOf(t, b), maxOf(l, r), maxOf(t, b), android.graphics.Path.Direction.CW)
-            p
-        }
-        LassoShape.CIRCLE -> {
-            p.addOval(android.graphics.RectF(minOf(l, r), minOf(t, b), maxOf(l, r), maxOf(t, b)), android.graphics.Path.Direction.CW)
-            p
         }
     }
 }

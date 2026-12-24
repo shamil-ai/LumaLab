@@ -124,7 +124,7 @@ fun Upscale4KDialog(
                                 Modifier.align(Alignment.TopEnd).padding(6.dp).clip(RoundedCornerShape(6.dp))
                                     .background(Color(0xCC111827)).clickable { showBefore = !showBefore }.padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Text(if (showBefore) "Before" else "After 4K", color = Color(0xFF60A5FA), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(if (showBefore) "Before" else "After 4K", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -152,7 +152,7 @@ fun Upscale4KDialog(
 
                     if (isRunning || progress > 0f) {
                         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = LumaColors.AccentBlue)
-                        Text("${(progress * 100).roundToInt()}% • $statusText", color = Color(0xFF93C5FD), fontSize = 10.5.sp)
+                        Text("${(progress * 100).roundToInt()}% • $statusText", color = Color(0xFFE5E5E5), fontSize = 10.5.sp)
                     }
 
                     upscaledBmp?.let { out ->
@@ -255,7 +255,7 @@ fun PosterBgExtractorDialog(
                             }
                         }
                     }
-                    Text(status, color = Color(0xFF93C5FD), fontSize = 10.5.sp)
+                    Text(status, color = Color(0xFFE5E5E5), fontSize = 10.5.sp)
 
                     extracted?.let { res ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -327,8 +327,8 @@ fun QrCodeGeneratorDialog(
                             val act = presetType == qt
                             Box(
                                 Modifier.clip(RoundedCornerShape(14.dp))
-                                    .background(if (act) LumaColors.AccentBlue else Color(0xFF181C26))
-                                    .border(1.dp, Color(0xFF2D3345), RoundedCornerShape(14.dp))
+                                    .background(if (act) Color(0xFF262626) else Color(0xFF181818))
+                                    .border(1.dp, if (act) Color(0xFF737373) else Color(0xFF2D2D2D), RoundedCornerShape(14.dp))
                                     .clickable {
                                         presetType = qt
                                         inputMain = when (qt) {
@@ -389,7 +389,7 @@ fun QrCodeGeneratorDialog(
                         listOf(0xFF000000.toInt(), 0xFF1E3A8A.toInt(), 0xFF065F46.toInt(), 0xFF991B1B.toInt(), 0xFFFFFFFF.toInt()).forEach { c ->
                             Box(
                                 Modifier.size(22.dp).clip(CircleShape).background(Color(c))
-                                    .border(if (fgColor == c) 2.dp else 1.dp, if (fgColor == c) Color(0xFF60A5FA) else Color(0xFF475569), CircleShape)
+                                    .border(if (fgColor == c) 2.dp else 1.dp, if (fgColor == c) Color.White else Color(0xFF475569), CircleShape)
                                     .clickable { fgColor = c }
                             )
                         }
@@ -398,7 +398,7 @@ fun QrCodeGeneratorDialog(
                         listOf(0xFFFFFFFF.toInt(), 0xFF0F172A.toInt(), 0x00000000).forEach { c ->
                             Box(
                                 Modifier.size(22.dp).clip(CircleShape).background(if (c == 0) Color(0xFF334155) else Color(c))
-                                    .border(if (bgColor == c) 2.dp else 1.dp, if (bgColor == c) Color(0xFF60A5FA) else Color(0xFF475569), CircleShape)
+                                    .border(if (bgColor == c) 2.dp else 1.dp, if (bgColor == c) Color.White else Color(0xFF475569), CircleShape)
                                     .clickable { bgColor = c }
                             )
                         }
@@ -475,8 +475,8 @@ fun BrandKitDialog(
                             val sel = p.id == active.id
                             Box(
                                 Modifier.clip(RoundedCornerShape(14.dp))
-                                    .background(if (sel) LumaColors.AccentBlue else Color(0xFF1A1E29))
-                                    .border(1.dp, Color(0xFF2D3345), RoundedCornerShape(14.dp))
+                                    .background(if (sel) LumaColors.StudioActive else Color(0xFF181818))
+                                    .border(1.dp, if (sel) LumaColors.StudioActiveBorder else Color(0xFF2E2E2E), RoundedCornerShape(14.dp))
                                     .clickable {
                                         active = p
                                         BrandKitManager.setActiveProfileId(ctx, p.id)
