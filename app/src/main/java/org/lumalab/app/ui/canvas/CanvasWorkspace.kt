@@ -81,6 +81,7 @@ import org.lumalab.app.engine.ProAdjustmentEngine
 import org.lumalab.app.engine.VectorizeResult
 import org.lumalab.app.model.*
 import org.lumalab.app.state.LiveTransformPreview
+import org.lumalab.app.state.ToolKey
 import org.lumalab.app.ui.icons.LumaLabIcons
 import org.lumalab.app.ui.theme.LumaColors
 import java.util.Locale
@@ -108,6 +109,7 @@ private enum class ActiveHandle {
 fun CanvasWorkspace(
     project: ProjectState,
     isZoomMode: Boolean,
+    activeTool: ToolKey = ToolKey.NONE,
     onExitZoomMode: () -> Unit = {},
     isToolActive: Boolean = false,
     isRulerEnabled: Boolean = false,
@@ -256,13 +258,43 @@ fun CanvasWorkspace(
     var draggedRulerGuide by remember { mutableStateOf<Triple<Boolean, Int, Float>?>(null) }
     var draggedRulerDeleteCue by remember { mutableStateOf(false) }
     var draggedRulerScreenPos by remember { mutableStateOf<Offset?>(null) }
+    var gestureResetToken by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(project.selectedLayerId, project.layers.size, isToolActive) {
+    val layerIdsKey = remember(project.layers) { project.layers.map { it.id } }
+    val layer3dStateKey = remember(project.layers) {
+        project.layers.map { l ->
+            val l3d = layer3DConfigOf(l)
+            listOf(
+                l.id,
+                l.rotateX,
+                l.rotateY,
+                l3d.enabled,
+                l3d.depth,
+                l3d.rotateX,
+                l3d.rotateY,
+                l3d.rotateZ,
+                (l as? TextLayer)?.is3dTextEnabled,
+                (l as? ImageLayer)?.psFilter?.material3d,
+                (l as? TextLayer)?.psFilter?.material3d,
+                (l as? ShapeLayer)?.psFilter?.material3d,
+                (l as? DrawingLayer)?.psFilter?.material3d,
+                (l as? BezierLayer)?.psFilter?.material3d,
+                (l as? ArrowLayer)?.psFilter?.material3d,
+                (l as? VectorLayer)?.psFilter?.material3d
+            )
+        }
+    }
+
+    LaunchedEffect(project.selectedLayerId, layerIdsKey, isToolActive, activeTool, layer3dStateKey) {
         if (liveGestureLayerId != null) {
             onEndGesture()
         }
         liveGestureLayerId = null
         isZoomPanGestureActive = false
+        activePerspPin = ActiveHandle.NONE
+        activeWarpMeshIdx = -1
+        livePerspDragScreen = null
+        livePerspNormPt = null
         liveTextWidth = 0f
         liveTextHeight = 0f
         liveShapeWidth = 0f
@@ -275,6 +307,11 @@ fun CanvasWorkspace(
         snapHorizontalPos = null
         liveRotationDeg = null
         liveBrushPointerScreen = null
+        freeformPenNormPts = emptyList()
+        draggedRulerGuide = null
+        draggedRulerDeleteCue = false
+        draggedRulerScreenPos = null
+        gestureResetToken++
     }
 
     LaunchedEffect(isZoomMode, isDrawMode, gridConfig.isMagnetSnapEnabled) {
@@ -353,7 +390,7 @@ fun CanvasWorkspace(
     var zoomAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(project.projectId) {
-        snapshotFlow { (userZoom * 100f).roundToInt().coerceIn(100, 1600) }
+        snapshotFlow { (userZoom.coerceIn(1.0f, 16.0f) * 100f).roundToInt().coerceIn(100, 1600) }
             .distinctUntilChanged()
             .collect { pct -> onZoomPercentChanged(pct) }
     }
@@ -361,20 +398,21 @@ fun CanvasWorkspace(
     LaunchedEffect(resetZoomTrigger) {
         if (resetZoomTrigger > 0) {
             zoomAnimJob?.cancel()
-            val startZ = userZoom
-            val startPan = userPan
+            val startZ = userZoom.coerceIn(1.0f, 16.0f)
+            val startPan = if (startZ <= 1.001f) Offset.Zero else userPan
             if (abs(startZ - 1f) < 0.01f && startPan.getDistance() < 1f) {
-                userZoom = 1f
+                userZoom = 1.0f
                 userPan = Offset.Zero
             } else {
                 zoomAnimJob = scope.launch {
                     val anim = Animatable(0f)
                     anim.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) {
                         val t = value
-                        userZoom = startZ + (1f - startZ) * t
-                        userPan = Offset(startPan.x * (1f - t), startPan.y * (1f - t))
+                        val nextZ = (startZ + (1.0f - startZ) * t).coerceIn(1.0f, 16.0f)
+                        userZoom = nextZ
+                        userPan = if (nextZ <= 1.001f) Offset.Zero else Offset(startPan.x * (1f - t), startPan.y * (1f - t))
                     }
-                    userZoom = 1f
+                    userZoom = 1.0f
                     userPan = Offset.Zero
                 }
             }
@@ -394,15 +432,21 @@ fun CanvasWorkspace(
     val currentViewport by rememberUpdatedState(viewportSize)
     val currentCanvasW by rememberUpdatedState(project.canvasWidth)
     val currentCanvasH by rememberUpdatedState(project.canvasHeight)
+    val currentLayers by rememberUpdatedState(project.layers)
+    val currentSelectedLayerId by rememberUpdatedState(project.selectedLayerId)
+    val currentZoom by rememberUpdatedState(userZoom.coerceIn(1.0f, 16.0f))
+    val currentPanOffset by rememberUpdatedState(if (userZoom <= 1.001f) Offset.Zero else userPan)
 
-    fun curTotalScale(): Float = currentBaseScale * userZoom
+    fun curTotalScale(): Float = currentBaseScale * currentZoom.coerceIn(1.0f, 16.0f)
     fun curArtboardOrigin(): Offset {
-        val ts = curTotalScale()
+        val clampedZ = currentZoom.coerceIn(1.0f, 16.0f)
+        val ts = currentBaseScale * clampedZ
         val sw = currentCanvasW * ts
         val sh = currentCanvasH * ts
+        val pan = if (clampedZ <= 1.001f) Offset.Zero else currentPanOffset
         return Offset(
-            x = (currentViewport.width - sw) / 2f + userPan.x,
-            y = (currentViewport.height - sh) / 2f + userPan.y
+            x = (currentViewport.width - sw) / 2f + pan.x,
+            y = (currentViewport.height - sh) / 2f + pan.y
         )
     }
 
@@ -422,6 +466,7 @@ fun CanvasWorkspace(
 
     val currentProject by rememberUpdatedState(project)
     val currentZoomMode by rememberUpdatedState(isZoomMode)
+    val currentActiveTool by rememberUpdatedState(activeTool)
     val currentToolActive by rememberUpdatedState(isToolActive)
     val currentGridOn by rememberUpdatedState(isGridEnabled)
     val currentGridEditMode by rememberUpdatedState(isGridEditMode)
@@ -830,7 +875,7 @@ fun CanvasWorkspace(
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         val projNow = currentProject
         val bScale = currentBaseScale
-        val oldZoom = userZoom
+        val oldZoom = currentZoom.coerceIn(1.0f, 16.0f)
         val safeFactor = if (zoomFactor.isFinite() && zoomFactor > 0.01f) zoomFactor.coerceIn(0.15f, 6f) else 1f
         val safePanX = if (panDelta.x.isFinite()) panDelta.x else 0f
         val safePanY = if (panDelta.y.isFinite()) panDelta.y else 0f
@@ -853,10 +898,11 @@ fun CanvasWorkspace(
             userZoom = minZoom
             userPan = Offset.Zero
         } else {
+            val curPan = currentPanOffset
             userZoom = newZoom
             userPan = Offset(
-                x = ((userPan.x - focal.x) * ratio + focal.x + safePanX).coerceIn(-boundX, boundX),
-                y = ((userPan.y - focal.y) * ratio + focal.y + safePanY).coerceIn(-boundY, boundY)
+                x = ((curPan.x - focal.x) * ratio + focal.x + safePanX).coerceIn(-boundX, boundX),
+                y = ((curPan.y - focal.y) * ratio + focal.y + safePanY).coerceIn(-boundY, boundY)
             )
         }
     }
@@ -866,8 +912,8 @@ fun CanvasWorkspace(
         val vpNow = currentViewport
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         zoomAnimJob?.cancel()
-        val startZ = userZoom
-        val startPan = userPan
+        val startZ = currentZoom.coerceIn(1.0f, 16.0f)
+        val startPan = if (startZ <= 1.001f) Offset.Zero else currentPanOffset
         val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
         val focal = (focalScreen ?: vpCenter) - vpCenter
         val ratio = if (startZ > 0.0001f) clamped / startZ else 1f
@@ -889,14 +935,15 @@ fun CanvasWorkspace(
             val anim = Animatable(0f)
             anim.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) {
                 val t = value
-                userZoom = startZ + (clamped - startZ) * t
-                userPan = Offset(
+                val nextZ = (startZ + (clamped - startZ) * t).coerceIn(1.0f, 16.0f)
+                userZoom = nextZ
+                userPan = if (nextZ <= 1.001f) Offset.Zero else Offset(
                     x = startPan.x + (endPan.x - startPan.x) * t,
                     y = startPan.y + (endPan.y - startPan.y) * t
                 )
             }
             userZoom = clamped
-            userPan = endPan
+            userPan = if (clamped <= 1.001f) Offset.Zero else endPan
         }
     }
 
@@ -987,6 +1034,9 @@ fun CanvasWorkspace(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downScreen = down.position
                     val proj = currentProject
+                    val layersNow = currentLayers
+                    val selectedLayerIdNow = currentSelectedLayerId
+                    val gestureStartToken = gestureResetToken
                     val cw = proj.canvasWidth.toFloat()
                     val ch = proj.canvasHeight.toFloat()
 
@@ -1002,7 +1052,7 @@ fun CanvasWorkspace(
                         return Offset(o.x + p.x * s, o.y + p.y * s)
                     }
 
-                    val selected = proj.selectedLayer
+                    val selected = selectedLayerIdNow?.let { sid -> layersNow.firstOrNull { it.id == sid } }
                     var mode = ActiveHandle.NONE
                     var activeLayer: CanvasLayer? = null
                     var activeGuideIdx = -1
@@ -1449,8 +1499,8 @@ fun CanvasWorkspace(
                     // 2. Check existing Ruler Guides & Layer hit
                     if (mode == ActiveHandle.NONE && !(currentGridOn && currentGridEditMode)) {
                         val minHitCanvas = (minTouchTargetPx / curTotalScale().coerceAtLeast(0.05f)).coerceAtLeast(44f)
-                        val rawHit = CanvasRenderer.hitTestLayer(proj.layers, downCanvas.x, downCanvas.y, minHitCanvas)
-                        val hit = resolveCanvasHitWithGroup(proj.layers, rawHit, selected)
+                        val rawHit = hitTestLayer3DWith2DFallback(layersNow, downCanvas.x, downCanvas.y, minHitCanvas)
+                        val hit = resolveCanvasHitWithGroup(layersNow, rawHit, selected)
 
                         fun tryHitExistingRulerGuide(): Boolean {
                             if (!currentRulerOn) return false
@@ -1486,7 +1536,9 @@ fun CanvasWorkspace(
                         val nearRulerEdge = currentRulerOn && (downScreen.x <= rulerHitPx + 24.dp.toPx() || downScreen.y <= rulerHitPx + 24.dp.toPx())
                         val hitIsSelected = hit != null && selected != null && hit.id == selected.id
 
-                        if (currentToolActive) {
+                        val hasModalToolLock = currentToolActive && currentActiveTool != ToolKey.NONE ||
+                            currentToolActive
+                        if (hasModalToolLock) {
                             // Tool-Lock: tapping/dragging empty space or other layers MUST NEVER deselect or dismiss the active tool
                             if (hitIsSelected) {
                                 mode = ActiveHandle.MOVE
@@ -1685,6 +1737,12 @@ fun CanvasWorkspace(
                     try {
                     while (true) {
                         val event = awaitPointerEvent()
+                        if (gestureResetToken != gestureStartToken) {
+                            mode = ActiveHandle.NONE
+                            moved = false
+                            multiTouchLocked = false
+                            break
+                        }
                         val pressedCount = event.changes.count { it.pressed }
                         if (pressedCount == 0) break
 
@@ -1750,7 +1808,7 @@ fun CanvasWorkspace(
                                     val stab = smoothedPinchCentroid?.let { lerp(it, rawCentroid, 0.35f) } ?: rawCentroid
                                     smoothedPinchCentroid = stab
                                     val zoomMoved = abs(rawZoom - 1f) >= 0.0025f
-                                    val panMoved = rawPan.getDistance() >= 1.2f && (currentZoomMode || userZoom > 1.005f || twoFingerZoomDelta >= 0.02f)
+                                    val panMoved = rawPan.getDistance() >= 1.2f && (currentZoomMode || currentZoom > 1.005f || twoFingerZoomDelta >= 0.02f)
                                     if (zoomMoved || panMoved) {
                                         isZoomPanGestureActive = true
                                         zoomAnimJob?.cancel()
@@ -4614,6 +4672,109 @@ private fun cycleBezierNodeMode(nodes: List<BezierNode>, idx: Int, isClosed: Boo
 
     // 3. Broken Corner -> Sharp Corner (handles retracted)
     return old.copy(c1x = old.x, c1y = old.y, c2x = old.x, c2y = old.y, isSmooth = false)
+}
+
+private fun layer3DConfigOf(layer: CanvasLayer): Layer3DConfig = when (layer) {
+    is TextLayer -> layer.toLayer3DConfig()
+    is ImageLayer -> layer.layer3d
+    is ShapeLayer -> layer.layer3d
+    is DrawingLayer -> layer.layer3d
+    is BezierLayer -> layer.layer3d
+    is ArrowLayer -> layer.layer3d
+    is VectorLayer -> layer.layer3d
+    is GroupLayer -> layer.layer3d
+}
+
+private fun hitTestLayer2DFallback(
+    layer: CanvasLayer,
+    canvasX: Float,
+    canvasY: Float,
+    minHitSizeCanvas: Float
+): Boolean {
+    val lx = if (layer.x.isFinite()) layer.x else 0f
+    val ly = if (layer.y.isFinite()) layer.y else 0f
+    val rot = if (layer.rotation.isFinite()) layer.rotation else 0f
+    val sx = if (layer.scaleX.isFinite() && abs(layer.scaleX) >= 0.01f) abs(layer.scaleX) else 1f
+    val sy = if (layer.scaleY.isFinite() && abs(layer.scaleY) >= 0.01f) abs(layer.scaleY) else 1f
+    val w = (if (layer.width.isFinite()) layer.width else 100f).coerceAtLeast(1f) * sx
+    val rawH = if (layer is TextLayer) maxOf(layer.height, CanvasRenderer.measureTextLayerHeight(layer)) else layer.height
+    val h = (if (rawH.isFinite()) rawH else 100f).coerceAtLeast(1f) * sy
+    val hw = maxOf(w * 0.5f, minHitSizeCanvas * 0.5f)
+    val hh = maxOf(h * 0.5f, minHitSizeCanvas * 0.5f)
+    val dx = canvasX - lx
+    val dy = canvasY - ly
+    val rad = -Math.toRadians(rot.toDouble())
+    val cosA = cos(rad).toFloat()
+    val sinA = sin(rad).toFloat()
+    val localX = dx * cosA - dy * sinA
+    val localY = dx * sinA + dy * cosA
+    return localX.isFinite() && localY.isFinite() && localX in -hw..hw && localY in -hh..hh
+}
+
+private fun hitTestLayer3DWith2DFallback(
+    layers: List<CanvasLayer>,
+    canvasX: Float,
+    canvasY: Float,
+    minHitSizeCanvas: Float
+): CanvasLayer? {
+    val rendererHit = runCatching {
+        CanvasRenderer.hitTestLayer(layers, canvasX, canvasY, minHitSizeCanvas)
+    }.getOrNull()
+    val byId = layers.associateBy { it.id }
+    val cam = android.graphics.Camera()
+    val fwd = android.graphics.Matrix()
+    val inv = android.graphics.Matrix()
+    val pt = FloatArray(2)
+    for (layer in layers.asReversed()) {
+        if (layer is GroupLayer) continue
+        if (!LayerGroupUtils.isEffectivelyVisible(layer, byId) || LayerGroupUtils.isEffectivelyLocked(layer, byId)) continue
+        val l3d = layer3DConfigOf(layer)
+        val rX = (if (layer.rotateX.isFinite()) layer.rotateX else 0f) +
+            (if (l3d.enabled && l3d.rotateX.isFinite()) l3d.rotateX else 0f)
+        val rY = (if (layer.rotateY.isFinite()) layer.rotateY else 0f) +
+            (if (l3d.enabled && l3d.rotateY.isFinite()) l3d.rotateY else 0f)
+        val rZ = if (l3d.enabled && l3d.rotateZ.isFinite()) l3d.rotateZ else 0f
+        if (rX != 0f || rY != 0f || rZ != 0f) {
+            val lx = if (layer.x.isFinite()) layer.x else 0f
+            val ly = if (layer.y.isFinite()) layer.y else 0f
+            val rot = if (layer.rotation.isFinite()) layer.rotation else 0f
+            val sx = if (layer.scaleX.isFinite() && abs(layer.scaleX) >= 0.01f) abs(layer.scaleX) else 1f
+            val sy = if (layer.scaleY.isFinite() && abs(layer.scaleY) >= 0.01f) abs(layer.scaleY) else 1f
+            val w = (if (layer.width.isFinite()) layer.width else 100f).coerceAtLeast(1f) * sx
+            val rawH = if (layer is TextLayer) maxOf(layer.height, CanvasRenderer.measureTextLayerHeight(layer)) else layer.height
+            val h = (if (rawH.isFinite()) rawH else 100f).coerceAtLeast(1f) * sy
+            val hw = maxOf(w * 0.5f, minHitSizeCanvas * 0.5f)
+            val hh = maxOf(h * 0.5f, minHitSizeCanvas * 0.5f)
+
+            fwd.reset()
+            cam.save()
+            cam.setLocation(0f, 0f, -12f)
+            cam.rotateX(rX)
+            cam.rotateY(rY)
+            if (rZ != 0f) cam.rotateZ(rZ)
+            cam.getMatrix(fwd)
+            cam.restore()
+            fwd.postRotate(rot)
+            fwd.postTranslate(lx, ly)
+            pt[0] = canvasX
+            pt[1] = canvasY
+            val inverted = fwd.invert(inv)
+            if (inverted) {
+                inv.mapPoints(pt)
+                if (pt[0].isFinite() && pt[1].isFinite()) {
+                    if (pt[0] in -hw..hw && pt[1] in -hh..hh) return layer
+                    continue
+                }
+            }
+            // 3D matrix inversion failed or returned NaN -> fall back to standard 2D hit-test
+            if (hitTestLayer2DFallback(layer, canvasX, canvasY, minHitSizeCanvas)) return layer
+        } else if (rendererHit?.id == layer.id) {
+            return layer
+        } else if (rendererHit == null && hitTestLayer2DFallback(layer, canvasX, canvasY, minHitSizeCanvas)) {
+            return layer
+        }
+    }
+    return rendererHit
 }
 
 private fun resolveCanvasHitWithGroup(

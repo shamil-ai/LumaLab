@@ -2954,6 +2954,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteLayer(layerId: String) {
+        _liveTransform.value = null
+        vectorizePreviewJob?.cancel()
+        toolSnapshot = null
         var deletedIds: Set<String> = emptySet()
         commitProjectChange { state ->
             val toDelete = if (state.layers.firstOrNull { it.id == layerId } is GroupLayer) {
@@ -2967,8 +2970,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             val nextSelected = if (state.selectedLayerId in toDelete) filtered.lastOrNull()?.id else state.selectedLayerId
             state.copy(layers = filtered, selectedLayerId = nextSelected)
         }
-        if (deletedIds.isNotEmpty() && _ui.value.multiSelectedIds.any { it in deletedIds }) {
-            _ui.update { it.copy(multiSelectedIds = it.multiSelectedIds - deletedIds) }
+        _ui.update { s ->
+            val updatedMulti = if (deletedIds.isNotEmpty()) s.multiSelectedIds - deletedIds else s.multiSelectedIds
+            s.copy(
+                multiSelectedIds = updatedMulti,
+                activeTool = ToolKey.NONE,
+                isMaskEditMode = false,
+                isDrawMode = false,
+                filterBrushActive = false,
+                bezierTextMode = false,
+                isEraseLoupeActive = false,
+                vectorizePreview = null
+            )
         }
     }
 

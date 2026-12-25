@@ -893,7 +893,7 @@ fun LumaLabScreen(
     RootOverlayHost {
     Scaffold(
         containerColor = LumaColors.PureBlack,
-        contentWindowInsets = WindowInsets.safeDrawing
+        contentWindowInsets = WindowInsets.safeDrawing.exclude(WindowInsets.ime)
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -2133,6 +2133,7 @@ private fun LumaCanvasWorkspaceHost(
     CanvasWorkspace(
         project = project,
         isZoomMode = ui.isZoomMode,
+        activeTool = ui.activeTool,
         onExitZoomMode = { if (ui.isZoomMode) vm.toggleZoomMode() },
         isToolActive = isAnyToolActive,
         isRulerEnabled = ui.isRulerEnabled,
