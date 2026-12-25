@@ -98,13 +98,13 @@ object TextWrapEngine {
             is ShapeLayer -> floatArrayOf(layer.textWrapMargin, layer.textWrapMarginL, layer.textWrapMarginR, layer.textWrapMarginT, layer.textWrapMarginB)
             is VectorLayer -> floatArrayOf(layer.textWrapMargin, layer.textWrapMarginL, layer.textWrapMarginR, layer.textWrapMarginT, layer.textWrapMarginB)
             is BezierLayer -> floatArrayOf(layer.textWrapMargin, layer.textWrapMarginL, layer.textWrapMarginR, layer.textWrapMarginT, layer.textWrapMarginB)
-            else -> floatArrayOf(16f, -1f, -1f, -1f, -1f)
+            else -> floatArrayOf(16f, -999f, -999f, -999f, -999f)
         }
         return floatArrayOf(
-            if (l >= 0f) l else base,
-            if (r >= 0f) r else base,
-            if (t >= 0f) t else base,
-            if (b >= 0f) b else base
+            if (l > -500f) l else base,
+            if (r > -500f) r else base,
+            if (t > -500f) t else base,
+            if (b > -500f) b else base
         )
     }
 
@@ -114,9 +114,9 @@ object TextWrapEngine {
             contourScope.launch {
                 try {
                     val bmp = if (imagePath.startsWith(BitmapUtils.ASSET_PREFIX)) {
-                        BitmapUtils.decodeAssetSafe(imagePath.removePrefix(BitmapUtils.ASSET_PREFIX), 32)
+                        BitmapUtils.decodeAssetSafe(imagePath.removePrefix(BitmapUtils.ASSET_PREFIX), 128)
                     } else {
-                        BitmapUtils.decodeFileSafe(imagePath, 32)
+                        BitmapUtils.decodeFileSafe(imagePath, 128)
                     }
                     if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
                         val bw = bmp.width
@@ -124,7 +124,7 @@ object TextWrapEngine {
                         val pixels = IntArray(bw * bh)
                         bmp.getPixels(pixels, 0, bw, 0, 0, bw, bh)
                         if (!bmp.isRecycled) bmp.recycle()
-                        val rows = 32
+                        val rows = 128
                         val lefts = FloatArray(rows) { -1f }
                         val rights = FloatArray(rows) { -1f }
                         for (r in 0 until rows) {
@@ -388,10 +388,10 @@ object TextWrapEngine {
             }
             val extraTextMargin = if (textLayer.wrapOutActive && textLayer.textWrapMargin < 0.5f) 10f else textLayer.textWrapMargin
             val effM = if (rawMode != TextWrapMode.NONE) effectiveMargins(other) else floatArrayOf(0f, 0f, 0f, 0f)
-            val mL = (effM[0] + extraTextMargin).coerceIn(0f, 160f)
-            val mR = (effM[1] + extraTextMargin).coerceIn(0f, 160f)
-            val mT = (effM[2] + extraTextMargin).coerceIn(0f, 160f)
-            val mB = (effM[3] + extraTextMargin).coerceIn(0f, 160f)
+            val mL = (effM[0] + extraTextMargin).coerceIn(-20f, 160f)
+            val mR = (effM[1] + extraTextMargin).coerceIn(-20f, 160f)
+            val mT = (effM[2] + extraTextMargin).coerceIn(-20f, 160f)
+            val mB = (effM[3] + extraTextMargin).coerceIn(-20f, 160f)
             val margin = (mL + mR) * 0.5f
             val otherWrapTo = when (other) {
                 is ImageLayer -> other.textWrapSide
@@ -472,7 +472,9 @@ object TextWrapEngine {
             p.close()
             val ivs = scanlineIntervals(flattenPath(p), normY * innerH)
             if (ivs.isNotEmpty()) {
-                return (innerL + ivs.first().first - obs.marginL) to (innerL + ivs.last().second + obs.marginR)
+                val l = innerL + ivs.first().first - obs.marginL
+                val ri = innerL + ivs.last().second + obs.marginR
+                return if (ri > l + 2f) l to ri else null
             }
             return null
         }
@@ -481,24 +483,44 @@ object TextWrapEngine {
             val dy = (normY - 0.5f) * 2f
             val half = sqrt((1f - dy * dy).coerceAtLeast(0f)) * (innerW * 0.5f)
             val cx = (innerL + innerR) * 0.5f
-            return (cx - half - obs.marginL) to (cx + half + obs.marginR)
+            val l = cx - half - obs.marginL
+            val ri = cx + half + obs.marginR
+            return if (ri > l + 2f) l to ri else null
         }
         if (obs.shapeType == ShapeType.DIAMOND) {
             val half = (1f - abs(normY - 0.5f) * 2f).coerceAtLeast(0f) * (innerW * 0.5f)
             val cx = (innerL + innerR) * 0.5f
-            return (cx - half - obs.marginL) to (cx + half + obs.marginR)
+            val l = cx - half - obs.marginL
+            val ri = cx + half + obs.marginR
+            return if (ri > l + 2f) l to ri else null
         }
         if (obs.shapeType == ShapeType.TRIANGLE) {
             val half = normY.coerceIn(0.02f, 1f) * (innerW * 0.5f)
             val cx = (innerL + innerR) * 0.5f
-            return (cx - half - obs.marginL) to (cx + half + obs.marginR)
+            val l = cx - half - obs.marginL
+            val ri = cx + half + obs.marginR
+            return if (ri > l + 2f) l to ri else null
+        }
+        obs.shapeType?.let { st ->
+            if (st != ShapeType.RECTANGLE) {
+                val shapePath = CanvasRenderer.buildShapePath(st, 0f, 0f, innerW, innerH, minOf(innerW, innerH) * 0.12f, minOf(innerW, innerH) * 0.12f)
+                val ivs = scanlineIntervals(flattenPath(shapePath), normY * innerH)
+                if (ivs.isNotEmpty()) {
+                    val l = innerL + ivs.first().first - obs.marginL
+                    val ri = innerL + ivs.last().second + obs.marginR
+                    return if (ri > l + 2f) l to ri else null
+                }
+                return null
+            }
         }
         obs.bezierLayer?.let { bl ->
             if (bl.nodes.size >= 3) {
                 val p = buildWrapInPath(WrapInShapeType.CUSTOM_LAYER, bl, innerW, innerH, 0f)
                 val ivs = scanlineIntervals(flattenPath(p), normY * innerH)
                 if (ivs.isNotEmpty()) {
-                    return (innerL + ivs.first().first - obs.marginL) to (innerL + ivs.last().second + obs.marginR)
+                    val l = innerL + ivs.first().first - obs.marginL
+                    val ri = innerL + ivs.last().second + obs.marginR
+                    return if (ri > l + 2f) l to ri else null
                 }
                 return null
             }
@@ -518,22 +540,47 @@ object TextWrapEngine {
             if (!p.isEmpty) {
                 val ivs = scanlineIntervals(flattenPath(p), normY * innerH)
                 if (ivs.isNotEmpty()) {
-                    return (innerL + ivs.first().first - obs.marginL) to (innerL + ivs.last().second + obs.marginR)
+                    val l = innerL + ivs.first().first - obs.marginL
+                    val ri = innerL + ivs.last().second + obs.marginR
+                    return if (ri > l + 2f) l to ri else null
                 }
                 return null
             }
         }
         if (!obs.imagePath.isNullOrBlank()) {
-            // Zero drag-frame pixel scans: use precomputed <=32pt alpha contour cached on Dispatchers.Default
+            // Zero drag-frame pixel scans: use precomputed 128px alpha contour cached on Dispatchers.Default
             val contour = getOrRequestTightAlphaContour(obs.imagePath)
             if (contour != null) {
-                val rowIdx = (normY * 31f).roundToInt().coerceIn(0, 31)
-                val lf = contour.first[rowIdx]
-                val rf = contour.second[rowIdx]
-                if (rf >= lf && lf >= 0f) {
-                    val l = innerL + lf * innerW - obs.marginL
-                    val ri = innerL + rf * innerW + obs.marginR
-                    return l to ri
+                val maxIdx = (contour.first.size - 1).coerceAtLeast(0)
+                val normTop = ((yTop - innerTop) / innerH).coerceIn(0f, 1f)
+                val normBot = ((yBot - innerTop) / innerH).coerceIn(0f, 1f)
+                val r0 = (normTop * maxIdx).toInt().coerceIn(0, maxIdx)
+                val r1 = (normBot * maxIdx).toInt().coerceIn(r0, maxIdx)
+                val isNegative = obs.marginL < 0f || obs.marginR < 0f
+                var bestL = Float.POSITIVE_INFINITY
+                var bestR = Float.NEGATIVE_INFINITY
+                if (isNegative) {
+                    val rowIdx = (normY * maxIdx).roundToInt().coerceIn(0, maxIdx)
+                    val lf = contour.first[rowIdx]
+                    val rf = contour.second[rowIdx]
+                    if (rf >= lf && lf >= 0f) {
+                        bestL = lf
+                        bestR = rf
+                    }
+                } else {
+                    for (ri in r0..r1) {
+                        val lf = contour.first[ri]
+                        val rf = contour.second[ri]
+                        if (rf >= lf && lf >= 0f) {
+                            if (lf < bestL) bestL = lf
+                            if (rf > bestR) bestR = rf
+                        }
+                    }
+                }
+                if (bestR >= bestL && bestL.isFinite()) {
+                    val l = innerL + bestL * innerW - obs.marginL
+                    val ri = innerL + bestR * innerW + obs.marginR
+                    return if (ri > l + 2f) l to ri else null
                 }
                 return null
             }
@@ -648,8 +695,8 @@ object TextWrapEngine {
         } else if (cols > 1 && !hasExplicitHeight) {
             // Natural multi-column distribution when no fixed areaHeight was dragged yet
             var lo = lineHeight
-            var hi = (effectiveBoxH / cols * 1.6f).coerceAtLeast(lineHeight * 2f)
-            repeat(6) {
+            var hi = maxOf(effectiveBoxH * 1.4f, lineHeight * 2f)
+            repeat(7) {
                 val mid = (lo + hi) * 0.5f
                 val test = runColumnPass(
                     canvas = null,
@@ -756,7 +803,7 @@ object TextWrapEngine {
             var cursorY = 0f
             var safety = 0
 
-            while (offset < totalLen && safety < 500) {
+            while (offset < totalLen && safety < 2500) {
                 safety++
                 if (spannable[offset] == CHAR_BOX_BREAK) {
                     offset++
@@ -958,14 +1005,15 @@ object TextWrapEngine {
         var offset = 0
         var targetStart = 0
         for ((idx, box) in chain.withIndex()) {
-            val padH = (box.paddingLeft + box.paddingRight) * 0.5f
+            val padH = box.paddingH
+            val padV = box.paddingV
             val indL = box.indentLeft
             val indR = box.indentRight
             val availW = (box.width - padH * 2f - indL - indR).coerceAtLeast(32f)
-            val boxLeft = -box.width / 2f + box.paddingLeft + indL
+            val boxLeft = -box.width / 2f + padH + indL
             val boxH = (if (box.areaHeight > 0f) box.areaHeight else box.height).coerceAtLeast(lineHeight)
-            val contentH = (boxH - box.paddingTop - box.paddingBottom - box.spaceBefore - box.spaceAfter).coerceAtLeast(lineHeight)
-            val contentTopY = -boxH / 2f + box.paddingTop + box.spaceBefore
+            val contentH = (boxH - padV * 2f - box.spaceBefore - box.spaceAfter).coerceAtLeast(lineHeight)
+            val contentTopY = -boxH / 2f + padV + box.spaceBefore
             if (box.id == target.id) {
                 targetStart = offset
             }

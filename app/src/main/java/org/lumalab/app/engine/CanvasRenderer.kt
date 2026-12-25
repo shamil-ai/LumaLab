@@ -927,13 +927,14 @@ object CanvasRenderer {
         if (eff.blurEnabled || eff.glassEnabled || eff.glowEnabled || eff.chromaticEnabled) return false
         val supportsNativeBlend = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         return state.layers.none { l ->
-            l.isVisible && (
-                psFilterOf(l)?.isActive() == true ||
-                    embossOf(l)?.enabled == true ||
-                    adjustmentsOf(l)?.isIdentity() == false ||
-                    UniversalLayerEffectRenderer.hasActiveUniversalEffects(l) ||
-                    (!supportsNativeBlend && l.blendMode != LayerBlendMode.NORMAL)
-                )
+            if (!l.isVisible) return@none false
+            val ps = psFilterOf(l)
+            val hasBlockingFilter = ps != null && ps.isActive() && !(l is TextLayer && ps.isPureVectorMaterial3D())
+            hasBlockingFilter ||
+                embossOf(l)?.enabled == true ||
+                adjustmentsOf(l)?.isIdentity() == false ||
+                UniversalLayerEffectRenderer.hasActiveUniversalEffects(l) ||
+                (!supportsNativeBlend && l.blendMode != LayerBlendMode.NORMAL)
         }
     }
 
@@ -3038,6 +3039,23 @@ object CanvasRenderer {
         if (layer.areaHeight > 0f) {
             return layer.areaHeight.coerceAtLeast(layer.fontSize * 1.25f)
         }
+        if (layer.columnCount > 1) {
+            val cols = layer.columnCount.coerceIn(1, 6)
+            val gap = layer.columnGap.coerceIn(4f, 80f)
+            val colW = ((availW - (cols - 1) * gap) / cols).roundToInt().coerceAtLeast(24)
+            val colLayout = StaticLayout.Builder.obtain(formatted, 0, formatted.length, paint, colW)
+                .setAlignment(layoutAlign)
+                .setLineSpacing(0f, effLeading)
+                .setTextDirection(dirHeuristic)
+                .setIncludePad(true)
+                .setHyphenationFrequency(hyphFreq)
+                .build()
+            val lineH = ((paint.fontMetrics.descent - paint.fontMetrics.ascent) * effLeading).coerceAtLeast(paint.textSize * 0.9f)
+            val linesPerCol = ceil(colLayout.lineCount.toFloat() / cols.toFloat()).toInt().coerceAtLeast(1)
+            val estMultiH = (linesPerCol * lineH * vScale + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                .coerceAtLeast(layer.fontSize * 1.25f)
+            return estMultiH
+        }
         val layout = builder.build()
         val naturalH = (layout.height * vScale + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
             .coerceAtLeast(layer.fontSize * 1.25f)
@@ -3147,8 +3165,19 @@ object CanvasRenderer {
             val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
             configureTextPaintForLayer(paint, layer, typeface)
-            val words = buildFormattedText(layer).toString().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            val maxWord = words.maxOfOrNull { paint.measureText(it) } ?: layer.fontSize
+            val str = buildFormattedText(layer).toString()
+            var maxWord = layer.fontSize
+            var i = 0
+            val len = str.length
+            while (i < len) {
+                while (i < len && Character.isWhitespace(str[i])) i++
+                if (i >= len) break
+                var j = i
+                while (j < len && !Character.isWhitespace(str[j])) j++
+                val w = paint.measureText(str, i, j)
+                if (w > maxWord) maxWord = w
+                i = j
+            }
             (maxWord + layer.paddingH * 2f + layer.indentLeft + layer.indentRight + 16f)
                 .coerceAtLeast(layer.fontSize * 1.4f)
         } catch (_: Throwable) {
@@ -3262,7 +3291,8 @@ object CanvasRenderer {
         synchronous: Boolean = false
     ) {
         val safeMaxDim = bitmapMaxDim.coerceAtLeast(32)
-        if (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity()) {
+        val isPureVector3D = layer.psFilter.isPureVectorMaterial3D() && !layer.emboss.enabled && layer.adjustments.isIdentity()
+        if (!isPureVector3D && (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity())) {
             val bgPad = maxOf(
                 abs(layer.paddingLeft.finiteOr(0f)),
                 abs(layer.paddingRight.finiteOr(0f)),
@@ -3539,14 +3569,22 @@ object CanvasRenderer {
         applyPhysicalParagraphAlignSpans(formatted, layer.alignment, layer.textDirection)
         val layoutAlign = resolveStaticLayoutAlignment(formatted, layer.alignment, layer.textDirection)
 
+        val mat3dCfg = if (!layer.emboss.enabled && layer.adjustments.isIdentity() && layer.psFilter.isPureVectorMaterial3D()) {
+            layer.psFilter.resolveEffectiveMaterial3D()
+        } else null
+
         if (abs(layer.curveAngle) > 0.5f) {
             val lines = rawText.split('\n')
             val bounds = computeCurvedTextBounds(layer, lines, fillPaint, lineHeight)
-            val texShader = buildTextureShader(layer.texturePath, layer.textureScale, bounds.width().coerceAtLeast(64f), bounds.height().coerceAtLeast(64f), layer.textureMaintainRatio)
-            if (texShader != null) fillPaint.shader = texShader else layer.gradient?.let {
+            val texShader = if (mat3dCfg == null) {
+                buildTextureShader(layer.texturePath, layer.textureScale, bounds.width().coerceAtLeast(64f), bounds.height().coerceAtLeast(64f), layer.textureMaintainRatio)
+            } else null
+            if (texShader != null) fillPaint.shader = texShader else if (mat3dCfg == null) layer.gradient?.let {
                 fillPaint.shader = buildGradientShader(it, bounds.left, bounds.top, bounds.right, bounds.bottom)
             }
-            if (layer.shadow.enabled) fillPaint.setShadowLayer(layer.shadow.blurRadius.coerceAtLeast(0.5f), layer.shadow.offsetX, layer.shadow.offsetY, layer.shadow.color)
+            if (mat3dCfg == null && layer.shadow.enabled) {
+                fillPaint.setShadowLayer(layer.shadow.blurRadius.coerceAtLeast(0.5f), layer.shadow.offsetX, layer.shadow.offsetY, layer.shadow.color)
+            }
             val strokePaint = if (layer.stroke.enabled && layer.stroke.width > 0f) {
                 scratch.textPaint3.apply {
                     set(fillPaint)
@@ -3559,7 +3597,28 @@ object CanvasRenderer {
                     color = layer.stroke.color
                 }
             } else null
-            drawCurvedText(canvas, layer, formatted, lines, fillPaint, strokePaint, lineHeight)
+            if (mat3dCfg != null) {
+                MetalGlass3DEngine.drawVectorMaterial3DText(
+                    canvas = canvas,
+                    basePaint = fillPaint,
+                    strokePaint = strokePaint,
+                    cfg = mat3dCfg,
+                    boundsL = bounds.left,
+                    boundsT = bounds.top,
+                    boundsR = bounds.right,
+                    boundsB = bounds.bottom,
+                    textLength = rawText.length,
+                    hasShadow = layer.shadow.enabled,
+                    shadowBlur = layer.shadow.blurRadius,
+                    shadowDx = layer.shadow.offsetX,
+                    shadowDy = layer.shadow.offsetY,
+                    shadowColor = layer.shadow.color
+                ) { passPaint, _ ->
+                    drawCurvedText(canvas, layer, formatted, lines, passPaint, null, lineHeight)
+                }
+            } else {
+                drawCurvedText(canvas, layer, formatted, lines, fillPaint, strokePaint, lineHeight)
+            }
             return
         }
 
@@ -3662,7 +3721,8 @@ object CanvasRenderer {
             layer.alignment == TextAlignMode.JUSTIFY_ALL
         val layoutCacheKey = "${textMeasureCacheKey(layer, includeBoxAlign = false)}|$availW|${layer.fontSpans.hashCode()}|j=$isJustifyMode"
         val tempLayout = textLayoutCache.get(layoutCacheKey) ?: run {
-            val lp = scratch.textPaint2.apply { set(fillPaint) }
+            // Own dedicated TextPaint per cached StaticLayout so concurrent or subsequent color/shader changes never leak across layers
+            val lp = AndroidTextPaint(fillPaint)
             val b = StaticLayout.Builder.obtain(
                 SpannableString(spannable), 0, len, lp, availW
             )
@@ -3685,6 +3745,8 @@ object CanvasRenderer {
         val scaledContentH = unscaledHeight * vScale
         val boxH = if (layer.areaHeight > 0f) {
             layer.areaHeight.coerceAtLeast(lineHeight + layer.paddingV * 2f)
+        } else if (layer.columnCount > 1) {
+            measureTextLayerHeight(layer)
         } else {
             val baseH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
             if (layer.wrapInEnabled) maxOf(layer.width * 0.85f, baseH) else baseH
@@ -3744,41 +3806,43 @@ object CanvasRenderer {
             }
         }
 
-        val texShader = buildTextureShader(
-            layer.texturePath,
-            layer.textureScale,
-            availW.toFloat(),
-            totalHeight,
-            layer.textureMaintainRatio,
-            centered = false
-        )
-        if (texShader != null) {
-            fillPaint.shader = texShader
-        } else {
-            layer.gradient?.let { grad ->
-                fillPaint.shader = buildGradientShader(grad, 0f, 0f, availW.toFloat(), totalHeight)
-            }
-            for (sp in layer.colorSpans) {
-                val s = sp.start.coerceIn(0, len)
-                val e = sp.end.coerceIn(0, len)
-                if (s >= e) continue
-                if (sp.gradient != null) {
-                    val shader = buildGradientShader(sp.gradient, 0f, 0f, availW.toFloat(), totalHeight)
-                    spannable.setSpan(ShaderSpan(shader), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                } else if (sp.color != null) {
-                    spannable.setSpan(SolidColorSpan(sp.color), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        val texShader = if (mat3dCfg == null) {
+            buildTextureShader(
+                layer.texturePath,
+                layer.textureScale,
+                availW.toFloat(),
+                totalHeight,
+                layer.textureMaintainRatio,
+                centered = false
+            )
+        } else null
+        if (mat3dCfg == null) {
+            if (texShader != null) {
+                fillPaint.shader = texShader
+            } else {
+                layer.gradient?.let { grad ->
+                    fillPaint.shader = buildGradientShader(grad, 0f, 0f, availW.toFloat(), totalHeight)
+                }
+                for (sp in layer.colorSpans) {
+                    val s = sp.start.coerceIn(0, len)
+                    val e = sp.end.coerceIn(0, len)
+                    if (s >= e) continue
+                    if (sp.gradient != null) {
+                        val shader = buildGradientShader(sp.gradient, 0f, 0f, availW.toFloat(), totalHeight)
+                        spannable.setSpan(ShaderSpan(shader), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    } else if (sp.color != null) {
+                        spannable.setSpan(SolidColorSpan(sp.color), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
                 }
             }
-        }
-        // Font spans are already applied in buildFormattedText(layer) before tempLayout & fillLayout!
-
-        if (layer.shadow.enabled) {
-            fillPaint.setShadowLayer(
-                layer.shadow.blurRadius.coerceAtLeast(0.5f),
-                layer.shadow.offsetX,
-                layer.shadow.offsetY,
-                layer.shadow.color
-            )
+            if (layer.shadow.enabled) {
+                fillPaint.setShadowLayer(
+                    layer.shadow.blurRadius.coerceAtLeast(0.5f),
+                    layer.shadow.offsetX,
+                    layer.shadow.offsetY,
+                    layer.shadow.color
+                )
+            }
         }
 
         val strokePaint = if (layer.stroke.enabled && layer.stroke.width > 0f) {
@@ -3791,7 +3855,7 @@ object CanvasRenderer {
                 strokeJoin = Paint.Join.ROUND
                 strokeCap = Paint.Cap.ROUND
                 color = layer.stroke.color
-                if (layer.shadow.enabled) {
+                if (mat3dCfg == null && layer.shadow.enabled) {
                     setShadowLayer(
                         layer.shadow.blurRadius.coerceAtLeast(0.5f),
                         layer.shadow.offsetX,
@@ -3820,8 +3884,13 @@ object CanvasRenderer {
             return builder.build()
         }
 
-        val hasCustomSpansOrShader = texShader != null || layer.gradient != null || layer.colorSpans.isNotEmpty() || layer.shadow.enabled
-        val fillLayout = if (!hasCustomSpansOrShader) tempLayout else buildStatic(scratch.textPaint2.apply { set(fillPaint) }, spannable)
+        val fillLayout = if (mat3dCfg == null && layer.colorSpans.isEmpty()) {
+            tempLayout.also { it.paint.set(fillPaint) }
+        } else if (mat3dCfg != null) {
+            tempLayout
+        } else {
+            buildStatic(scratch.textPaint2.apply { set(fillPaint) }, spannable)
+        }
 
         if (layer.shadow3dEnabled) {
             val expandFrac = (layer.shadow3dExpand / 100f).coerceIn(0f, 1f)
@@ -3940,37 +4009,129 @@ object CanvasRenderer {
                     }
                 ).first
             } else 0
-            TextWrapEngine.flowMagazineText(
-                canvas = canvas,
-                layer = effectiveLayerForText,
-                spannable = flowSpannable,
-                fillPaint = scratch.textPaint2.apply { set(fillPaint) },
-                strokePaint = strokePaint,
-                availW = availW.toFloat(),
-                boxH = contentAreaH,
-                lineHeight = lineHeight,
-                effLeading = effLeading,
-                layoutAlign = layoutAlign,
-                dirHeuristic = dirHeuristic,
-                obstacles = wrapObstaclesV2,
-                targetWrapInLayer = targetWrapInLayer,
-                dryRun = false,
-                startOffset = startOff
-            )
+            if (mat3dCfg != null) {
+                MetalGlass3DEngine.drawVectorMaterial3DText(
+                    canvas = canvas,
+                    basePaint = fillPaint,
+                    strokePaint = strokePaint,
+                    cfg = mat3dCfg,
+                    boundsL = 0f,
+                    boundsT = 0f,
+                    boundsR = availW.toFloat(),
+                    boundsB = contentAreaH,
+                    textLength = flowSpannable.length,
+                    hasShadow = layer.shadow.enabled,
+                    shadowBlur = layer.shadow.blurRadius,
+                    shadowDx = layer.shadow.offsetX,
+                    shadowDy = layer.shadow.offsetY,
+                    shadowColor = layer.shadow.color
+                ) { passPaint, _ ->
+                    TextWrapEngine.flowMagazineText(
+                        canvas = canvas,
+                        layer = effectiveLayerForText,
+                        spannable = flowSpannable,
+                        fillPaint = passPaint,
+                        strokePaint = null,
+                        availW = availW.toFloat(),
+                        boxH = contentAreaH,
+                        lineHeight = lineHeight,
+                        effLeading = effLeading,
+                        layoutAlign = layoutAlign,
+                        dirHeuristic = dirHeuristic,
+                        obstacles = wrapObstaclesV2,
+                        targetWrapInLayer = targetWrapInLayer,
+                        dryRun = false,
+                        startOffset = startOff
+                    )
+                }
+            } else {
+                TextWrapEngine.flowMagazineText(
+                    canvas = canvas,
+                    layer = effectiveLayerForText,
+                    spannable = flowSpannable,
+                    fillPaint = scratch.textPaint2.apply { set(fillPaint) },
+                    strokePaint = strokePaint,
+                    availW = availW.toFloat(),
+                    boxH = contentAreaH,
+                    lineHeight = lineHeight,
+                    effLeading = effLeading,
+                    layoutAlign = layoutAlign,
+                    dirHeuristic = dirHeuristic,
+                    obstacles = wrapObstaclesV2,
+                    targetWrapInLayer = targetWrapInLayer,
+                    dryRun = false,
+                    startOffset = startOff
+                )
+            }
         } else {
             TextWrapEngine.updateOverflowFlag(layer.id, false)
             val wrapObstacles = if (!layer.ignoreTextWrap && layer.textWrapOptIn) collectLocalWrapObstacles(layer, boxLeft, contentTopY) else emptyList()
             if (layer.dropCapEnabled || wrapObstacles.isNotEmpty() || layer.hangingIndent > 0.5f) {
-                drawMagazineFlowText(
+                if (mat3dCfg != null) {
+                    MetalGlass3DEngine.drawVectorMaterial3DText(
+                        canvas = canvas,
+                        basePaint = fillPaint,
+                        strokePaint = strokePaint,
+                        cfg = mat3dCfg,
+                        boundsL = 0f,
+                        boundsT = 0f,
+                        boundsR = availW.toFloat(),
+                        boundsB = totalHeight.coerceAtLeast(lineHeight),
+                        textLength = rawText.length,
+                        hasShadow = layer.shadow.enabled,
+                        shadowBlur = layer.shadow.blurRadius,
+                        shadowDx = layer.shadow.offsetX,
+                        shadowDy = layer.shadow.offsetY,
+                        shadowColor = layer.shadow.color
+                    ) { passPaint, _ ->
+                        drawMagazineFlowText(
+                            canvas = canvas,
+                            layer = layer,
+                            rawText = rawText,
+                            fillPaint = passPaint,
+                            strokePaint = null,
+                            availW = availW.toFloat(),
+                            lineHeight = lineHeight,
+                            obstacles = wrapObstacles
+                        )
+                    }
+                } else {
+                    drawMagazineFlowText(
+                        canvas = canvas,
+                        layer = layer,
+                        rawText = rawText,
+                        fillPaint = scratch.textPaint2.apply { set(fillPaint) },
+                        strokePaint = strokePaint,
+                        availW = availW.toFloat(),
+                        lineHeight = lineHeight,
+                        obstacles = wrapObstacles
+                    )
+                }
+            } else if (mat3dCfg != null) {
+                val extraComplexWs = if (isComplexUnicodeScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
+                val shaderB = tempLayout.height.toFloat().coerceAtLeast(lineHeight)
+                MetalGlass3DEngine.drawVectorMaterial3DText(
                     canvas = canvas,
-                    layer = layer,
-                    rawText = rawText,
-                    fillPaint = scratch.textPaint2.apply { set(fillPaint) },
+                    basePaint = fillPaint,
                     strokePaint = strokePaint,
-                    availW = availW.toFloat(),
-                    lineHeight = lineHeight,
-                    obstacles = wrapObstacles
-                )
+                    cfg = mat3dCfg,
+                    boundsL = 0f,
+                    boundsT = 0f,
+                    boundsR = availW.toFloat(),
+                    boundsB = shaderB,
+                    textLength = rawText.length,
+                    hasShadow = layer.shadow.enabled,
+                    shadowBlur = layer.shadow.blurRadius,
+                    shadowDx = layer.shadow.offsetX,
+                    shadowDy = layer.shadow.offsetY,
+                    shadowColor = layer.shadow.color
+                ) { passPaint, _ ->
+                    fillLayout.paint.set(passPaint)
+                    drawStaticLayoutWithJustify(
+                        canvas, fillLayout, spannable, passPaint, availW.toFloat(), layer.alignment,
+                        extraComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
+                    )
+                }
             } else {
                 val extraComplexWs = if (isComplexUnicodeScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
                 if (strokePaint != null) {

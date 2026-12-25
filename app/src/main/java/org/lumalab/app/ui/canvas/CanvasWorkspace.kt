@@ -394,7 +394,7 @@ fun CanvasWorkspace(
     var zoomAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(project.projectId) {
-        snapshotFlow { (userZoom.coerceIn(1.0f, 16.0f) * 100f).roundToInt().coerceIn(100, 1600) }
+        snapshotFlow { (userZoom.coerceIn(1.0f, 8.0f) * 100f).roundToInt().coerceIn(100, 800) }
             .distinctUntilChanged()
             .collect { pct -> onZoomPercentChanged(pct) }
     }
@@ -402,7 +402,7 @@ fun CanvasWorkspace(
     LaunchedEffect(resetZoomTrigger) {
         if (resetZoomTrigger > 0) {
             zoomAnimJob?.cancel()
-            val startZ = userZoom.coerceIn(1.0f, 16.0f)
+            val startZ = userZoom.coerceIn(1.0f, 8.0f)
             val startPan = if (startZ <= 1.001f) Offset.Zero else userPan
             if (abs(startZ - 1f) < 0.01f && startPan.getDistance() < 1f) {
                 userZoom = 1.0f
@@ -412,7 +412,7 @@ fun CanvasWorkspace(
                     val anim = Animatable(0f)
                     anim.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) {
                         val t = value
-                        val nextZ = (startZ + (1.0f - startZ) * t).coerceIn(1.0f, 16.0f)
+                        val nextZ = (startZ + (1.0f - startZ) * t).coerceIn(1.0f, 8.0f)
                         userZoom = nextZ
                         userPan = if (nextZ <= 1.001f) Offset.Zero else Offset(startPan.x * (1f - t), startPan.y * (1f - t))
                     }
@@ -438,12 +438,12 @@ fun CanvasWorkspace(
     val currentCanvasH by rememberUpdatedState(project.canvasHeight)
     val currentLayers by rememberUpdatedState(project.layers)
     val currentSelectedLayerId by rememberUpdatedState(project.selectedLayerId)
-    val currentZoom by rememberUpdatedState(userZoom.coerceIn(1.0f, 16.0f))
+    val currentZoom by rememberUpdatedState(userZoom.coerceIn(1.0f, 8.0f))
     val currentPanOffset by rememberUpdatedState(if (userZoom <= 1.001f) Offset.Zero else userPan)
 
-    fun curTotalScale(): Float = currentBaseScale * currentZoom.coerceIn(1.0f, 16.0f)
+    fun curTotalScale(): Float = currentBaseScale * currentZoom.coerceIn(1.0f, 8.0f)
     fun curArtboardOrigin(): Offset {
-        val clampedZ = currentZoom.coerceIn(1.0f, 16.0f)
+        val clampedZ = currentZoom.coerceIn(1.0f, 8.0f)
         val ts = currentBaseScale * clampedZ
         val sw = currentCanvasW * ts
         val sh = currentCanvasH * ts
@@ -923,14 +923,14 @@ fun CanvasWorkspace(
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         val projNow = currentProject
         val bScale = currentBaseScale
-        val oldZoom = currentZoom.coerceIn(1.0f, 16.0f)
+        val oldZoom = currentZoom.coerceIn(1.0f, 8.0f)
         val safeFactor = if (zoomFactor.isFinite() && zoomFactor > 0.01f) zoomFactor.coerceIn(0.15f, 6f) else 1f
         val safePanX = if (panDelta.x.isFinite()) panDelta.x else 0f
         val safePanY = if (panDelta.y.isFinite()) panDelta.y else 0f
         val safeCentX = if (centroid.x.isFinite()) centroid.x else vpNow.width / 2f
         val safeCentY = if (centroid.y.isFinite()) centroid.y else vpNow.height / 2f
         val minZoom = 1.0f
-        val maxZoom = 16.0f
+        val maxZoom = 8.0f
         val newZoom = (oldZoom * safeFactor).coerceIn(minZoom, maxZoom)
         val ratio = if (oldZoom > 0.0001f) newZoom / oldZoom else 1f
         val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
@@ -956,11 +956,11 @@ fun CanvasWorkspace(
     }
 
     fun animateZoomTo(targetZoom: Float, focalScreen: Offset? = null) {
-        val clamped = targetZoom.coerceIn(1.0f, 16.0f)
+        val clamped = targetZoom.coerceIn(1.0f, 8.0f)
         val vpNow = currentViewport
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         zoomAnimJob?.cancel()
-        val startZ = currentZoom.coerceIn(1.0f, 16.0f)
+        val startZ = currentZoom.coerceIn(1.0f, 8.0f)
         val startPan = if (startZ <= 1.001f) Offset.Zero else currentPanOffset
         val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
         val focal = (focalScreen ?: vpCenter) - vpCenter
@@ -983,7 +983,7 @@ fun CanvasWorkspace(
             val anim = Animatable(0f)
             anim.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) {
                 val t = value
-                val nextZ = (startZ + (clamped - startZ) * t).coerceIn(1.0f, 16.0f)
+                val nextZ = (startZ + (clamped - startZ) * t).coerceIn(1.0f, 8.0f)
                 userZoom = nextZ
                 userPan = if (nextZ <= 1.001f) Offset.Zero else Offset(
                     x = startPan.x + (endPan.x - startPan.x) * t,

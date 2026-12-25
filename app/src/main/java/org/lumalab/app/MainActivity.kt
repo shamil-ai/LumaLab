@@ -1698,9 +1698,10 @@ private fun LumaLabExportAndErrorDialogs(
         ImageSizeDialog(
             currentWidth = project.canvasWidth,
             currentHeight = project.canvasHeight,
+            pageCount = project.resolvedPages().size,
             onDismiss = { vm.setDialogFlags(showCustomBgSizeDialog = false) },
-            onConfirm = { w, h, dontRecrop ->
-                vm.setCanvasSize(w, h, dontRecrop)
+            onConfirm = { w, h, dontRecrop, scopeMode, range ->
+                vm.setCanvasSize(w, h, dontRecrop, scopeMode, range)
                 vm.setDialogFlags(showCustomBgSizeDialog = false)
             }
         )

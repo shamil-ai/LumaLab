@@ -134,13 +134,13 @@ enum class Material3DType(
     ANTIQUE_BRASS("Antique Brass", Material3DCategory.METALS, 64f, 40f, 54f, 38f, 110f),
     CHROME_MIRROR("Mirror Chrome", Material3DCategory.METALS, 68f, 38f, 94f, 6f, 100f),
     SILVER_BRUSHED("Brushed Silver", Material3DCategory.METALS, 56f, 34f, 68f, 28f, 115f),
-    LIQUID_MERCURY("Liquid Mercury", Material3DCategory.METALS, 74f, 36f, 92f, 18f, 100f),
+    LIQUID_MERCURY("Liquid Silver", Material3DCategory.METALS, 74f, 36f, 92f, 18f, 100f),
     DARK_TITANIUM("Dark Titanium", Material3DCategory.METALS, 62f, 44f, 70f, 24f, 100f),
     ENGRAVED_SILVER("Engraved Silver", Material3DCategory.METALS, 74f, 46f, 62f, 32f, 105f),
     PIANO_BLACK_3D("Piano Black 3D", Material3DCategory.METALS, 66f, 48f, 96f, 5f, 100f),
     COPPER_BRONZE("Copper Bronze", Material3DCategory.METALS, 64f, 40f, 74f, 22f, 100f),
     ESPORTS_RED_CHROME("Esports Red Chrome", Material3DCategory.METALS, 76f, 56f, 90f, 10f, 100f),
-    ESPORTS_BLUE_CHROME("Esports Blue Chrome", Material3DCategory.METALS, 76f, 56f, 90f, 10f, 100f),
+    ESPORTS_BLUE_CHROME("Cyber Blue Chrome", Material3DCategory.METALS, 76f, 56f, 90f, 10f, 100f),
     PORCELAIN_GOLD_RIM("Porcelain Gold Rim", Material3DCategory.METALS, 68f, 40f, 84f, 8f, 100f),
 
     // 2. WOOD & BARK (6)
@@ -161,7 +161,7 @@ enum class Material3DType(
 
     // 4. STONE & MARBLE (7)
     STONE_GRANITE("Speckled Granite", Material3DCategory.STONE, 70f, 54f, 30f, 64f, 120f),
-    STONE_CLIFF_CARVED("Carved Cliff Stone", Material3DCategory.STONE, 76f, 62f, 18f, 78f, 115f),
+    STONE_CLIFF_CARVED("Stone Carved", Material3DCategory.STONE, 76f, 62f, 18f, 78f, 115f),
     MARBLE_WHITE_CARRARA("Carrara White Marble", Material3DCategory.STONE, 60f, 40f, 76f, 18f, 100f),
     MARBLE_BLACK_GOLD("Black & Gold Marble", Material3DCategory.STONE, 62f, 44f, 82f, 16f, 100f),
     ANCIENT_SANDSTONE("Ancient Sandstone", Material3DCategory.STONE, 68f, 56f, 14f, 70f, 115f),
@@ -169,7 +169,7 @@ enum class Material3DType(
     GOLD_VEIN_ROCK("Gold Vein Obsidian", Material3DCategory.STONE, 70f, 54f, 68f, 54f, 110f),
 
     // 5. LAVA, FIRE & RUST (5)
-    VOLCANIC_MAGMA_LAVA("Volcanic Magma Lava", Material3DCategory.FIRE_RUST, 70f, 54f, 54f, 72f, 115f),
+    VOLCANIC_MAGMA_LAVA("Cinema Fire/Lava", Material3DCategory.FIRE_RUST, 70f, 54f, 54f, 72f, 115f),
     BLAZING_FLAME("Blazing Inferno", Material3DCategory.FIRE_RUST, 64f, 36f, 76f, 58f, 110f),
     SCORCHED_IRON_EMBERS("Scorched Iron Embers", Material3DCategory.FIRE_RUST, 68f, 52f, 46f, 66f, 115f),
     RUSTED_METAL_BLOCK("Rusted Iron Block", Material3DCategory.FIRE_RUST, 66f, 56f, 22f, 78f, 125f),
@@ -189,9 +189,9 @@ enum class Material3DType(
     // 7. BALLOON, BUBBLE & CLAY (6)
     BALLOON_FOIL_PINK("Foil Balloon Pink", Material3DCategory.PUFFY_CARTOON, 84f, 26f, 94f, 12f, 100f),
     BALLOON_PASTEL_BUBBLE("Pastel Bubble 3D", Material3DCategory.PUFFY_CARTOON, 82f, 22f, 84f, 6f, 100f),
-    JELLY_GLOSSY_3D("Glossy Gummy Jelly", Material3DCategory.PUFFY_CARTOON, 80f, 28f, 96f, 4f, 100f),
+    JELLY_GLOSSY_3D("Glossy Candy", Material3DCategory.PUFFY_CARTOON, 80f, 28f, 96f, 4f, 100f),
     SOFT_3D_CLAY("Soft 3D Clay", Material3DCategory.PUFFY_CARTOON, 74f, 36f, 36f, 16f, 100f),
-    CARTOON_COMIC_3D("Cartoon Comic 3D", Material3DCategory.PUFFY_CARTOON, 72f, 52f, 64f, 8f, 100f),
+    CARTOON_COMIC_3D("3D Comic Pop", Material3DCategory.PUFFY_CARTOON, 72f, 52f, 64f, 8f, 100f),
     GLOSSY_GREEN_BUBBLE("Slime Green Bubble", Material3DCategory.PUFFY_CARTOON, 82f, 24f, 94f, 6f, 100f),
 
     // 8. CLOUD, FUR & FABRIC (6)
@@ -203,7 +203,7 @@ enum class Material3DType(
     KNITTED_WOOL("Warm Knitted Wool", Material3DCategory.CLOUD_FABRIC, 66f, 38f, 16f, 72f, 125f),
 
     // 9. NEON & CYBER (6)
-    NEON_CHROME_PINK_CYAN("Synthwave Neon Chrome", Material3DCategory.CYBER_NEON, 68f, 42f, 94f, 10f, 100f),
+    NEON_CHROME_PINK_CYAN("Neon Glow", Material3DCategory.CYBER_NEON, 68f, 42f, 94f, 10f, 100f),
     TECH_BLUE_METALLIC("Cyber Tech Metallic", Material3DCategory.CYBER_NEON, 72f, 48f, 88f, 18f, 110f),
     CARBON_FIBER_3D("3D Carbon Fiber", Material3DCategory.CYBER_NEON, 62f, 44f, 72f, 42f, 130f),
     HOLOGRAPHIC_FOIL("Holographic Rainbow Foil", Material3DCategory.CYBER_NEON, 64f, 36f, 96f, 14f, 115f),
@@ -211,7 +211,7 @@ enum class Material3DType(
     ACID_TOXIC_GLOW("Toxic Acid Glow", Material3DCategory.CYBER_NEON, 68f, 44f, 88f, 36f, 115f),
 
     // 10. PAPER & PLASTER (4)
-    MATTE_WHITE_EMBOSS("Matte Paper Emboss", Material3DCategory.PAPER_ARCH, 64f, 32f, 16f, 22f, 100f),
+    MATTE_WHITE_EMBOSS("Embossed Paper", Material3DCategory.PAPER_ARCH, 64f, 32f, 16f, 22f, 100f),
     BRUTALIST_CONCRETE("Brutalist Concrete", Material3DCategory.PAPER_ARCH, 68f, 58f, 14f, 66f, 115f),
     TERRACOTTA_BRICK("Terracotta Brick", Material3DCategory.PAPER_ARCH, 66f, 54f, 18f, 62f, 120f),
     CHALK_PASTEL_MATTE("Pastel Chalk Matte", Material3DCategory.PAPER_ARCH, 58f, 34f, 10f, 58f, 115f);
@@ -481,6 +481,34 @@ data class PhotoshopFilterConfig(
             it.filterType == PhotoshopFilterType.GLASS_3D_FROSTED_ICE ||
             it.filterType == PhotoshopFilterType.GLASS_3D_TINTED_GLOSS
     } || (material3d.enabled && material3d.material.usesBackdropRefraction())
+
+    fun resolveEffectiveMaterial3D(): Material3DConfig? {
+        if (material3d.enabled) return material3d
+        val entry = resolvedStack().lastOrNull { it.filterType.toMaterial3DType() != null } ?: return null
+        val mat = entry.filterType.toMaterial3DType() ?: return null
+        return Material3DConfig(
+            enabled = true,
+            material = mat,
+            bevelDepth = entry.param1,
+            extrusionDepth = (entry.param1 * 0.65f).coerceIn(0f, 100f),
+            glossShine = entry.param2,
+            textureScale = if (entry.scaleVal in 1f..100f) (entry.scaleVal / 36f * 100f).coerceIn(25f, 300f) else mat.defaultScale,
+            surfaceRoughness = entry.param4,
+            lightAngle = entry.angleDeg,
+            tintHueShift = 0f,
+            preserveImageDetail = 22f
+        )
+    }
+
+    fun isPureVectorMaterial3D(): Boolean {
+        if (liquifyOps.isNotEmpty() || brushMaskEnabled) return false
+        val mat = resolveEffectiveMaterial3D() ?: return false
+        if (!mat.enabled) return false
+        return resolvedStack().none {
+            it.filterType.category != FilterCategory.METAL_GLASS_3D &&
+                it.filterType != PhotoshopFilterType.MATERIAL_3D
+        }
+    }
 
     fun withMaterial3D(mat: Material3DType?): PhotoshopFilterConfig {
         if (mat == null) {
@@ -1417,7 +1445,7 @@ data class TextLayer(
     val isUnderline: Boolean = false,
     val isStrikethrough: Boolean = false,
     val alignment: TextAlignMode = TextAlignMode.CENTER,
-    val verticalAlignment: TextVerticalAlign = TextVerticalAlign.MIDDLE,
+    val verticalAlignment: TextVerticalAlign = TextVerticalAlign.TOP,
     val textDirection: TextDirectionMode = TextDirectionMode.AUTO,
     val isVerticalText: Boolean = false,
     val kerningMode: KerningMode = KerningMode.METRICS,
@@ -1641,10 +1669,10 @@ data class ImageLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
-    val textWrapMarginL: Float = -1f,
-    val textWrapMarginR: Float = -1f,
-    val textWrapMarginT: Float = -1f,
-    val textWrapMarginB: Float = -1f,
+    val textWrapMarginL: Float = -999f,
+    val textWrapMarginR: Float = -999f,
+    val textWrapMarginT: Float = -999f,
+    val textWrapMarginB: Float = -999f,
     val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
     val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
@@ -1730,10 +1758,10 @@ data class ShapeLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
-    val textWrapMarginL: Float = -1f,
-    val textWrapMarginR: Float = -1f,
-    val textWrapMarginT: Float = -1f,
-    val textWrapMarginB: Float = -1f,
+    val textWrapMarginL: Float = -999f,
+    val textWrapMarginR: Float = -999f,
+    val textWrapMarginT: Float = -999f,
+    val textWrapMarginB: Float = -999f,
     val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
     val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
@@ -1842,10 +1870,10 @@ data class DrawingLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
-    val textWrapMarginL: Float = -1f,
-    val textWrapMarginR: Float = -1f,
-    val textWrapMarginT: Float = -1f,
-    val textWrapMarginB: Float = -1f,
+    val textWrapMarginL: Float = -999f,
+    val textWrapMarginR: Float = -999f,
+    val textWrapMarginT: Float = -999f,
+    val textWrapMarginB: Float = -999f,
     val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
     val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
@@ -1961,10 +1989,10 @@ data class BezierLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
-    val textWrapMarginL: Float = -1f,
-    val textWrapMarginR: Float = -1f,
-    val textWrapMarginT: Float = -1f,
-    val textWrapMarginB: Float = -1f,
+    val textWrapMarginL: Float = -999f,
+    val textWrapMarginR: Float = -999f,
+    val textWrapMarginT: Float = -999f,
+    val textWrapMarginB: Float = -999f,
     val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
     val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
@@ -2068,10 +2096,10 @@ data class ArrowLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
-    val textWrapMarginL: Float = -1f,
-    val textWrapMarginR: Float = -1f,
-    val textWrapMarginT: Float = -1f,
-    val textWrapMarginB: Float = -1f,
+    val textWrapMarginL: Float = -999f,
+    val textWrapMarginR: Float = -999f,
+    val textWrapMarginT: Float = -999f,
+    val textWrapMarginB: Float = -999f,
     val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
     val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
@@ -2158,10 +2186,10 @@ data class VectorLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
-    val textWrapMarginL: Float = -1f,
-    val textWrapMarginR: Float = -1f,
-    val textWrapMarginT: Float = -1f,
-    val textWrapMarginB: Float = -1f,
+    val textWrapMarginL: Float = -999f,
+    val textWrapMarginR: Float = -999f,
+    val textWrapMarginT: Float = -999f,
+    val textWrapMarginB: Float = -999f,
     val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
     val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),

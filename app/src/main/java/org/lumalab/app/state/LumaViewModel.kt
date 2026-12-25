@@ -873,7 +873,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateZoomPercent(pct: Int) {
-        _zoomPercentFlow.value = pct.coerceIn(100, 1600)
+        _zoomPercentFlow.value = pct.coerceIn(100, 800)
     }
 
     fun toggleGrid() {
@@ -1787,9 +1787,42 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun defaultNewTextColor(bg: CanvasBackground): Int {
+        val lum = when (bg) {
+            is CanvasBackground.SolidColor -> android.graphics.Color.luminance(bg.color)
+            is CanvasBackground.Gradient -> {
+                val stops = bg.config.resolvedStops()
+                if (stops.isEmpty()) 0.5f
+                else stops.map { android.graphics.Color.luminance(it.color) }.average().toFloat()
+            }
+            is CanvasBackground.Transparent -> 1.0f
+            is CanvasBackground.Image -> {
+                val bmp = BitmapUtils.getCachedBitmap(bg.imagePath, 64, allowSyncDecode = true)
+                if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                    var sum = 0f
+                    var cnt = 0
+                    val stepX = (bmp.width / 5).coerceAtLeast(1)
+                    val stepY = (bmp.height / 5).coerceAtLeast(1)
+                    for (py in 0 until bmp.height step stepY) {
+                        for (px in 0 until bmp.width step stepX) {
+                            sum += android.graphics.Color.luminance(bmp.getPixel(px, py))
+                            cnt++
+                        }
+                    }
+                    if (cnt > 0) sum / cnt else 0.5f
+                } else {
+                    if (bg.imagePath.contains("new_project_cover", ignoreCase = true)) 0.15f else 0.5f
+                }
+            }
+        }
+        return if (lum < 0.35f) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+    }
+
     fun addTextLayer(initialText: String = "New Text", openEditor: Boolean = true, withHighContrastShadow: Boolean = false) {
-        val cw = _project.value.canvasWidth.toFloat()
-        val ch = _project.value.canvasHeight.toFloat()
+        val stateNow = _project.value
+        val cw = stateNow.canvasWidth.toFloat()
+        val ch = stateNow.canvasHeight.toFloat()
+        val defaultCol = defaultNewTextColor(stateNow.background)
         val draftLayer = TextLayer(
             name = initialText.lineSequence().firstOrNull()?.take(18) ?: "Text ${countLayersOfType<TextLayer>() + 1}",
             x = cw / 2f,
@@ -1798,9 +1831,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             height = 120f,
             text = initialText,
             fontSize = (minOf(cw, ch) * 0.085f).coerceIn(48f, 140f),
-            color = 0xFFFFFFFF.toInt(),
+            color = defaultCol,
+            verticalAlignment = TextVerticalAlign.TOP,
             shadow = if (withHighContrastShadow) {
-                ShadowConfig(enabled = true, blurRadius = 8f, offsetX = 0f, offsetY = 2f, color = 0xBB000000.toInt())
+                val shadowCol = if (defaultCol == 0xFF000000.toInt()) 0x55FFFFFF.toInt() else 0xBB000000.toInt()
+                ShadowConfig(enabled = true, blurRadius = 8f, offsetX = 0f, offsetY = 2f, color = shadowCol)
             } else {
                 ShadowConfig()
             }
@@ -2259,128 +2294,150 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         commitProjectChange { it.copy(background = bg) }
     }
 
-    fun setCanvasSize(newWidth: Int, newHeight: Int, dontRecrop: Boolean = false) {
+    private fun resizePageState(page: PageState, w: Int, h: Int, dontRecrop: Boolean): PageState {
+        val oldW = page.canvasWidth.coerceAtLeast(1).toFloat()
+        val oldH = page.canvasHeight.coerceAtLeast(1).toFloat()
+        if (oldW.roundToInt() == w && oldH.roundToInt() == h) return page
+        return if (dontRecrop) {
+            val dx = (w - oldW) / 2f
+            val dy = (h - oldH) / 2f
+            page.copy(
+                canvasWidth = w,
+                canvasHeight = h,
+                layers = page.layers.map { l -> l.withTransform(x = l.x + dx, y = l.y + dy) }
+            )
+        } else {
+            val sx = w.toFloat() / oldW
+            val sy = h.toFloat() / oldH
+            val uScale = minOf(sx, sy).coerceIn(0.05f, 20f)
+            fun scaleShadow(sh: ShadowConfig) = sh.copy(
+                blurRadius = sh.blurRadius * uScale,
+                offsetX = sh.offsetX * uScale,
+                offsetY = sh.offsetY * uScale
+            )
+            fun scaleStroke(st: StrokeConfig) = st.copy(width = st.width * uScale)
+
+            page.copy(
+                canvasWidth = w,
+                canvasHeight = h,
+                layers = page.layers.map { l ->
+                    val nx = l.x * sx
+                    val ny = l.y * sy
+                    when (l) {
+                        is TextLayer -> {
+                            val nextFs = (l.fontSize * uScale).coerceAtLeast(6f)
+                            val rawW = (l.width * uScale).coerceAtLeast(48f)
+                            val scaled = l.copy(
+                                x = nx,
+                                y = ny,
+                                fontSize = nextFs,
+                                width = rawW,
+                                paddingH = l.paddingH * uScale,
+                                paddingV = l.paddingV * uScale,
+                                paddingLeft = l.paddingLeft * uScale,
+                                paddingRight = l.paddingRight * uScale,
+                                paddingTop = l.paddingTop * uScale,
+                                paddingBottom = l.paddingBottom * uScale,
+                                textBgRadius = l.textBgRadius * uScale,
+                                stroke = scaleStroke(l.stroke),
+                                shadow = scaleShadow(l.shadow),
+                                innerShadow = scaleShadow(l.innerShadow)
+                            )
+                            val safeW = maxOf(rawW, CanvasRenderer.measureMinWordWidth(scaled))
+                            val withW = scaled.copy(width = safeW)
+                            withW.copy(height = CanvasRenderer.measureTextLayerHeight(withW))
+                        }
+                        is ImageLayer -> l.copy(
+                            x = nx,
+                            y = ny,
+                            width = (l.width * uScale).coerceAtLeast(8f),
+                            height = (l.height * uScale).coerceAtLeast(8f),
+                            cornerRadius = l.cornerRadius * uScale,
+                            stroke = scaleStroke(l.stroke),
+                            shadow = scaleShadow(l.shadow),
+                            innerShadow = scaleShadow(l.innerShadow)
+                        )
+                        is ShapeLayer -> l.copy(
+                            x = nx,
+                            y = ny,
+                            width = (l.width * uScale).coerceAtLeast(8f),
+                            height = (l.height * uScale).coerceAtLeast(8f),
+                            cornerRadius = l.cornerRadius * uScale,
+                            stroke = scaleStroke(l.stroke),
+                            shadow = scaleShadow(l.shadow),
+                            innerShadow = scaleShadow(l.innerShadow)
+                        )
+                        is DrawingLayer -> l.copy(
+                            x = nx,
+                            y = ny,
+                            width = (l.width * sx).coerceAtLeast(8f),
+                            height = (l.height * sy).coerceAtLeast(8f),
+                            strokes = l.strokes.map { ds ->
+                                ds.copy(
+                                    width = ds.width * uScale,
+                                    neonRadius = ds.neonRadius * uScale,
+                                    points = ds.points.map { pt -> StrokePoint(pt.x * sx, pt.y * sy) }
+                                )
+                            },
+                            stroke = scaleStroke(l.stroke),
+                            shadow = scaleShadow(l.shadow)
+                        )
+                        is ArrowLayer -> l.copy(
+                            x = nx,
+                            y = ny,
+                            width = (l.width * uScale).coerceAtLeast(8f),
+                            height = (l.height * uScale).coerceAtLeast(8f),
+                            headSize = l.headSize * uScale,
+                            shaftThickness = l.shaftThickness * uScale,
+                            stroke = scaleStroke(l.stroke),
+                            shadow = scaleShadow(l.shadow)
+                        )
+                        is BezierLayer -> l.copy(
+                            x = nx,
+                            y = ny,
+                            width = (l.width * uScale).coerceAtLeast(8f),
+                            height = (l.height * uScale).coerceAtLeast(8f),
+                            pathTextSize = l.pathTextSize * uScale,
+                            stroke = scaleStroke(l.stroke),
+                            shadow = scaleShadow(l.shadow)
+                        )
+                        is VectorLayer -> l.copy(
+                            x = nx,
+                            y = ny,
+                            width = (l.width * uScale).coerceAtLeast(8f),
+                            height = (l.height * uScale).coerceAtLeast(8f),
+                            stroke = scaleStroke(l.stroke),
+                            shadow = scaleShadow(l.shadow)
+                        )
+                        else -> l.withTransform(x = nx, y = ny)
+                    }
+                }
+            )
+        }
+    }
+
+    fun setCanvasSize(
+        newWidth: Int,
+        newHeight: Int,
+        dontRecrop: Boolean = false,
+        pageScope: ExportPageScope = ExportPageScope.CURRENT_PAGE,
+        customRange: String = ""
+    ) {
         val w = newWidth.coerceIn(64, 4096)
         val h = newHeight.coerceIn(64, 4096)
         commitProjectChange { state ->
-            val oldW = state.canvasWidth.coerceAtLeast(1).toFloat()
-            val oldH = state.canvasHeight.coerceAtLeast(1).toFloat()
-            if (dontRecrop) {
-                val dx = (w - oldW) / 2f
-                val dy = (h - oldH) / 2f
-                state.copy(
-                    canvasWidth = w,
-                    canvasHeight = h,
-                    layers = state.layers.map { l -> l.withTransform(x = l.x + dx, y = l.y + dy) }
-                )
-            } else {
-                val sx = w.toFloat() / oldW
-                val sy = h.toFloat() / oldH
-                val uScale = minOf(sx, sy).coerceIn(0.05f, 20f)
-                fun scaleShadow(sh: ShadowConfig) = sh.copy(
-                    blurRadius = sh.blurRadius * uScale,
-                    offsetX = sh.offsetX * uScale,
-                    offsetY = sh.offsetY * uScale
-                )
-                fun scaleStroke(st: StrokeConfig) = st.copy(width = st.width * uScale)
-
-                state.copy(
-                    canvasWidth = w,
-                    canvasHeight = h,
-                    layers = state.layers.map { l ->
-                        val nx = l.x * sx
-                        val ny = l.y * sy
-                        when (l) {
-                            is TextLayer -> {
-                                val nextFs = (l.fontSize * uScale).coerceAtLeast(6f)
-                                val rawW = (l.width * uScale).coerceAtLeast(48f)
-                                val scaled = l.copy(
-                                    x = nx,
-                                    y = ny,
-                                    fontSize = nextFs,
-                                    width = rawW,
-                                    paddingH = l.paddingH * uScale,
-                                    paddingV = l.paddingV * uScale,
-                                    paddingLeft = l.paddingLeft * uScale,
-                                    paddingRight = l.paddingRight * uScale,
-                                    paddingTop = l.paddingTop * uScale,
-                                    paddingBottom = l.paddingBottom * uScale,
-                                    textBgRadius = l.textBgRadius * uScale,
-                                    stroke = scaleStroke(l.stroke),
-                                    shadow = scaleShadow(l.shadow),
-                                    innerShadow = scaleShadow(l.innerShadow)
-                                )
-                                val safeW = maxOf(rawW, CanvasRenderer.measureMinWordWidth(scaled))
-                                val withW = scaled.copy(width = safeW)
-                                withW.copy(height = CanvasRenderer.measureTextLayerHeight(withW))
-                            }
-                            is ImageLayer -> l.copy(
-                                x = nx,
-                                y = ny,
-                                width = (l.width * uScale).coerceAtLeast(8f),
-                                height = (l.height * uScale).coerceAtLeast(8f),
-                                cornerRadius = l.cornerRadius * uScale,
-                                stroke = scaleStroke(l.stroke),
-                                shadow = scaleShadow(l.shadow),
-                                innerShadow = scaleShadow(l.innerShadow)
-                            )
-                            is ShapeLayer -> l.copy(
-                                x = nx,
-                                y = ny,
-                                width = (l.width * uScale).coerceAtLeast(8f),
-                                height = (l.height * uScale).coerceAtLeast(8f),
-                                cornerRadius = l.cornerRadius * uScale,
-                                stroke = scaleStroke(l.stroke),
-                                shadow = scaleShadow(l.shadow),
-                                innerShadow = scaleShadow(l.innerShadow)
-                            )
-                            is DrawingLayer -> l.copy(
-                                x = nx,
-                                y = ny,
-                                width = (l.width * sx).coerceAtLeast(8f),
-                                height = (l.height * sy).coerceAtLeast(8f),
-                                strokes = l.strokes.map { ds ->
-                                    ds.copy(
-                                        width = ds.width * uScale,
-                                        neonRadius = ds.neonRadius * uScale,
-                                        points = ds.points.map { pt -> StrokePoint(pt.x * sx, pt.y * sy) }
-                                    )
-                                },
-                                stroke = scaleStroke(l.stroke),
-                                shadow = scaleShadow(l.shadow)
-                            )
-                            is ArrowLayer -> l.copy(
-                                x = nx,
-                                y = ny,
-                                width = (l.width * uScale).coerceAtLeast(8f),
-                                height = (l.height * uScale).coerceAtLeast(8f),
-                                headSize = l.headSize * uScale,
-                                shaftThickness = l.shaftThickness * uScale,
-                                stroke = scaleStroke(l.stroke),
-                                shadow = scaleShadow(l.shadow)
-                            )
-                            is BezierLayer -> l.copy(
-                                x = nx,
-                                y = ny,
-                                width = (l.width * uScale).coerceAtLeast(8f),
-                                height = (l.height * uScale).coerceAtLeast(8f),
-                                pathTextSize = l.pathTextSize * uScale,
-                                stroke = scaleStroke(l.stroke),
-                                shadow = scaleShadow(l.shadow)
-                            )
-                            is VectorLayer -> l.copy(
-                                x = nx,
-                                y = ny,
-                                width = (l.width * uScale).coerceAtLeast(8f),
-                                height = (l.height * uScale).coerceAtLeast(8f),
-                                stroke = scaleStroke(l.stroke),
-                                shadow = scaleShadow(l.shadow)
-                            )
-                            else -> l.withTransform(x = nx, y = ny)
-                        }
-                    }
-                )
+            val pages = state.resolvedPages()
+            val targetIndices = ExportManager.parsePageIndices(
+                totalPages = pages.size,
+                currentIdx = state.currentPageIndex,
+                scope = pageScope,
+                customRange = customRange
+            ).toSet()
+            val nextPages = pages.mapIndexed { idx, p ->
+                if (idx in targetIndices) resizePageState(p, w, h, dontRecrop) else p
             }
+            val synced = applyPagesAndSelect(state, nextPages, state.currentPageIndex)
+            if (state.pages.isEmpty() && nextPages.size <= 1) synced.copy(pages = emptyList()) else synced
         }
     }
 
@@ -2619,7 +2676,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             areaHeight = fh,
             text = "Tap Edit to type or paste your paragraph...",
             fontSize = (minOf(cw, ch) * 0.045f).coerceIn(24f, 64f),
-            color = 0xFFFFFFFF.toInt(),
+            color = defaultNewTextColor(state.background),
             isBold = false,
             alignment = TextAlignMode.LEFT,
             verticalAlignment = TextVerticalAlign.TOP,
@@ -2659,21 +2716,64 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             val selOrder = if (sel.flowGroupId != null) sel.flowOrder else 1
             val cw = state.canvasWidth.toFloat()
             val ch = state.canvasHeight.toFloat()
-            val fw = (sel.width * kotlin.math.abs(sel.scaleX)).coerceIn(180f, cw * 0.48f)
-            val curH = if (sel.areaHeight > 0f) sel.areaHeight else CanvasRenderer.measureTextLayerHeight(sel).coerceIn(160f, ch * 0.48f)
-            val candX = sel.x + fw + 28f
-            val newX = if (candX + fw * 0.5f <= cw - 16f) candX else (sel.x - fw - 28f).coerceAtLeast(fw * 0.5f + 16f)
-            val newY = if (candX + fw * 0.5f <= cw - 16f || sel.x - fw - 28f >= fw * 0.5f + 16f) sel.y
-            else (sel.y + curH + 28f).coerceAtMost(ch - curH * 0.5f - 16f)
+            val selW = (sel.width * kotlin.math.abs(sel.scaleX)).coerceAtLeast(140f)
+            val curH = (if (sel.areaHeight > 0f) sel.areaHeight else CanvasRenderer.measureTextLayerHeight(sel))
+                .coerceIn(140f, ch * 0.72f)
+            val gap = 24f
+            val canPlaceRight = sel.x + selW * 0.5f + gap + selW <= cw - 12f
+            val canPlaceLeft = sel.x - selW * 0.5f - gap - selW >= 12f
+            val canPlaceBelow = sel.y + curH * 0.5f + gap + curH <= ch - 12f
+            val canPlaceAbove = sel.y - curH * 0.5f - gap - curH >= 12f
+
+            var box1X = sel.x
+            var box1Y = sel.y
+            var box1W = selW
+            var box2W = selW
+            val box2X: Float
+            val box2Y: Float
+
+            when {
+                canPlaceRight -> {
+                    box2X = sel.x + selW * 0.5f + gap + box2W * 0.5f
+                    box2Y = sel.y
+                }
+                canPlaceLeft -> {
+                    box2X = sel.x - selW * 0.5f - gap - box2W * 0.5f
+                    box2Y = sel.y
+                }
+                canPlaceBelow -> {
+                    box2X = sel.x
+                    box2Y = sel.y + curH * 0.5f + gap + curH * 0.5f
+                }
+                canPlaceAbove -> {
+                    box2X = sel.x
+                    box2Y = sel.y - curH * 0.5f - gap - curH * 0.5f
+                }
+                else -> {
+                    // Split wide/tall box into clean non-overlapping side-by-side columns
+                    val colW = ((cw - 48f - gap) * 0.5f).coerceAtLeast(160f)
+                    box1W = colW
+                    box2W = colW
+                    box1X = 24f + colW * 0.5f
+                    box2X = cw - 24f - colW * 0.5f
+                    val clampedY = sel.y.coerceIn(curH * 0.5f + 16f, (ch - curH * 0.5f - 16f).coerceAtLeast(curH * 0.5f + 16f))
+                    box1Y = clampedY
+                    box2Y = clampedY
+                }
+            }
+
             val nextOrder = maxOrder + 1
             val box2 = sel.copy(
                 id = java.util.UUID.randomUUID().toString(),
                 name = "Text Box $nextOrder",
-                x = newX.coerceIn(fw * 0.5f + 8f, (cw - fw * 0.5f - 8f).coerceAtLeast(fw * 0.5f + 8f)),
-                y = newY.coerceIn(curH * 0.5f + 8f, (ch - curH * 0.5f - 8f).coerceAtLeast(curH * 0.5f + 8f)),
-                width = fw,
+                x = box2X.coerceIn(box2W * 0.5f + 8f, (cw - box2W * 0.5f - 8f).coerceAtLeast(box2W * 0.5f + 8f)),
+                y = box2Y.coerceIn(curH * 0.5f + 8f, (ch - curH * 0.5f - 8f).coerceAtLeast(curH * 0.5f + 8f)),
+                width = box2W,
                 height = curH,
+                scaleX = 1f,
+                scaleY = 1f,
                 areaHeight = curH,
+                verticalAlignment = TextVerticalAlign.TOP,
                 textBgColor = null,
                 textBgGradient = null,
                 flowGroupId = fgid,
@@ -2683,7 +2783,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 val updated = st.layers.map { l ->
                     if (l.id == sel.id && l is TextLayer) {
                         val nextArea = if (l.areaHeight > 0f) l.areaHeight else curH
-                        l.copy(flowGroupId = fgid, flowOrder = selOrder, areaHeight = nextArea, height = nextArea)
+                        l.copy(
+                            x = box1X,
+                            y = box1Y,
+                            width = box1W,
+                            scaleX = 1f,
+                            scaleY = 1f,
+                            flowGroupId = fgid,
+                            flowOrder = selOrder,
+                            areaHeight = nextArea,
+                            height = nextArea,
+                            verticalAlignment = TextVerticalAlign.TOP
+                        )
                     } else l
                 } + box2
                 st.copy(layers = updated, selectedLayerId = sel.id)

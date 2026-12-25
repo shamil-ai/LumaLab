@@ -3082,11 +3082,14 @@ private val ImageSizePresets = listOf(
 fun ImageSizeDialog(
     currentWidth: Int,
     currentHeight: Int,
+    pageCount: Int = 1,
     onDismiss: () -> Unit,
-    onConfirm: (widthPx: Int, heightPx: Int, dontRecrop: Boolean) -> Unit
+    onConfirm: (widthPx: Int, heightPx: Int, dontRecrop: Boolean, pageScope: ExportPageScope, customRange: String) -> Unit
 ) {
     var selectedUnit by remember { mutableStateOf(ImageSizeUnit.PIXEL) }
     var showUnitMenu by remember { mutableStateOf(false) }
+    var pageScope by remember { mutableStateOf(ExportPageScope.CURRENT_PAGE) }
+    var customRange by remember(pageCount) { mutableStateOf("1-${pageCount.coerceAtLeast(1)}") }
 
     var selectedPreset by remember {
         mutableStateOf(
@@ -3338,12 +3341,44 @@ fun ImageSizeDialog(
                             )
                         }
 
+                        if (pageCount > 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Page Scope ($pageCount pages)", color = LumaColors.TextSecondary, fontSize = 11.5.sp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        ExportPageScope.CURRENT_PAGE to "Current",
+                                        ExportPageScope.ALL_PAGES to "All",
+                                        ExportPageScope.CUSTOM_RANGE to "Range"
+                                    ).forEach { (sc, lbl) ->
+                                        PixelLabFlatButton(
+                                            text = lbl,
+                                            active = pageScope == sc,
+                                            modifier = Modifier.weight(1f),
+                                            icon = LumaLabIcons.PagesIcon
+                                        ) { pageScope = sc }
+                                    }
+                                }
+                                if (pageScope == ExportPageScope.CUSTOM_RANGE) {
+                                    PixelLabUnderlinedField(
+                                        value = customRange,
+                                        onValueChange = { customRange = it },
+                                        label = "Page Range (e.g. 1-2 or 1,3)",
+                                        keyboardType = KeyboardType.Text,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+
                         PixelLabToggleRow("Don't re-crop", dontRecrop) { dontRecrop = it }
                     }
 
                     PixelLabDialogActions(
                         onCancel = onDismiss,
-                        onOk = { onConfirm(safeW, safeH, dontRecrop) }
+                        onOk = { onConfirm(safeW, safeH, dontRecrop, pageScope, customRange) }
                     )
                 }
             }

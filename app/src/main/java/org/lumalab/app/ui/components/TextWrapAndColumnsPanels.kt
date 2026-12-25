@@ -299,12 +299,12 @@ fun DualObjectTextWrapPanel(
                 }
             }
 
-            // Distance: 1 slider (0-60px) + 🔗 (L/R/T/B)
+            // Distance: 1 slider (-20..60px) + 🔗 (L/R/T/B)
             LinkedSliderWithSideChips(
                 label = "Distance",
                 sideLabels = listOf("L", "R", "T", "B"),
                 values = effM,
-                valueRange = 0f..60f,
+                valueRange = -20f..60f,
                 unitSuffix = "px",
                 resetValue = 16f,
                 isLinked = isLinked,
@@ -422,10 +422,12 @@ fun TextColumnsDrawerContent(
                                 .border(1.dp, if (active) Color.White else Color(0xFF333333), RoundedCornerShape(5.dp))
                                 .clickable {
                                     onUpdateText(true) { l ->
-                                        val nextAreaH = if (cols > 1 && l.areaHeight <= 0f) {
-                                            maxOf(CanvasRenderer.measureTextLayerHeight(l) / cols * 1.35f, l.fontSize * 3f)
-                                        } else l.areaHeight
-                                        val u = l.copy(columnCount = cols, areaHeight = nextAreaH)
+                                        val nextAreaH = if (cols > 1) 0f else l.areaHeight
+                                        val u = l.copy(
+                                            columnCount = cols,
+                                            areaHeight = nextAreaH,
+                                            verticalAlignment = TextVerticalAlign.TOP
+                                        )
                                         u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                                     }
                                 }
@@ -486,6 +488,17 @@ fun TextColumnsDrawerContent(
                 ) {
                     PixelLabFlatButton("+ Link Box", false, icon = LumaLabIcons.Add) {
                         onAddLinkedTextBox()
+                    }
+                    PixelLabFlatButton("Auto-Expand", layer.areaHeight <= 0f) {
+                        onUpdateText(true) { l ->
+                            if (l.areaHeight <= 0f) {
+                                val hNow = CanvasRenderer.measureTextLayerHeight(l)
+                                l.copy(areaHeight = hNow, height = hNow, verticalAlignment = TextVerticalAlign.TOP)
+                            } else {
+                                val u = l.copy(areaHeight = 0f, verticalAlignment = TextVerticalAlign.TOP)
+                                u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                            }
+                        }
                     }
                     if (!layer.flowGroupId.isNullOrBlank()) {
                         PixelLabFlatButton("Unlink", false) { onUnlinkTextBox() }

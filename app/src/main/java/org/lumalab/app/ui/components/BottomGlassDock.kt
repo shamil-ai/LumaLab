@@ -1771,7 +1771,6 @@ private fun TextToolsStrip(
     ) {
         if (selectedText == null) {
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
-            ToolStripVectorButton("text frame", ProStudioIcons.TextWrapIn, false, onClick = onOpenTextFrame)
         } else {
             if (selectedText.parentGroupId != null) {
                 ToolStripVectorButton("parent grp", LumaLabIcons.GroupWorkspaces, false) {
@@ -1812,9 +1811,7 @@ private fun TextToolsStrip(
             ToolStripButton("3d text", R.drawable.pl_controls_3d, activeTool == ToolKey.TEXT_3D_DEPTH || selectedText.is3dTextEnabled) { onToggleTool(ToolKey.TEXT_3D_DEPTH) }
             ToolStripButton("3d shadow", R.drawable.pl_shadow_3d, activeTool == ToolKey.TEXT_3D_SHADOW || selectedText.shadow3dEnabled) { onToggleTool(ToolKey.TEXT_3D_SHADOW) }
             ToolStripButton("reflection", R.drawable.pl_controls_reflection, activeTool == ToolKey.TEXT_REFLECTION || selectedText.reflectionEnabled) { onToggleTool(ToolKey.TEXT_REFLECTION) }
-            ToolStripVectorButton("text wrap", ProStudioIcons.TextWrapOut, activeTool == ToolKey.TEXT_WRAP || selectedText.wrapOutActive) { onToggleTool(ToolKey.TEXT_WRAP) }
             ToolStripVectorButton("columns", LumaLabIcons.PagesIcon, activeTool == ToolKey.TEXT_COLUMNS || selectedText.columnCount > 1 || !selectedText.flowGroupId.isNullOrBlank()) { onToggleTool(ToolKey.TEXT_COLUMNS) }
-            ToolStripVectorButton("text frame", ProStudioIcons.TextWrapIn, false, onClick = onOpenTextFrame)
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         }
     }
@@ -2400,10 +2397,8 @@ private fun ToolParameterContent(
             val flowLive by (liveTransformFlow?.collectAsState() ?: remember { mutableStateOf(null) })
             val live = (flowLive ?: liveTransform)?.takeIf { it.layerId == textLayer.id }
             val effFs = live?.pendingTextFontSize ?: textLayer.fontSize
-            val isSliderIdle = live == null
-            val maxSliderFs = remember(textLayer.id, isSliderIdle) { maxOf(1000f, textLayer.fontSize * 1.5f) }
-            PixelLabSlider("size", effFs.coerceIn(6f, maxSliderFs), 6f..maxSliderFs, "${effFs.roundToInt()}", nudgeStep = 1f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { nextFsRaw ->
-                val nextFs = nextFsRaw.coerceAtLeast(6f)
+            PixelLabSlider("size", effFs.coerceIn(8f, 350f), 8f..350f, "${effFs.roundToInt()}", nudgeStep = 1f, allowUnboundedInput = true, onValueChangeFinished = onCommitLiveTransform) { nextFsRaw ->
+                val nextFs = if (nextFsRaw in 8f..350f) nextFsRaw.roundToInt().toFloat() else nextFsRaw.coerceAtLeast(8f)
                 val ratio = if (textLayer.fontSize > 1f) nextFs / textLayer.fontSize else 1f
                 val nextSx = CanvasRenderer.clampSignedScale(textLayer.scaleX * ratio)
                 val nextSy = CanvasRenderer.clampSignedScale(textLayer.scaleY * ratio)
@@ -7683,17 +7678,22 @@ private fun QuickMetalGlassPresetBar(
             }
             if (onSelectMaterial != null) {
                 listOf(
-                    Material3DType.GOLD_24K to "24K Gold",
-                    Material3DType.CHROME_MIRROR to "Chrome",
-                    Material3DType.WOOD_NATURAL_OAK to "Oak Wood",
-                    Material3DType.LEAF_TROPICAL_GREEN to "Leaf",
-                    Material3DType.VOLCANIC_MAGMA_LAVA to "Lava",
-                    Material3DType.MARBLE_BLACK_GOLD to "Black Marble",
-                    Material3DType.BALLOON_FOIL_PINK to "Foil Balloon",
-                    Material3DType.FLUFFY_SKY_CLOUD to "Sky Cloud",
-                    Material3DType.PLUSH_PURPLE_FUR to "Plush Fur",
-                    Material3DType.NEON_CHROME_PINK_CYAN to "Neon Chrome",
-                    Material3DType.GLASS_3D_PRISM to "Holo Glass"
+                    Material3DType.GOLD_24K to "24K Luxury Gold",
+                    Material3DType.GOLD_ROYAL_BEVEL to "Royal Bevel Gold",
+                    Material3DType.GOLD_GLITTER to "Glitter Gold",
+                    Material3DType.GOLD_MOLTEN to "Molten Gold",
+                    Material3DType.ROSE_GOLD to "Rose Gold",
+                    Material3DType.CHROME_MIRROR to "Mirror Chrome",
+                    Material3DType.LIQUID_MERCURY to "Liquid Silver",
+                    Material3DType.ESPORTS_RED_CHROME to "Esports Red Chrome",
+                    Material3DType.ESPORTS_BLUE_CHROME to "Cyber Blue Chrome",
+                    Material3DType.CARTOON_COMIC_3D to "3D Comic Pop",
+                    Material3DType.VOLCANIC_MAGMA_LAVA to "Cinema Fire/Lava",
+                    Material3DType.NEON_CHROME_PINK_CYAN to "Neon Glow",
+                    Material3DType.JELLY_GLOSSY_3D to "Glossy Candy",
+                    Material3DType.MATTE_WHITE_EMBOSS to "Embossed Paper",
+                    Material3DType.STONE_CLIFF_CARVED to "Stone Carved",
+                    Material3DType.ANTIQUE_BRASS to "Antique Brass"
                 ).forEach { (mat, lbl) ->
                     PixelLabFlatButton(
                         text = lbl,
