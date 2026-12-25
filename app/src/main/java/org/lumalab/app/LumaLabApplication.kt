@@ -79,10 +79,25 @@ class LumaLabApplication : Application() {
                     }
                 }
                 runCatching {
-                    val dlDir = File("/storage/emulated/0/Download")
+                    val dlDir = android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS
+                    )
                     if (dlDir.exists() || dlDir.mkdirs()) {
                         File(dlDir, "lumalab_last_crash.txt").writeText(report)
                         File(dlDir, "lumalab_crash.txt").writeText(report)
+                    }
+                }.onFailure {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching {
+                            val cv = android.content.ContentValues().apply {
+                                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "lumalab_last_crash.txt")
+                                put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/plain")
+                                put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                            }
+                            contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)?.let { u ->
+                                contentResolver.openOutputStream(u)?.use { os -> os.write(report.toByteArray()) }
+                            }
+                        }
                     }
                 }
 

@@ -102,7 +102,8 @@ private enum class ActiveHandle {
     PERSPECTIVE_MESH,
     LIQUIFY_STROKE,
     MASK_BRUSH_STROKE,
-    FILTER_BRUSH_STROKE
+    FILTER_BRUSH_STROKE,
+    WRAP_EDGE_NODE
 }
 
 @Composable
@@ -117,6 +118,7 @@ fun CanvasWorkspace(
     onSelectRulerUnit: (RulerUnit) -> Unit = {},
     isGridEnabled: Boolean,
     isGridEditMode: Boolean = false,
+    isPreviewMode: Boolean = false,
     gridConfig: GridConfig,
     selectedGuide: SelectedGuide? = null,
     rulerVerticalGuides: List<Float> = emptyList(),
@@ -185,6 +187,8 @@ fun CanvasWorkspace(
     liveTransform: LiveTransformPreview? = null,
     liveTransformFlow: kotlinx.coroutines.flow.StateFlow<LiveTransformPreview?>? = null,
     onTwoFingerUndo: () -> Unit = {},
+    onClickOverflowBadge: (String) -> Unit = {},
+    onUpdateWrapEdgePoints: (String, List<StrokePoint>, Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -468,6 +472,9 @@ fun CanvasWorkspace(
     val currentZoomMode by rememberUpdatedState(isZoomMode)
     val currentActiveTool by rememberUpdatedState(activeTool)
     val currentToolActive by rememberUpdatedState(isToolActive)
+    val currentPreviewMode by rememberUpdatedState(isPreviewMode)
+    val currentClickOverflowBadge by rememberUpdatedState(onClickOverflowBadge)
+    val currentUpdateWrapEdgePoints by rememberUpdatedState(onUpdateWrapEdgePoints)
     val currentGridOn by rememberUpdatedState(isGridEnabled)
     val currentGridEditMode by rememberUpdatedState(isGridEditMode)
     val currentGridCfg by rememberUpdatedState(gridConfig)
@@ -491,6 +498,7 @@ fun CanvasWorkspace(
     val currentTwoFingerUndo by rememberUpdatedState(onTwoFingerUndo)
     val previewRevision by ProAdjustmentEngine.previewRevision.collectAsState()
     val filterRevision by PhotoshopFilterEngine.filterRevision.collectAsState()
+    val material3dRevision by org.lumalab.app.engine.MetalGlass3DEngine.material3dRevision.collectAsState()
     val embossRevision by EmbossEngine.embossRevision.collectAsState()
     val decodeRevision by BitmapUtils.decodeRevision.collectAsState()
     val fontRevision by FontManager.fontRevision.collectAsState()
@@ -508,6 +516,7 @@ fun CanvasWorkspace(
         project.globalEffects,
         previewRevision,
         filterRevision,
+        material3dRevision,
         embossRevision,
         decodeRevision,
         fontRevision,
@@ -522,6 +531,7 @@ fun CanvasWorkspace(
             project.globalEffects,
             previewRevision,
             filterRevision,
+            material3dRevision,
             embossRevision,
             decodeRevision,
             fontRevision,
@@ -536,6 +546,42 @@ fun CanvasWorkspace(
     var fastBufIdx by remember { mutableIntStateOf(0) }
     val staticBufRing = remember { arrayOfNulls<AndroidBitmap>(3) }
     var staticBufIdx by remember { mutableIntStateOf(0) }
+
+    // Async facing-spread companion page bitmap (when Facing Pages is active & >1 page)
+    var facingPageBitmap by remember(project.projectId) { mutableStateOf<AndroidBitmap?>(null) }
+    val facingPageState by remember(
+        gridConfig.facingPagesEnabled,
+        project.pages,
+        project.currentPageIndex,
+        project.canvasWidth,
+        project.canvasHeight
+    ) {
+        derivedStateOf {
+            if (!gridConfig.facingPagesEnabled) null
+            else {
+                val pages = project.resolvedPages()
+                if (pages.size <= 1) null
+                else {
+                    val curIdx = project.currentPageIndex.coerceIn(0, pages.lastIndex)
+                    val partnerIdx = if (curIdx % 2 == 0) curIdx + 1 else curIdx - 1
+                    if (partnerIdx in pages.indices) {
+                        partnerIdx to project.pageProjectState(partnerIdx)
+                    } else null
+                }
+            }
+        }
+    }
+    LaunchedEffect(facingPageState) {
+        val pair = facingPageState
+        if (pair == null) {
+            facingPageBitmap = null
+        } else {
+            val built = kotlinx.coroutines.withContext(DeviceTierManager.effectWorkerDispatcher) {
+                runCatching { CanvasRenderer.renderProjectThumbnail(pair.second, 640) }.getOrNull()
+            }
+            facingPageBitmap = built
+        }
+    }
 
     // Async off-main-thread canvas compositing (60fps slider drags + crisp full-res settle)
     LaunchedEffect(renderContentKey) {
@@ -682,6 +728,7 @@ fun CanvasWorkspace(
         project.globalEffects,
         previewRevision,
         filterRevision,
+        material3dRevision,
         embossRevision,
         decodeRevision,
         fontRevision,
@@ -696,6 +743,7 @@ fun CanvasWorkspace(
             project.globalEffects,
             previewRevision,
             filterRevision,
+            material3dRevision,
             embossRevision,
             decodeRevision,
             fontRevision,
@@ -1058,6 +1106,56 @@ fun CanvasWorkspace(
                     var activeGuideIdx = -1
                     var activeBezierIdx = -1
                     var activeBezierLayerNodeIdx = -1
+                    var activeWrapEdgeNodeIdx = -1
+
+                    // 0-overflow. 28dp Overflow '+' Badge tap (creates/links Box 2 immediately)
+                    if (mode == ActiveHandle.NONE && !currentPreviewMode && selected != null &&
+                        (selected is TextLayer || org.lumalab.app.engine.TextWrapEngine.flowGroupIdOf(selected) != null) &&
+                        org.lumalab.app.engine.TextWrapEngine.isLayerOverflowing(selected.id)
+                    ) {
+                        val selCorners = computeLayerScreenCorners(selected, ::toScreen)
+                        val badgeCenter = selCorners[2]
+                        if (hypot(downScreen.x - badgeCenter.x, downScreen.y - badgeCenter.y) <= with(density) { 20.dp.toPx() }) {
+                            down.consume()
+                            currentClickOverflowBadge(selected.id)
+                            return@awaitEachGesture
+                        }
+                    }
+
+                    // 0-wrap-edge. Edge wrap polygon contour node drag (only while object is selected)
+                    if (mode == ActiveHandle.NONE && !currentPreviewMode && selected != null) {
+                        val wrapModeSel = when (selected) {
+                            is ImageLayer -> selected.textWrapMode
+                            is ShapeLayer -> selected.textWrapMode
+                            is VectorLayer -> selected.textWrapMode
+                            is BezierLayer -> selected.textWrapMode
+                            else -> TextWrapMode.NONE
+                        }
+                        if (wrapModeSel == TextWrapMode.EDGE) {
+                            val pts = when (selected) {
+                                is ImageLayer -> selected.textWrapEdgePoints
+                                is ShapeLayer -> selected.textWrapEdgePoints
+                                is VectorLayer -> selected.textWrapEdgePoints
+                                is BezierLayer -> selected.textWrapEdgePoints
+                                else -> emptyList()
+                            }.ifEmpty { org.lumalab.app.engine.TextWrapEngine.defaultEdgePoints() }
+                            val lw = (selected.width * abs(selected.scaleX)).coerceAtLeast(1f)
+                            val lh = (selected.height * abs(selected.scaleY)).coerceAtLeast(1f)
+                            val rRad = Math.toRadians(selected.rotation.toDouble())
+                            val rCos = cos(rRad).toFloat(); val rSin = sin(rRad).toFloat()
+                            val hitR = with(density) { 22.dp.toPx() }
+                            pts.forEachIndexed { idx, pt ->
+                                val lx = (pt.x - 0.5f) * lw
+                                val ly = (pt.y - 0.5f) * lh
+                                val scr = toScreen(Offset(selected.x + lx * rCos - ly * rSin, selected.y + lx * rSin + ly * rCos))
+                                if (hypot(downScreen.x - scr.x, downScreen.y - scr.y) <= hitR) {
+                                    mode = ActiveHandle.WRAP_EDGE_NODE
+                                    activeWrapEdgeNodeIdx = idx
+                                    activeLayer = selected
+                                }
+                            }
+                        }
+                    }
 
                     // 0-grid. Grid Edit Mode pauses layer selection/dragging so grid lines drag cleanly (20.dp hit slop)
                     if (currentGridOn && currentGridEditMode) {
@@ -2781,6 +2879,29 @@ fun CanvasWorkspace(
                                         bl.copy(nodes = next)
                                     }
                                 }
+                                ActiveHandle.WRAP_EDGE_NODE -> if (target != null && activeWrapEdgeNodeIdx >= 0) {
+                                    val lw = (target.width * abs(target.scaleX)).coerceAtLeast(1f)
+                                    val lh = (target.height * abs(target.scaleY)).coerceAtLeast(1f)
+                                    val curC = toCanvas(curScreen)
+                                    val relX = curC.x - target.x
+                                    val relY = curC.y - target.y
+                                    val lx = relX * axisXx + relY * axisXy
+                                    val ly = relX * axisYx + relY * axisYy
+                                    val nx = (lx / lw + 0.5f).coerceIn(-0.15f, 1.15f)
+                                    val ny = (ly / lh + 0.5f).coerceIn(-0.15f, 1.15f)
+                                    val basePts = when (target) {
+                                        is ImageLayer -> target.textWrapEdgePoints
+                                        is ShapeLayer -> target.textWrapEdgePoints
+                                        is VectorLayer -> target.textWrapEdgePoints
+                                        is BezierLayer -> target.textWrapEdgePoints
+                                        else -> emptyList()
+                                    }.ifEmpty { org.lumalab.app.engine.TextWrapEngine.defaultEdgePoints() }
+                                    if (activeWrapEdgeNodeIdx in basePts.indices) {
+                                        val nextPts = basePts.toMutableList()
+                                        nextPts[activeWrapEdgeNodeIdx] = StrokePoint(nx, ny)
+                                        currentUpdateWrapEdgePoints(target.id, nextPts, false)
+                                    }
+                                }
                                 ActiveHandle.NONE -> Unit
                             }
                         }
@@ -2954,9 +3075,19 @@ fun CanvasWorkspace(
                             }
                             dragCache = null
                             dragCacheUnavailable = false
-                            if (moved) {
+                            val isPureTransformCommit = committedTextW <= 0f && committedShapeW <= 0f && committedBezierW <= 0f
+                            if (moved && !isPureTransformCommit) {
                                 preparedDragCache = null
                                 activeCacheToDispose?.recycle()
+                                if (prepCacheToDispose != null && prepCacheToDispose !== activeCacheToDispose) {
+                                    prepCacheToDispose.recycle()
+                                }
+                            } else if (isPureTransformCommit && activeCacheToDispose != null &&
+                                !activeCacheToDispose.belowBitmap.isRecycled &&
+                                !activeCacheToDispose.aboveBitmap.isRecycled &&
+                                !activeCacheToDispose.activeBitmap.isRecycled
+                            ) {
+                                preparedDragCache = activeCacheToDispose
                                 if (prepCacheToDispose != null && prepCacheToDispose !== activeCacheToDispose) {
                                     prepCacheToDispose.recycle()
                                 }
@@ -3017,6 +3148,39 @@ fun CanvasWorkspace(
                 size = Size(artboardScreenW, artboardScreenH)
             )
 
+            // Optional 2-page Facing Spread companion page (left verso or right recto)
+            val facingPair = facingPageState
+            val facingBmp = facingPageBitmap
+            if (facingPair != null && facingBmp != null && !facingBmp.isRecycled) {
+                val curIdx = project.currentPageIndex.coerceAtLeast(0)
+                val isPartnerOnRight = (curIdx % 2 == 0)
+                val partnerX = if (isPartnerOnRight) artboardOrigin.x + artboardScreenW else artboardOrigin.x - artboardScreenW
+                drawRect(
+                    color = Color(0x33000000),
+                    topLeft = Offset(partnerX + shadowPad, artboardOrigin.y + shadowPad),
+                    size = Size(artboardScreenW, artboardScreenH)
+                )
+                drawImage(
+                    image = facingBmp.asImageBitmap(),
+                    dstOffset = IntOffset(partnerX.roundToInt(), artboardOrigin.y.roundToInt()),
+                    dstSize = IntSize(artboardScreenW.roundToInt().coerceAtLeast(1), artboardScreenH.roundToInt().coerceAtLeast(1)),
+                    alpha = 0.94f
+                )
+                drawRect(
+                    color = LumaColors.CanvasOutline,
+                    topLeft = Offset(partnerX, artboardOrigin.y),
+                    size = Size(artboardScreenW, artboardScreenH),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+                val spineX = if (isPartnerOnRight) artboardOrigin.x + artboardScreenW else artboardOrigin.x
+                drawLine(
+                    color = Color(0xAA38BDF8),
+                    start = Offset(spineX, artboardOrigin.y),
+                    end = Offset(spineX, artboardOrigin.y + artboardScreenH),
+                    strokeWidth = 1.5.dp.toPx()
+                )
+            }
+
             // 1. PixelLab Light Checkerboard strictly clipped inside canvas bounds when Transparent (single GPU shader call)
             if (project.background is CanvasBackground.Transparent) {
                 drawIntoCanvas { composeCanvas ->
@@ -3041,6 +3205,8 @@ fun CanvasWorkspace(
             previewRevision
             @Suppress("UNUSED_EXPRESSION")
             filterRevision
+            @Suppress("UNUSED_EXPRESSION")
+            material3dRevision
             @Suppress("UNUSED_EXPRESSION")
             embossRevision
             @Suppress("UNUSED_EXPRESSION")
@@ -3251,8 +3417,8 @@ fun CanvasWorkspace(
                 style = Stroke(width = 1.dp.toPx())
             )
 
-            // 4. PixelLab Ultra-Thin Shadowed Grid Guides, Ruler Guides & Thin Red Magnet Snap Lines
-            if (isGridEnabled) {
+            // 4. PixelLab Ultra-Thin Shadowed Grid Guides, Margins, Page Columns, Bleed/Slug & Ruler Guides (hidden in Preview Mode)
+            if (!isPreviewMode && isGridEnabled) {
                 val normalShadowStroke = 1.6.dp.toPx()
                 val normalCoreStroke = 0.85.dp.toPx()
                 val selShadowStroke = 1.85.dp.toPx()
@@ -3307,21 +3473,73 @@ fun CanvasWorkspace(
                 }
             }
 
-            if (gridConfig.showPrintBleed) {
-                val bleedInsetX = (artboardScreenW * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
-                val bleedInsetY = (artboardScreenH * 0.025f).coerceIn(4.dp.toPx(), 28.dp.toPx())
-                drawRect(
-                    color = Color(0xCCEF4444),
-                    topLeft = Offset(artboardOrigin.x + bleedInsetX, artboardOrigin.y + bleedInsetY),
-                    size = Size(
-                        (artboardScreenW - bleedInsetX * 2f).coerceAtLeast(8f),
-                        (artboardScreenH - bleedInsetY * 2f).coerceAtLeast(8f)
-                    ),
-                    style = Stroke(width = 1.1.dp.toPx(), pathEffect = bleedDashEffect)
-                )
+            if (!isPreviewMode) {
+                val pxPerMm = (maxOf(project.canvasWidth, project.canvasHeight) / 297f).coerceIn(2f, 24f)
+                val mTopPx = gridConfig.marginTopMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                val mBotPx = gridConfig.marginBottomMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                val mInPx = gridConfig.marginInsideMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                val mOutPx = gridConfig.marginOutsideMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                val mLeft = artboardOrigin.x + mInPx
+                val mTop = artboardOrigin.y + mTopPx
+                val mW = (artboardScreenW - mInPx - mOutPx).coerceAtLeast(8f)
+                val mH = (artboardScreenH - mTopPx - mBotPx).coerceAtLeast(8f)
+                val showMarginsOrCols = gridConfig.pageColumnCount > 1 ||
+                    (gridConfig.facingPagesEnabled || mTopPx > 0.5f || mInPx > 0.5f) &&
+                    (gridConfig.marginTopMm != 5f || gridConfig.marginBottomMm != 5f || gridConfig.marginInsideMm != 5f || gridConfig.marginOutsideMm != 5f || gridConfig.showPrintBleed)
+                if (showMarginsOrCols) {
+                    drawRect(
+                        color = Color(0xBBEC4899),
+                        topLeft = Offset(mLeft, mTop),
+                        size = Size(mW, mH),
+                        style = Stroke(width = 0.9.dp.toPx())
+                    )
+                }
+                if (gridConfig.pageColumnCount > 1) {
+                    val cols = gridConfig.pageColumnCount.coerceIn(1, 6)
+                    val gPx = gridConfig.pageColumnGutterPx * totalScale
+                    val colW = ((mW - (cols - 1) * gPx) / cols).coerceAtLeast(4f)
+                    for (cIdx in 0 until cols) {
+                        val cxL = mLeft + cIdx * (colW + gPx)
+                        val cxR = cxL + colW
+                        if (cIdx > 0) {
+                            drawLine(Color(0x9938BDF8), Offset(cxL, mTop), Offset(cxL, mTop + mH), 0.9.dp.toPx())
+                        }
+                        if (cIdx < cols - 1) {
+                            drawLine(Color(0x9938BDF8), Offset(cxR, mTop), Offset(cxR, mTop + mH), 0.9.dp.toPx())
+                        }
+                    }
+                }
+                if (gridConfig.showPrintBleed) {
+                    val bTop = gridConfig.bleedTopMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                    val bBot = gridConfig.bleedBottomMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                    val bLeft = gridConfig.bleedLeftMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                    val bRight = gridConfig.bleedRightMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                    // Red Bleed drawn strictly OUTSIDE artboard trim edge (never cutting inside artwork!)
+                    drawRect(
+                        color = Color(0xDDEF4444),
+                        topLeft = Offset(artboardOrigin.x - bLeft, artboardOrigin.y - bTop),
+                        size = Size(artboardScreenW + bLeft + bRight, artboardScreenH + bTop + bBot),
+                        style = Stroke(width = 1.2.dp.toPx(), pathEffect = bleedDashEffect)
+                    )
+                    val sTop = gridConfig.slugTopMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                    val sBot = gridConfig.slugBottomMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                    val sLeft = gridConfig.slugLeftMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                    val sRight = gridConfig.slugRightMm.coerceAtLeast(0f) * pxPerMm * totalScale
+                    if (sTop > 0.5f || sBot > 0.5f || sLeft > 0.5f || sRight > 0.5f) {
+                        drawRect(
+                            color = Color(0xAA38BDF8),
+                            topLeft = Offset(artboardOrigin.x - bLeft - sLeft, artboardOrigin.y - bTop - sTop),
+                            size = Size(
+                                artboardScreenW + bLeft + bRight + sLeft + sRight,
+                                artboardScreenH + bTop + bBot + sTop + sBot
+                            ),
+                            style = Stroke(width = 1.0.dp.toPx(), pathEffect = bleedDashEffect)
+                        )
+                    }
+                }
             }
 
-            if (isRulerEnabled) {
+            if (!isPreviewMode && isRulerEnabled) {
                 val rulerShadowStroke = 1.5.dp.toPx()
                 val rulerCoreStroke = 0.85.dp.toPx()
                 val rulerDeleteStroke = 1.2.dp.toPx()
@@ -3402,7 +3620,7 @@ fun CanvasWorkspace(
                     rawSelected.withTransform(effLiveX, effLiveY, effLiveScaleX, effLiveScaleY, effLiveRotation)
                 }
             } else rawSelected
-            if (selected != null && selected.isVisible && !isDrawMode && !isLiquifyInteractive) {
+            if (!isPreviewMode && selected != null && selected.isVisible && !isDrawMode && !isLiquifyInteractive) {
                 val drawShapeM = layerShapeMask(selected)
                 val drawBezierM = layerBezierMask(selected)
                 if (isPerspectiveEditMode) {
@@ -3768,13 +3986,13 @@ fun CanvasWorkspace(
                                 drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
                             }
                             if (org.lumalab.app.engine.TextWrapEngine.isLayerOverflowing(selected.id)) {
-                                val ovR = 6.5.dp.toPx()
+                                val ovR = 14.dp.toPx() // 28dp touchable overflow '+' badge
                                 val ovC = corners[2]
                                 drawCircle(Color(0xFFEF4444), radius = ovR, center = ovC)
-                                drawCircle(Color.White, radius = ovR, center = ovC, style = Stroke(1.3.dp.toPx()))
-                                val pArm = 3.2.dp.toPx()
-                                drawLine(Color.White, Offset(ovC.x - pArm, ovC.y), Offset(ovC.x + pArm, ovC.y), 1.6.dp.toPx())
-                                drawLine(Color.White, Offset(ovC.x, ovC.y - pArm), Offset(ovC.x, ovC.y + pArm), 1.6.dp.toPx())
+                                drawCircle(Color.White, radius = ovR, center = ovC, style = Stroke(1.6.dp.toPx()))
+                                val pArm = 5.5.dp.toPx()
+                                drawLine(Color.White, Offset(ovC.x - pArm, ovC.y), Offset(ovC.x + pArm, ovC.y), 2.0.dp.toPx())
+                                drawLine(Color.White, Offset(ovC.x, ovC.y - pArm), Offset(ovC.x, ovC.y + pArm), 2.0.dp.toPx())
                             }
                         } else if (selected is ShapeLayer) {
                             val (cornerPt, isOffset) = computeOutwardCornerHandle(
@@ -3863,6 +4081,85 @@ fun CanvasWorkspace(
                         )
                     }
 
+                    // Draggable Edge Wrap Contour Nodes (visible ONLY while selected)
+                    val wrapModeSel = when (selected) {
+                        is ImageLayer -> selected.textWrapMode
+                        is ShapeLayer -> selected.textWrapMode
+                        is VectorLayer -> selected.textWrapMode
+                        is BezierLayer -> selected.textWrapMode
+                        else -> TextWrapMode.NONE
+                    }
+                    if (wrapModeSel == TextWrapMode.EDGE) {
+                        val edgePts = when (selected) {
+                            is ImageLayer -> selected.textWrapEdgePoints
+                            is ShapeLayer -> selected.textWrapEdgePoints
+                            is VectorLayer -> selected.textWrapEdgePoints
+                            is BezierLayer -> selected.textWrapEdgePoints
+                            else -> emptyList()
+                        }.ifEmpty { org.lumalab.app.engine.TextWrapEngine.defaultEdgePoints() }
+                        val lw = (selected.width * abs(selected.scaleX)).coerceAtLeast(1f)
+                        val lh = (selected.height * abs(selected.scaleY)).coerceAtLeast(1f)
+                        val rRad = Math.toRadians(selected.rotation.toDouble())
+                        val rCos = cos(rRad).toFloat(); val rSin = sin(rRad).toFloat()
+                        val scrPts = edgePts.map { pt ->
+                            val lx = (pt.x - 0.5f) * lw
+                            val ly = (pt.y - 0.5f) * lh
+                            canvasToScreen(Offset(selected.x + lx * rCos - ly * rSin, selected.y + lx * rSin + ly * rCos))
+                        }
+                        if (scrPts.size >= 3) {
+                            val ePath = Path().apply {
+                                moveTo(scrPts[0].x, scrPts[0].y)
+                                for (i in 1 until scrPts.size) lineTo(scrPts[i].x, scrPts[i].y)
+                                close()
+                            }
+                            drawPath(ePath, Color(0xCC38BDF8), style = Stroke(1.3.dp.toPx(), pathEffect = linkDashEffect))
+                            scrPts.forEach { sp ->
+                                drawCircle(Color(0xFF0F172A), radius = 6.dp.toPx(), center = sp)
+                                drawCircle(Color(0xFF38BDF8), radius = 6.dp.toPx(), center = sp, style = Stroke(1.8.dp.toPx()))
+                            }
+                        }
+                    }
+
+                    // Linked Native TextLayer Flow Chain Badges (1, 2, 3) & Connector Lines (visible ONLY while selected)
+                    val selTextFlowId = (selected as? TextLayer)?.flowGroupId
+                    if (!selTextFlowId.isNullOrBlank()) {
+                        val tChain = org.lumalab.app.engine.TextWrapEngine.resolveLinkedTextChain(project.layers, selTextFlowId)
+                        if (tChain.isNotEmpty()) {
+                            val badgeR = 8.dp.toPx()
+                            val chainCenters = tChain.map { f ->
+                                val liveF = if (f.id == selected.id) selected else f
+                                canvasToScreen(Offset(liveF.x, liveF.y))
+                            }
+                            for (i in 0 until chainCenters.lastIndex) {
+                                drawLine(
+                                    color = Color(0xCC38BDF8),
+                                    start = chainCenters[i],
+                                    end = chainCenters[i + 1],
+                                    strokeWidth = 1.2.dp.toPx(),
+                                    pathEffect = linkDashEffect
+                                )
+                            }
+                            tChain.forEachIndexed { idx, f ->
+                                val liveF = if (f.id == selected.id) selected else f
+                                val fc = computeLayerScreenCorners(liveF) { canvasToScreen(it) }
+                                val badgePos = fc[0]
+                                drawCircle(Color(0xFF262626), radius = badgeR, center = badgePos)
+                                drawCircle(Color(0xFF38BDF8), radius = badgeR, center = badgePos, style = Stroke(1.3.dp.toPx()))
+                                drawIntoCanvas { c ->
+                                    val tp = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                                        color = android.graphics.Color.WHITE
+                                        textSize = 9.sp.toPx()
+                                        textAlign = AndroidPaint.Align.CENTER
+                                        isFakeBoldText = true
+                                    }
+                                    val fm = tp.fontMetrics
+                                    val ty = badgePos.y - (fm.ascent + fm.descent) * 0.5f
+                                    c.nativeCanvas.drawText("${idx + 1}", badgePos.x, ty, tp)
+                                }
+                            }
+                        }
+                    }
+
                     // Linked Multi-Shape Flow Chain Badges (1, 2, 3) & Connector Lines (hidden during export!)
                     val selFlowId = org.lumalab.app.engine.TextWrapEngine.flowGroupIdOf(selected)
                     if (!selFlowId.isNullOrBlank()) {
@@ -3901,12 +4198,12 @@ fun CanvasWorkspace(
                                 }
                                 if (idx == chainFrames.lastIndex && org.lumalab.app.engine.TextWrapEngine.isLayerOverflowing(liveF.id)) {
                                     val ovC = fc[2]
-                                    val ovR = 6.5.dp.toPx()
+                                    val ovR = 14.dp.toPx() // 28dp touchable overflow '+' badge
                                     drawCircle(Color(0xFFEF4444), radius = ovR, center = ovC)
-                                    drawCircle(Color.White, radius = ovR, center = ovC, style = Stroke(1.2.dp.toPx()))
-                                    val arm = 3.dp.toPx()
-                                    drawLine(Color.White, Offset(ovC.x - arm, ovC.y), Offset(ovC.x + arm, ovC.y), 1.5.dp.toPx())
-                                    drawLine(Color.White, Offset(ovC.x, ovC.y - arm), Offset(ovC.x, ovC.y + arm), 1.5.dp.toPx())
+                                    drawCircle(Color.White, radius = ovR, center = ovC, style = Stroke(1.6.dp.toPx()))
+                                    val arm = 5.5.dp.toPx()
+                                    drawLine(Color.White, Offset(ovC.x - arm, ovC.y), Offset(ovC.x + arm, ovC.y), 2.0.dp.toPx())
+                                    drawLine(Color.White, Offset(ovC.x, ovC.y - arm), Offset(ovC.x, ovC.y + arm), 2.0.dp.toPx())
                                 }
                             }
                         }

@@ -311,7 +311,10 @@ fun PosterBackgroundDialog(
                                                 val path = PosterBackgroundEngine.downloadOnlineImage(ctx, sel.imageUrl)
                                                 val cleanedPath = if (path != null) {
                                                     withContext(Dispatchers.Default) {
-                                                        val bmp = BitmapFactory.decodeFile(path) ?: return@withContext null
+                                                        val bmp = org.lumalab.app.engine.BitmapUtils.decodeFileSafe(
+                                                            path,
+                                                            org.lumalab.app.engine.DeviceTierManager.maxEffectEdgePx
+                                                        ) ?: return@withContext null
                                                         val ex = PosterBgExtractor.extractCleanBackground(ctx, bmp).getOrNull()
                                                         if (!bmp.isRecycled) bmp.recycle()
                                                         if (ex != null) {

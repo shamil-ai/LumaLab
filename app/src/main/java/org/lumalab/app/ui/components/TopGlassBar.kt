@@ -350,20 +350,8 @@ fun TopGlassBar(
                         showMoreMenu = false; onOpenQrGenerator()
                     }
                     FlatHDivider()
-                    CompactOverflowRow("Brand Kit", vectorIcon = LumaLabIcons.BrandKit) {
-                        showMoreMenu = false; onOpenBrandKit()
-                    }
-                    FlatHDivider()
-                    CompactOverflowRow("Template Store", vectorIcon = LumaLabIcons.TemplateStore) {
-                        showMoreMenu = false; onOpenTemplateStore()
-                    }
-                    FlatHDivider()
                     CompactOverflowRow("Bulk Export (CSV)", vectorIcon = LumaLabIcons.PagesIcon) {
                         showMoreMenu = false; onOpenBulkGenerator()
-                    }
-                    FlatHDivider()
-                    CompactOverflowRow("Magic Resize", vectorIcon = LumaLabIcons.ResizeMagic) {
-                        showMoreMenu = false; onOpenMagicResize()
                     }
                     FlatHDivider()
                     CompactOverflowRow(

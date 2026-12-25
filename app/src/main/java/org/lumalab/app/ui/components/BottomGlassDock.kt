@@ -229,6 +229,10 @@ fun BottomGlassDock(
     onUpdateInShapeText: (Boolean, Boolean, (ShapeInTextConfig) -> ShapeInTextConfig) -> Unit = { _, _, _ -> },
     onOpenInShapeFontDialog: () -> Unit = {},
     onSelectLayerById: (String) -> Unit = {},
+    onTogglePreviewMode: () -> Unit = {},
+    onUpdateGridConfig: ((GridConfig) -> GridConfig) -> Unit = {},
+    onInsertColumnBreak: () -> Unit = {},
+    onInsertBoxBreak: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val selectedLayer = project.selectedLayer
@@ -369,9 +373,8 @@ fun BottomGlassDock(
             // 2. Active Sub-Tool Panel (smoothly expands upward for multi-slider tools)
             ui.activeTool != ToolKey.NONE -> {
                 val expandedMaxHeight = when (ui.activeTool) {
-                    ToolKey.TEXT_FORMAT -> 445.dp
-                    ToolKey.LAYER_TEXT_WRAP -> 400.dp
-                    ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS -> 360.dp
+                    ToolKey.TEXT_FORMAT -> 240.dp
+                    ToolKey.LAYER_TEXT_WRAP, ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS, ToolKey.BG_PAGE_LAYOUT -> 225.dp
                     ToolKey.LAYER_LINK -> 285.dp
                     ToolKey.TEXT_ALIGN,
                     ToolKey.LAYER_RELATIVE_POS,
@@ -470,7 +473,11 @@ fun BottomGlassDock(
                         onLinkFramesFlow = onLinkFramesFlow,
                         onUnlinkFrameFlow = onUnlinkFrameFlow,
                         onUpdateInShapeText = onUpdateInShapeText,
-                        onSelectLayerById = onSelectLayerById
+                        onSelectLayerById = onSelectLayerById,
+                        onTogglePreviewMode = onTogglePreviewMode,
+                        onUpdateGridConfig = onUpdateGridConfig,
+                        onInsertColumnBreak = onInsertColumnBreak,
+                        onInsertBoxBreak = onInsertBoxBreak
                     )
                             }
                         }
@@ -1805,7 +1812,8 @@ private fun TextToolsStrip(
             ToolStripButton("3d text", R.drawable.pl_controls_3d, activeTool == ToolKey.TEXT_3D_DEPTH || selectedText.is3dTextEnabled) { onToggleTool(ToolKey.TEXT_3D_DEPTH) }
             ToolStripButton("3d shadow", R.drawable.pl_shadow_3d, activeTool == ToolKey.TEXT_3D_SHADOW || selectedText.shadow3dEnabled) { onToggleTool(ToolKey.TEXT_3D_SHADOW) }
             ToolStripButton("reflection", R.drawable.pl_controls_reflection, activeTool == ToolKey.TEXT_REFLECTION || selectedText.reflectionEnabled) { onToggleTool(ToolKey.TEXT_REFLECTION) }
-            ToolStripVectorButton("text wrap", ProStudioIcons.TextWrapOut, activeTool == ToolKey.TEXT_WRAP || selectedText.wrapOutActive || selectedText.wrapInEnabled) { onToggleTool(ToolKey.TEXT_WRAP) }
+            ToolStripVectorButton("text wrap", ProStudioIcons.TextWrapOut, activeTool == ToolKey.TEXT_WRAP || selectedText.wrapOutActive) { onToggleTool(ToolKey.TEXT_WRAP) }
+            ToolStripVectorButton("columns", LumaLabIcons.PagesIcon, activeTool == ToolKey.TEXT_COLUMNS || selectedText.columnCount > 1 || !selectedText.flowGroupId.isNullOrBlank()) { onToggleTool(ToolKey.TEXT_COLUMNS) }
             ToolStripVectorButton("text frame", ProStudioIcons.TextWrapIn, false, onClick = onOpenTextFrame)
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         }
@@ -2086,14 +2094,9 @@ private fun BackgroundToolsStrip(
             }
         }
         ToolStripButton("image", R.drawable.pl_controls_bg_image, onClick = onOpenBgGallery)
-        ToolStripVectorButton("poster bgs", LumaLabIcons.TemplateStore, false) {
-            onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.POSTER_BG)
-        }
-        ToolStripVectorButton("extract bg", LumaLabIcons.AutoAiPerson, false) {
-            onOpenProSuiteDialog(org.lumalab.app.ui.dialogs.ProSuiteDialogType.EXTRACT_POSTER_BG)
-        }
         ToolStripButton("from gallery", R.drawable.pl_controls_gallery, onClick = onPickGallery)
         ToolStripButton("from camera", R.drawable.pl_controls_camera, onClick = onPickCamera)
+        ToolStripVectorButton("page layout", LumaLabIcons.PagesIcon, activeTool == ToolKey.BG_PAGE_LAYOUT) { onToggleTool(ToolKey.BG_PAGE_LAYOUT) }
     }
 }
 
@@ -2329,6 +2332,10 @@ private fun ToolParameterContent(
     onUnlinkFrameFlow: () -> Unit = {},
     onUpdateInShapeText: (Boolean, Boolean, (ShapeInTextConfig) -> ShapeInTextConfig) -> Unit = { _, _, _ -> },
     onSelectLayerById: (String) -> Unit = {},
+    onTogglePreviewMode: () -> Unit = {},
+    onUpdateGridConfig: ((GridConfig) -> GridConfig) -> Unit = {},
+    onInsertColumnBreak: () -> Unit = {},
+    onInsertBoxBreak: () -> Unit = {},
 ) {
     val selected = project.selectedLayer
     val textLayer = selected as? TextLayer
@@ -2638,26 +2645,32 @@ private fun ToolParameterContent(
                 }
             }
         }
-        ToolKey.TEXT_WRAP -> if (textLayer != null) {
-            TextWrapDrawerContent(
-                layer = textLayer,
-                allLayers = project.layers,
-                onEditText = onEditInShapeText,
-                onBeginGesture = onBeginGesture,
-                onEndGesture = onEndGesture,
-                onUpdateText = onUpdateText
-            )
-        }
-        ToolKey.TEXT_COLUMNS -> if (textLayer != null) {
-            TextColumnsDrawerContent(
-                layer = textLayer,
-                allLayers = project.layers,
-                onBeginGesture = onBeginGesture,
-                onEndGesture = onEndGesture,
-                onUpdateText = onUpdateText,
-                onAutoFitFontSize = onAutoFitTextFontSize
-            )
-        }
+        ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS, ToolKey.LAYER_TEXT_WRAP, ToolKey.BG_PAGE_LAYOUT -> ToolPublishingParameterContent(
+            tool = tool,
+            ui = ui,
+            project = project,
+            selected = selected,
+            textLayer = textLayer,
+            onBeginGesture = onBeginGesture,
+            onEndGesture = onEndGesture,
+            onUpdateText = onUpdateText,
+            onAutoFitTextFontSize = onAutoFitTextFontSize,
+            onUpdateImage = onUpdateImage,
+            onUpdateShape = onUpdateShape,
+            onUpdateVectorLayer = onUpdateVectorLayer,
+            onUpdateBezierLayer = onUpdateBezierLayer,
+            onUpdateInShapeText = onUpdateInShapeText,
+            onEditInShapeText = onEditInShapeText,
+            onOpenInShapeFontDialog = onOpenInShapeFontDialog,
+            onAddLinkedTextFrame = onAddLinkedTextFrame,
+            onLinkFramesFlow = onLinkFramesFlow,
+            onUnlinkFrameFlow = onUnlinkFrameFlow,
+            onInsertColumnBreak = onInsertColumnBreak,
+            onInsertBoxBreak = onInsertBoxBreak,
+            onSelectLayerById = onSelectLayerById,
+            onTogglePreviewMode = onTogglePreviewMode,
+            onUpdateGridConfig = onUpdateGridConfig
+        )
         ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE -> if (selected != null) {
             val (curTex, curScale, curMaintain) = UniversalLayerToolHelper.getTexture(selected)
             val texBmp = remember(curTex) {
@@ -3641,33 +3654,6 @@ private fun ToolParameterContent(
                 onDistributeLayers = onDistributeLayers
             )
         }
-        ToolKey.LAYER_TEXT_WRAP -> if (selected is ImageLayer || selected is ShapeLayer || selected is VectorLayer || selected is BezierLayer) {
-            DualObjectTextWrapPanel(
-                layer = selected,
-                allLayers = project.layers,
-                onBeginGesture = onBeginGesture,
-                onEndGesture = onEndGesture,
-                onUpdateWrapOut = { mode, margin, rec ->
-                    when (selected) {
-                        is ImageLayer -> onUpdateImage(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
-                        is ShapeLayer -> onUpdateShape(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
-                        is VectorLayer -> onUpdateVectorLayer(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
-                        is BezierLayer -> onUpdateBezierLayer(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
-                        else -> Unit
-                    }
-                },
-                onUpdateShapeType = { st ->
-                    if (selected is ShapeLayer) onUpdateShape(true) { it.copy(shapeType = st) }
-                },
-                onUpdateInShapeText = onUpdateInShapeText,
-                onEditInShapeText = onEditInShapeText,
-                onOpenInShapeFontDialog = onOpenInShapeFontDialog,
-                onAddLinkedFrame = onAddLinkedTextFrame,
-                onLinkShapesFlow = onLinkFramesFlow,
-                onUnlinkFrameFlow = onUnlinkFrameFlow,
-                onSelectLayer = onSelectLayerById
-            )
-        }
         ToolKey.LAYER_LINK -> if (selected != null) {
             LayerLinkDrawerContent(
                 layer = selected,
@@ -3689,21 +3675,202 @@ private fun ToolParameterContent(
                 onSelectGradient = { g -> onSetBackground(CanvasBackground.Gradient(g)) }
             )
         }
+        ToolKey.FX_ROTATE, ToolKey.FX_VIGNETTE, ToolKey.FX_NOISE, ToolKey.FX_STRIPES,
+        ToolKey.FX_BRIGHTNESS, ToolKey.FX_CONTRAST, ToolKey.FX_HUE, ToolKey.FX_SATURATION -> ToolFxParameterContent(
+            tool = tool,
+            ui = ui,
+            project = project,
+            onBeginGesture = onBeginGesture,
+            onEndGesture = onEndGesture,
+            onRotateCanvas90 = onRotateCanvas90,
+            onUpdateEffects = onUpdateEffects,
+            onToggleFilterBrush = onToggleFilterBrush,
+            onUpdateFilterBrush = onUpdateFilterBrush,
+            onClearFilterBrush = onClearFilterBrush
+        )
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ToolPublishingParameterContent(
+    tool: ToolKey,
+    ui: LumaUiState,
+    project: ProjectState,
+    selected: CanvasLayer?,
+    textLayer: TextLayer?,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
+    onUpdateText: (Boolean, (TextLayer) -> TextLayer) -> Unit,
+    onAutoFitTextFontSize: () -> Unit,
+    onUpdateImage: (Boolean, (ImageLayer) -> ImageLayer) -> Unit,
+    onUpdateShape: (Boolean, (ShapeLayer) -> ShapeLayer) -> Unit,
+    onUpdateVectorLayer: (Boolean, (VectorLayer) -> VectorLayer) -> Unit,
+    onUpdateBezierLayer: (Boolean, (BezierLayer) -> BezierLayer) -> Unit,
+    onUpdateInShapeText: (Boolean, Boolean, (ShapeInTextConfig) -> ShapeInTextConfig) -> Unit,
+    onEditInShapeText: () -> Unit,
+    onOpenInShapeFontDialog: () -> Unit,
+    onAddLinkedTextFrame: () -> Unit,
+    onLinkFramesFlow: (Set<String>) -> Unit,
+    onUnlinkFrameFlow: () -> Unit,
+    onInsertColumnBreak: () -> Unit,
+    onInsertBoxBreak: () -> Unit,
+    onSelectLayerById: (String) -> Unit,
+    onTogglePreviewMode: () -> Unit,
+    onUpdateGridConfig: ((GridConfig) -> GridConfig) -> Unit
+) {
+    when (tool) {
+        ToolKey.TEXT_WRAP -> if (textLayer != null) {
+            TextWrapDrawerContent(
+                layer = textLayer,
+                allLayers = project.layers,
+                onEditText = onEditInShapeText,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
+                onUpdateText = onUpdateText
+            )
+        }
+        ToolKey.TEXT_COLUMNS -> if (textLayer != null) {
+            TextColumnsDrawerContent(
+                layer = textLayer,
+                allLayers = project.layers,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
+                onUpdateText = onUpdateText,
+                onAutoFitFontSize = onAutoFitTextFontSize,
+                onAddLinkedTextBox = onAddLinkedTextFrame,
+                onUnlinkTextBox = onUnlinkFrameFlow,
+                onInsertColumnBreak = onInsertColumnBreak,
+                onInsertBoxBreak = onInsertBoxBreak,
+                onSelectLayer = onSelectLayerById
+            )
+        }
+        ToolKey.LAYER_TEXT_WRAP -> if (selected is ImageLayer || selected is ShapeLayer || selected is VectorLayer || selected is BezierLayer) {
+            DualObjectTextWrapPanel(
+                layer = selected,
+                allLayers = project.layers,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
+                onUpdateWrapOut = { mode, margin, rec ->
+                    when (selected) {
+                        is ImageLayer -> onUpdateImage(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
+                        is ShapeLayer -> onUpdateShape(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
+                        is VectorLayer -> onUpdateVectorLayer(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
+                        is BezierLayer -> onUpdateBezierLayer(rec) { it.copy(textWrapMode = mode ?: it.textWrapMode, textWrapMargin = margin ?: it.textWrapMargin) }
+                        else -> Unit
+                    }
+                },
+                onUpdateWrapAdvanced = { margins, side, edgePts, rec ->
+                    when (selected) {
+                        is ImageLayer -> onUpdateImage(rec) { l ->
+                            l.copy(
+                                textWrapMargin = margins?.let { it.average().toFloat() } ?: l.textWrapMargin,
+                                textWrapMarginL = margins?.get(0) ?: l.textWrapMarginL,
+                                textWrapMarginR = margins?.get(1) ?: l.textWrapMarginR,
+                                textWrapMarginT = margins?.get(2) ?: l.textWrapMarginT,
+                                textWrapMarginB = margins?.get(3) ?: l.textWrapMarginB,
+                                textWrapSide = side ?: l.textWrapSide,
+                                textWrapEdgePoints = edgePts ?: l.textWrapEdgePoints
+                            )
+                        }
+                        is ShapeLayer -> onUpdateShape(rec) { l ->
+                            l.copy(
+                                textWrapMargin = margins?.let { it.average().toFloat() } ?: l.textWrapMargin,
+                                textWrapMarginL = margins?.get(0) ?: l.textWrapMarginL,
+                                textWrapMarginR = margins?.get(1) ?: l.textWrapMarginR,
+                                textWrapMarginT = margins?.get(2) ?: l.textWrapMarginT,
+                                textWrapMarginB = margins?.get(3) ?: l.textWrapMarginB,
+                                textWrapSide = side ?: l.textWrapSide,
+                                textWrapEdgePoints = edgePts ?: l.textWrapEdgePoints
+                            )
+                        }
+                        is VectorLayer -> onUpdateVectorLayer(rec) { l ->
+                            l.copy(
+                                textWrapMargin = margins?.let { it.average().toFloat() } ?: l.textWrapMargin,
+                                textWrapMarginL = margins?.get(0) ?: l.textWrapMarginL,
+                                textWrapMarginR = margins?.get(1) ?: l.textWrapMarginR,
+                                textWrapMarginT = margins?.get(2) ?: l.textWrapMarginT,
+                                textWrapMarginB = margins?.get(3) ?: l.textWrapMarginB,
+                                textWrapSide = side ?: l.textWrapSide,
+                                textWrapEdgePoints = edgePts ?: l.textWrapEdgePoints
+                            )
+                        }
+                        is BezierLayer -> onUpdateBezierLayer(rec) { l ->
+                            l.copy(
+                                textWrapMargin = margins?.let { it.average().toFloat() } ?: l.textWrapMargin,
+                                textWrapMarginL = margins?.get(0) ?: l.textWrapMarginL,
+                                textWrapMarginR = margins?.get(1) ?: l.textWrapMarginR,
+                                textWrapMarginT = margins?.get(2) ?: l.textWrapMarginT,
+                                textWrapMarginB = margins?.get(3) ?: l.textWrapMarginB,
+                                textWrapSide = side ?: l.textWrapSide,
+                                textWrapEdgePoints = edgePts ?: l.textWrapEdgePoints
+                            )
+                        }
+                        else -> Unit
+                    }
+                },
+                onUpdateShapeType = { st ->
+                    if (selected is ShapeLayer) onUpdateShape(true) { it.copy(shapeType = st) }
+                },
+                onUpdateInShapeText = onUpdateInShapeText,
+                onEditInShapeText = onEditInShapeText,
+                onOpenInShapeFontDialog = onOpenInShapeFontDialog,
+                onAddLinkedFrame = onAddLinkedTextFrame,
+                onLinkShapesFlow = onLinkFramesFlow,
+                onUnlinkFrameFlow = onUnlinkFrameFlow,
+                onSelectLayer = onSelectLayerById
+            )
+        }
+        ToolKey.BG_PAGE_LAYOUT -> {
+            PageLayoutDrawerContent(
+                gridConfig = ui.gridConfig,
+                isPreviewMode = ui.isPreviewMode,
+                onTogglePreviewMode = onTogglePreviewMode,
+                onUpdateGridConfig = onUpdateGridConfig
+            )
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ToolFxParameterContent(
+    tool: ToolKey,
+    ui: LumaUiState,
+    project: ProjectState,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
+    onRotateCanvas90: () -> Unit,
+    onUpdateEffects: (Boolean, (GlobalEffects) -> GlobalEffects) -> Unit,
+    onToggleFilterBrush: (isGlobal: Boolean) -> Unit,
+    onUpdateFilterBrush: (size: Float?, eraser: Boolean?) -> Unit,
+    onClearFilterBrush: (isGlobal: Boolean) -> Unit
+) {
+    when (tool) {
         ToolKey.FX_ROTATE -> {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PixelLabFlatButton("+90° CW", false, Modifier.weight(1f), icon = LumaLabIcons.Rotate) {
                     onRotateCanvas90()
                 }
                 PixelLabFlatButton("Reset 0°", project.globalEffects.canvasRotation == 0f, Modifier.weight(1f), iconRes = R.drawable.pl_reset_24) {
-                    onUpdateEffects(false) { it.copy(canvasRotation = 0f) }
+                    onUpdateEffects(true) { it.copy(canvasRotation = 0f) }
                 }
             }
         }
         ToolKey.FX_VIGNETTE -> {
             val fx = project.globalEffects
-            PixelLabToggleRow("Enabled", fx.vignetteEnabled) { en -> onUpdateEffects(false) { it.copy(vignetteEnabled = en) } }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.weight(1f)) {
+                    PixelLabToggleRow("Enabled", fx.vignetteEnabled) { en -> onUpdateEffects(true) { it.copy(vignetteEnabled = en) } }
+                }
+                if (fx.vignetteEnabled) {
+                    PixelLabFlatButton("Reset", false, iconRes = R.drawable.pl_reset_24) {
+                        onUpdateEffects(true) { it.copy(vignetteEnabled = false, vignetteIntensity = 0.45f, vignetteRadius = 0.72f, vignetteFeather = 50f) }
+                    }
+                }
+            }
             if (fx.vignetteEnabled) {
-                PixelLabSlider("Amount", fx.vignetteIntensity * 100f, 0f..100f, "${(fx.vignetteIntensity * 100f).roundToInt()}%", onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Amount", fx.vignetteIntensity * 100f, 0f..100f, "${(fx.vignetteIntensity * 100f).roundToInt()}%", resetValue = 45f, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateEffects(false) { e -> e.copy(vignetteIntensity = it / 100f) }
                 }
                 PixelLabSlider("Radius", fx.vignetteRadius * 100f, 20f..100f, "${(fx.vignetteRadius * 100f).roundToInt()}%", resetValue = 72f, onValueChangeFinished = onEndGesture) {
@@ -3717,9 +3884,18 @@ private fun ToolParameterContent(
         }
         ToolKey.FX_NOISE -> {
             val fx = project.globalEffects
-            PixelLabToggleRow("Enabled", fx.noiseEnabled) { en -> onUpdateEffects(false) { it.copy(noiseEnabled = en) } }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.weight(1f)) {
+                    PixelLabToggleRow("Enabled", fx.noiseEnabled) { en -> onUpdateEffects(true) { it.copy(noiseEnabled = en) } }
+                }
+                if (fx.noiseEnabled) {
+                    PixelLabFlatButton("Reset", false, iconRes = R.drawable.pl_reset_24) {
+                        onUpdateEffects(true) { it.copy(noiseEnabled = false, noiseIntensity = 0.18f, noiseSize = 25f) }
+                    }
+                }
+            }
             if (fx.noiseEnabled) {
-                PixelLabSlider("Amount", fx.noiseIntensity * 100f, 0f..100f, "${(fx.noiseIntensity * 100f).roundToInt()}%", onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("Amount", fx.noiseIntensity * 100f, 0f..100f, "${(fx.noiseIntensity * 100f).roundToInt()}%", resetValue = 18f, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateEffects(false) { e -> e.copy(noiseIntensity = it / 100f) }
                 }
                 PixelLabSlider("Grain Size", fx.noiseSize, 1f..100f, "${fx.noiseSize.roundToInt()} px", resetValue = 25f, onValueChangeFinished = onEndGesture) {
@@ -3730,12 +3906,21 @@ private fun ToolParameterContent(
         }
         ToolKey.FX_STRIPES -> {
             val fx = project.globalEffects
-            PixelLabToggleRow("Enabled", fx.stripesEnabled) { en -> onUpdateEffects(false) { it.copy(stripesEnabled = en) } }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.weight(1f)) {
+                    PixelLabToggleRow("Enabled", fx.stripesEnabled) { en -> onUpdateEffects(true) { it.copy(stripesEnabled = en) } }
+                }
+                if (fx.stripesEnabled) {
+                    PixelLabFlatButton("Reset", false, iconRes = R.drawable.pl_reset_24) {
+                        onUpdateEffects(true) { it.copy(stripesEnabled = false, stripesIntensity = 0.20f, stripesSpacing = 14f, stripesAngle = 0f) }
+                    }
+                }
+            }
             if (fx.stripesEnabled) {
-                PixelLabSlider("alpha", fx.stripesIntensity * 100f, 0f..100f, "${(fx.stripesIntensity * 100f).roundToInt()}%", onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("alpha", fx.stripesIntensity * 100f, 0f..100f, "${(fx.stripesIntensity * 100f).roundToInt()}%", resetValue = 20f, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateEffects(false) { e -> e.copy(stripesIntensity = it / 100f) }
                 }
-                PixelLabSlider("repeat", fx.stripesSpacing, 6f..48f, "${fx.stripesSpacing.roundToInt()} px", onValueChangeFinished = onEndGesture) {
+                PixelLabSlider("repeat", fx.stripesSpacing, 6f..48f, "${fx.stripesSpacing.roundToInt()} px", resetValue = 14f, onValueChangeFinished = onEndGesture) {
                     onBeginGesture(); onUpdateEffects(false) { e -> e.copy(stripesSpacing = it) }
                 }
                 PixelLabSlider("angle", fx.stripesAngle, 0f..180f, "${fx.stripesAngle.roundToInt()}°", nudgeStep = 5f, resetValue = 0f, onValueChangeFinished = onEndGesture) {
@@ -3748,29 +3933,29 @@ private fun ToolParameterContent(
             val adj = project.globalEffects.proAdjustments
             val ev = adj.exposure / 50f
             val evStr = if (ev >= 0f) String.format(Locale.US, "+%.2fEV", ev) else String.format(Locale.US, "%.2fEV", ev)
-            PixelLabSlider("brightness", adj.exposure, -100f..100f, evStr, nudgeStep = 2.5f, resetValue = 0f) { v ->
-                onUpdateEffects(false) { it.copy(proAdjustments = it.proAdjustments.copy(exposure = v)) }
+            PixelLabSlider("brightness", adj.exposure, -100f..100f, evStr, nudgeStep = 2.5f, resetValue = 0f, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateEffects(false) { it.copy(proAdjustments = it.proAdjustments.copy(exposure = v)) }
             }
             GlobalFilterBrushBar(ui, project.globalEffects.filterBrushEnabled, onToggleFilterBrush, onUpdateFilterBrush, onClearFilterBrush)
         }
         ToolKey.FX_CONTRAST -> {
             val adj = project.globalEffects.proAdjustments
-            PixelLabSlider("contrast", adj.contrast, -100f..100f, resetValue = 0f) { v ->
-                onUpdateEffects(false) { it.copy(proAdjustments = it.proAdjustments.copy(contrast = v)) }
+            PixelLabSlider("contrast", adj.contrast, -100f..100f, resetValue = 0f, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateEffects(false) { it.copy(proAdjustments = it.proAdjustments.copy(contrast = v)) }
             }
             GlobalFilterBrushBar(ui, project.globalEffects.filterBrushEnabled, onToggleFilterBrush, onUpdateFilterBrush, onClearFilterBrush)
         }
         ToolKey.FX_HUE -> {
             val adj = project.globalEffects.proAdjustments
-            PixelLabSlider("hue", adj.hue, -180f..180f, "${adj.hue.roundToInt()}°", resetValue = 0f) { v ->
-                onUpdateEffects(false) { it.copy(proAdjustments = it.proAdjustments.copy(hue = v)) }
+            PixelLabSlider("hue", adj.hue, -180f..180f, "${adj.hue.roundToInt()}°", resetValue = 0f, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateEffects(false) { it.copy(proAdjustments = it.proAdjustments.copy(hue = v)) }
             }
             GlobalFilterBrushBar(ui, project.globalEffects.filterBrushEnabled, onToggleFilterBrush, onUpdateFilterBrush, onClearFilterBrush)
         }
         ToolKey.FX_SATURATION -> {
             val adj = project.globalEffects.proAdjustments
-            PixelLabSlider("saturation", adj.saturation, -100f..100f, resetValue = 0f) { v ->
-                onUpdateEffects(false) { it.copy(proAdjustments = it.proAdjustments.copy(saturation = v)) }
+            PixelLabSlider("saturation", adj.saturation, -100f..100f, resetValue = 0f, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateEffects(false) { it.copy(proAdjustments = it.proAdjustments.copy(saturation = v)) }
             }
             GlobalFilterBrushBar(ui, project.globalEffects.filterBrushEnabled, onToggleFilterBrush, onUpdateFilterBrush, onClearFilterBrush)
         }

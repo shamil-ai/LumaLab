@@ -2045,7 +2045,7 @@ object ProjectSerializer {
                 wrapInShowBorder = json.optBoolean("wrapInShowBorder", true),
                 wrapInBorderColor = json.optInt("wrapInBorderColor", 0xFFFFFFFF.toInt()),
                 wrapInBorderWidth = json.optDouble("wrapInBorderWidth", 2.5).toFloat(),
-                columnCount = json.optInt("columnCount", 1).coerceIn(1, 4),
+                columnCount = json.optInt("columnCount", 1).coerceIn(1, 6),
                 columnGap = json.optDouble("columnGap", 24.0).toFloat(),
                 columnDivider = json.optBoolean("columnDivider", false),
                 balanceColumns = json.optBoolean("balanceColumns", false),

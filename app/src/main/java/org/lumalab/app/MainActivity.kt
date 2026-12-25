@@ -227,13 +227,28 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
     val context = LocalContext.current
     val hasStarted = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val hasFinished = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val hasFallbackTriggered = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
     val surfaceRef = remember { mutableStateOf<Surface?>(null) }
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
+    var isVideoRenderingStarted by remember { mutableStateOf(false) }
+    var showFallbackLogo by remember { mutableStateOf(false) }
+    var adaptiveWatchdogMs by remember { mutableLongStateOf(4000L) }
+    val splashStartUptimeMs = remember { android.os.SystemClock.uptimeMillis() }
+    val fallbackAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
 
     fun finishSplash() {
         if (hasFinished.compareAndSet(false, true)) {
             onFinished()
+        }
+    }
+
+    fun triggerCodecFallback() {
+        if (!hasFinished.get() && hasFallbackTriggered.compareAndSet(false, true)) {
+            runCatching { mediaPlayerRef.value?.setSurface(null) }
+            runCatching { mediaPlayerRef.value?.release() }
+            mediaPlayerRef.value = null
+            showFallbackLogo = true
         }
     }
 
@@ -260,33 +275,69 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
                         videoAspectRatio = (w.toFloat() / h.toFloat()).coerceIn(0.4f, 3.0f)
                     }
                 }
+                setOnInfoListener { _, what, _ ->
+                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                        isVideoRenderingStarted = true
+                    }
+                    false
+                }
                 setOnPreparedListener { player ->
                     val vw = player.videoWidth
                     val vh = player.videoHeight
                     if (vw > 0 && vh > 0) {
                         videoAspectRatio = (vw.toFloat() / vh.toFloat()).coerceIn(0.4f, 3.0f)
                     }
-                    runCatching { player.start() }
+                    val durMs = runCatching { player.duration }.getOrDefault(0)
+                    if (durMs > 0) {
+                        adaptiveWatchdogMs = ((durMs / 1.5f) + 700f).roundToInt().toLong().coerceIn(1800L, 4000L)
+                    }
+                    var appliedSpeed15 = false
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                        appliedSpeed15 = runCatching {
+                            player.playbackParams = player.playbackParams.setSpeed(1.5f)
+                            true
+                        }.getOrElse {
+                            runCatching { player.playbackParams = player.playbackParams.setSpeed(1.0f) }
+                            false
+                        }
+                    }
+                    if (!appliedSpeed15 && durMs > 0) {
+                        adaptiveWatchdogMs = (durMs + 700L).coerceIn(1800L, 4000L)
+                    }
+                    runCatching { player.start() }.onFailure { triggerCodecFallback() }
                 }
                 setOnCompletionListener { finishSplash() }
                 setOnErrorListener { _, _, _ ->
-                    finishSplash()
+                    triggerCodecFallback()
                     true
                 }
                 prepareAsync()
             }
             mediaPlayerRef.value = mp
         }.onFailure {
-            finishSplash()
+            triggerCodecFallback()
         }
     }
 
     // Consume back press cleanly during splash so user never exits prematurely
     androidx.activity.compose.BackHandler(enabled = true) {}
 
-    // Safety watchdog in case a device codec hangs or fails silently
-    LaunchedEffect(Unit) {
-        delay(4500L)
+    // Crisp 700ms centered app logo fade fallback if codec fails on an OEM device
+    LaunchedEffect(showFallbackLogo) {
+        if (showFallbackLogo) {
+            fallbackAlpha.animateTo(1f, tween(220))
+            delay(280L)
+            fallbackAlpha.animateTo(0f, tween(200))
+            finishSplash()
+        }
+    }
+
+    // Adaptive watchdog: (duration / 1.5f + 700ms) coerced to 1800..4000ms
+    LaunchedEffect(adaptiveWatchdogMs, showFallbackLogo) {
+        if (showFallbackLogo) return@LaunchedEffect
+        val elapsed = (android.os.SystemClock.uptimeMillis() - splashStartUptimeMs).coerceAtLeast(0L)
+        val remaining = (adaptiveWatchdogMs - elapsed).coerceAtLeast(50L)
+        delay(remaining)
         finishSplash()
     }
 
@@ -307,38 +358,53 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        AndroidView(
-            modifier = Modifier
-                .fillMaxWidth(0.62f)
-                .aspectRatio(videoAspectRatio),
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = true
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                            startVideoOnSurface(st)
+        if (!showFallbackLogo) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxWidth(0.62f)
+                    .aspectRatio(videoAspectRatio)
+                    .graphicsLayer { alpha = if (isVideoRenderingStarted) 1f else 0f },
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        isOpaque = true
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                startVideoOnSurface(st)
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                runCatching { mediaPlayerRef.value?.setSurface(null) }
+                                runCatching { mediaPlayerRef.value?.release() }
+                                mediaPlayerRef.value = null
+                                runCatching { surfaceRef.value?.release() }
+                                surfaceRef.value = null
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                if (!isVideoRenderingStarted && mediaPlayerRef.value?.isPlaying == true) {
+                                    isVideoRenderingStarted = true
+                                }
+                            }
                         }
-
-                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
-
-                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                            runCatching { mediaPlayerRef.value?.setSurface(null) }
-                            runCatching { mediaPlayerRef.value?.release() }
-                            mediaPlayerRef.value = null
-                            runCatching { surfaceRef.value?.release() }
-                            surfaceRef.value = null
-                            return true
+                        // Guard against SurfaceTexture already being available before listener attach
+                        if (isAvailable) {
+                            surfaceTexture?.let { startVideoOnSurface(it) }
                         }
-
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                    }
-                    // Guard against SurfaceTexture already being available before listener attach
-                    if (isAvailable) {
-                        surfaceTexture?.let { startVideoOnSurface(it) }
                     }
                 }
-            }
-        )
+            )
+        } else {
+            Image(
+                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = "LumaLab",
+                modifier = Modifier
+                    .size(104.dp)
+                    .graphicsLayer { alpha = fallbackAlpha.value }
+            )
+        }
     }
 }
 
@@ -1028,6 +1094,10 @@ fun LumaLabScreen(
                                 onReorderPage = { from, to -> vm.reorderPage(from, to, recordHistory = false) },
                                 onEndPageReorder = { vm.endPageReorderGesture() },
                                 onDeletePage = { vm.deletePage(it) },
+                                onOpenPageLayout = {
+                                    vm.setActiveTab(BottomTab.BACKGROUND)
+                                    vm.toggleTool(ToolKey.BG_PAGE_LAYOUT)
+                                },
                                 onClose = { vm.togglePageRail() },
                                 modifier = Modifier.align(Alignment.BottomCenter)
                             )
@@ -1804,6 +1874,7 @@ private fun MultiPageRail(
     onReorderPage: (Int, Int) -> Unit,
     onEndPageReorder: () -> Unit,
     onDeletePage: (Int) -> Unit,
+    onOpenPageLayout: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1839,6 +1910,7 @@ private fun MultiPageRail(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallPageActionBtn(LumaLabIcons.Grid, "Page Layout") { onOpenPageLayout() }
                 SmallPageActionBtn(LumaLabIcons.Add, "Add Blank Page") { onAddPage() }
                 SmallPageActionBtn(LumaLabIcons.Copy, "Duplicate Page") { onDuplicatePage() }
                 if (currentIndex > 0) {
@@ -2173,6 +2245,7 @@ private fun LumaCanvasWorkspaceHost(
         onSelectRulerUnit = { vm.setRulerUnit(it) },
         isGridEnabled = ui.isGridEnabled,
         isGridEditMode = ui.isGridEditMode,
+        isPreviewMode = ui.isPreviewMode,
         gridConfig = ui.gridConfig,
         selectedGuide = ui.selectedGuide,
         rulerVerticalGuides = ui.rulerVerticalGuides,
@@ -2251,6 +2324,8 @@ private fun LumaCanvasWorkspaceHost(
         onCancelEraseLoupe = { vm.closeEraseColorLoupe() },
         liveTransformFlow = vm.liveTransform,
         onTwoFingerUndo = { vm.undo() },
+        onClickOverflowBadge = { _ -> vm.addLinkedTextFrameFromSelected() },
+        onUpdateWrapEdgePoints = { lid, pts, rec -> vm.updateWrapEdgePoints(lid, pts, rec) },
         modifier = Modifier.fillMaxSize()
     )
 }
@@ -2402,7 +2477,11 @@ private fun LumaBottomDockHost(
         onUnlinkFrameFlow = { vm.unlinkSelectedFrameFromFlow() },
         onUpdateInShapeText = { rec, sync, fn -> vm.updateSelectedInShapeText(rec, sync, fn) },
         onOpenInShapeFontDialog = { vm.setDialogFlags(showFontDialog = true) },
-        onSelectLayerById = { lid -> vm.selectLayer(lid) }
+        onSelectLayerById = { lid -> vm.selectLayer(lid) },
+        onTogglePreviewMode = { vm.togglePreviewMode() },
+        onUpdateGridConfig = { updater -> vm.updateGridConfig(updater) },
+        onInsertColumnBreak = { vm.insertBreakTokenInSelectedText(org.lumalab.app.engine.TextWrapEngine.CHAR_COLUMN_BREAK) },
+        onInsertBoxBreak = { vm.insertBreakTokenInSelectedText(org.lumalab.app.engine.TextWrapEngine.CHAR_BOX_BREAK) }
     )
 }
 

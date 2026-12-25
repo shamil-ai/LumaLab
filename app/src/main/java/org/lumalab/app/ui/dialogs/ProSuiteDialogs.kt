@@ -59,15 +59,8 @@ import java.io.FileOutputStream
 import kotlin.math.roundToInt
 
 // 1. 4K Tiled Upscaler Dialog
-private fun decodeBoundedUri(ctx: android.content.Context, uri: Uri, maxDim: Int = 2048): Bitmap? = runCatching {
-    val bOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bOpts) }
-    val maxSide = maxOf(bOpts.outWidth, bOpts.outHeight)
-    var sample = 1
-    while (maxSide > 0 && maxSide / sample > maxDim) sample *= 2
-    val dOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, dOpts) }
-}.getOrNull()
+private fun decodeBoundedUri(ctx: android.content.Context, uri: Uri, maxDim: Int = org.lumalab.app.engine.DeviceTierManager.maxEffectEdgePx): Bitmap? =
+    org.lumalab.app.engine.BitmapUtils.decodeBoundedUri(ctx, uri, maxDim)
 
 @Composable
 fun Upscale4KDialog(

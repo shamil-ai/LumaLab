@@ -82,15 +82,19 @@ object PdfPrintOptimizer {
             try {
                 pageIndices.forEachIndexed { seqIdx, pageIdx ->
                     val pState = state.pageProjectState(pageIdx)
-                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val bleedPad = if (showCropMarks) (minOf(w, h) * 0.025f).roundToInt().coerceIn(6, 64) else 0
+                    val fullW = w + bleedPad * 2
+                    val fullH = h + bleedPad * 2
+                    val bmp = Bitmap.createBitmap(fullW, fullH, Bitmap.Config.ARGB_8888)
                     val c = Canvas(bmp)
                     c.drawColor(Color.WHITE)
                     c.save()
+                    c.translate(bleedPad.toFloat(), bleedPad.toFloat())
                     c.scale(w.toFloat() / pState.canvasWidth.coerceAtLeast(1), h.toFloat() / pState.canvasHeight.coerceAtLeast(1))
                     CanvasRenderer.renderProject(c, pState, maxOf(w, h), synchronous = true)
                     c.restore()
                     if (showCropMarks) {
-                        drawBleedCropMarks(c, w.toFloat(), h.toFloat(), minOf(w, h) * 0.025f)
+                        drawBleedCropMarks(c, fullW.toFloat(), fullH.toFloat(), bleedPad.toFloat())
                     }
 
                     // Re-encode via JPEG to dramatically shrink raster stream inside PDF
@@ -100,10 +104,13 @@ object PdfPrintOptimizer {
                     val jpgBytes = jpgStream.toByteArray()
                     val decoded = BitmapFactory.decodeByteArray(jpgBytes, 0, jpgBytes.size)
 
-                    val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, seqIdx + 1).create()
+                    val outBleed = if (showCropMarks) (minOf(outW, outH) * 0.025f).roundToInt().coerceIn(8, 72) else 0
+                    val pageW = outW + outBleed * 2
+                    val pageH = outH + outBleed * 2
+                    val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, seqIdx + 1).create()
                     val page = pdf.startPage(pageInfo)
                     if (decoded != null) {
-                        page.canvas.drawBitmap(decoded, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+                        page.canvas.drawBitmap(decoded, null, RectF(0f, 0f, pageW.toFloat(), pageH.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
                         if (!decoded.isRecycled) decoded.recycle()
                     }
                     pdf.finishPage(page)

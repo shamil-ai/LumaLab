@@ -295,6 +295,25 @@ object PhotoshopFilterEngine {
         backdropSnapshot: Bitmap? = null
     ): Bitmap {
         if (!config.isActive() || source.isRecycled || source.width <= 0 || source.height <= 0) return source
+        var curMax = maxDim.coerceAtLeast(64)
+        for (attempt in 0..1) {
+            try {
+                return applyFilterInternal(source, config, curMax, backdropSnapshot)
+            } catch (_: OutOfMemoryError) {
+                onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+                System.gc()
+                curMax = (curMax * 0.65f).roundToInt().coerceAtLeast(256)
+            }
+        }
+        return source
+    }
+
+    private fun applyFilterInternal(
+        source: Bitmap,
+        config: PhotoshopFilterConfig,
+        maxDim: Int,
+        backdropSnapshot: Bitmap?
+    ): Bitmap {
         val swSrc = BitmapUtils.ensureSoftwareArgb8888(source)
         val safeSrc = downscale(swSrc, maxDim)
         var working = safeSrc.copy(Bitmap.Config.ARGB_8888, true)
@@ -1293,6 +1312,7 @@ object PhotoshopFilterEngine {
     }
 
     private fun applyAddNoise(bmp: Bitmap, amtFrac: Float, sizeFrac: Float = 0.2f): Bitmap {
+        if (amtFrac <= 0.005f) return bmp.copy(Bitmap.Config.ARGB_8888, true)
         val w = bmp.width; val h = bmp.height
         val px = IntArray(w * h)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
@@ -2813,6 +2833,7 @@ object PhotoshopFilterEngine {
 
     private fun applyVignetteFx(bmp: Bitmap, amountFrac: Float, featherFrac: Float): Bitmap {
         val out = bmp.copy(Bitmap.Config.ARGB_8888, true)
+        if (amountFrac <= 0.005f) return out
         val w = out.width.toFloat(); val h = out.height.toFloat()
         val cx = w / 2f; val cy = h / 2f
         val maxR = hypot(cx, cy).coerceAtLeast(1f)

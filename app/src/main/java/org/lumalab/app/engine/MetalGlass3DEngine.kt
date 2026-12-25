@@ -15,9 +15,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.lumalab.app.model.Material3DCategory
 import org.lumalab.app.model.Material3DConfig
@@ -357,6 +360,166 @@ object MetalGlass3DEngine {
         Material3DType.KNITTED_WOOL -> ProfileKind.CARVED_ORGANIC
 
         else -> ProfileKind.SMOOTH_SCULPT
+    }
+
+    private data class Render3DRequest(
+        val targetKey: String,
+        val fullKey: String,
+        val sourceBitmap: Bitmap,
+        val backdropSnapshot: Bitmap?,
+        val cfg: Material3DConfig,
+        val tintColor: Int,
+        val tintOpacity: Float,
+        val seqId: Long
+    )
+
+    private val render3dScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val render3dRequestFlow = MutableStateFlow<Render3DRequest?>(null)
+    private val requestSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val queued3dRequests = ConcurrentHashMap<String, Render3DRequest>()
+
+    private val material3dCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 2).coerceIn(6 * 1024, 24 * 1024)) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    private val fast3dCache: LruCache<String, Bitmap> by lazy {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 6).coerceIn(2048, 6144)) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int =
+                (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
+    private val lastReady3d = ConcurrentHashMap<String, Bitmap>()
+    private val _material3dRevision = MutableStateFlow(0)
+    val material3dRevision: StateFlow<Int> = _material3dRevision.asStateFlow()
+
+    init {
+        render3dScope.launch {
+            render3dRequestFlow.collectLatest { req ->
+                if (req == null) return@collectLatest
+                val src = req.sourceBitmap
+                if (src.isRecycled || src.width < 2 || src.height < 2) {
+                    queued3dRequests.remove(req.targetKey)
+                    return@collectLatest
+                }
+                val hdCap = if (DeviceTierManager.tier == DevicePerformanceTier.HIGH) 1400 else 1024
+                val safeCopy = runCatching {
+                    val sw = BitmapUtils.ensureSoftwareArgb8888(src)
+                    val scaled = downscale3d(sw, hdCap)
+                    val copy = if (scaled === src) scaled.copy(Bitmap.Config.ARGB_8888, false) else scaled
+                    if (sw !== src && sw !== scaled && sw !== copy && !sw.isRecycled) sw.recycle()
+                    copy
+                }.getOrNull() ?: return@collectLatest
+
+                try {
+                    // Stage 1: <25ms 360px preview
+                    if (fast3dCache.get(req.fullKey)?.takeIf { !it.isRecycled } == null) {
+                        ensureActive()
+                        val fastSrc = downscale3d(safeCopy, 360)
+                        val fastOut = applyMaterial3D(fastSrc, req.backdropSnapshot, req.cfg, req.tintColor, req.tintOpacity)
+                        if (fastSrc !== safeCopy && !fastSrc.isRecycled) fastSrc.recycle()
+                        ensureActive()
+                        if (!fastOut.isRecycled) {
+                            fast3dCache.put(req.fullKey, fastOut)
+                            lastReady3d[req.targetKey] = fastOut
+                            _material3dRevision.value = _material3dRevision.value + 1
+                            BitmapUtils.notifyAsyncUpdate()
+                        }
+                    }
+
+                    // Stage 2: 250ms debounced HD render (<=1024px LOW/MID, <=1400px HIGH)
+                    delay(250L)
+                    ensureActive()
+                    val hdOut = applyMaterial3D(safeCopy, req.backdropSnapshot, req.cfg, req.tintColor, req.tintOpacity)
+                    ensureActive()
+                    if (!hdOut.isRecycled) {
+                        material3dCache.put(req.fullKey, hdOut)
+                        lastReady3d[req.targetKey] = hdOut
+                        _material3dRevision.value = _material3dRevision.value + 1
+                        BitmapUtils.notifyAsyncUpdate()
+                    }
+                } finally {
+                    if (safeCopy !== src && !safeCopy.isRecycled) safeCopy.recycle()
+                    queued3dRequests.remove(req.targetKey)
+                    val nextPending = queued3dRequests.values.firstOrNull()
+                    if (nextPending != null && nextPending.fullKey != req.fullKey) {
+                        render3dRequestFlow.value = nextPending
+                    }
+                }
+            }
+        }
+    }
+
+    private fun downscale3d(bmp: Bitmap, maxDim: Int): Bitmap {
+        val maxSide = maxOf(bmp.width, bmp.height)
+        if (maxSide <= maxDim) return bmp
+        val r = maxDim.toFloat() / maxSide.toFloat()
+        return Bitmap.createScaledBitmap(
+            bmp,
+            (bmp.width * r).roundToInt().coerceAtLeast(16),
+            (bmp.height * r).roundToInt().coerceAtLeast(16),
+            true
+        )
+    }
+
+    /**
+     * Keyed ONLY by visual content (text/font/size/color/materialType/bevel/extrusion),
+     * NEVER by x, y, rotation, scale, or selection state.
+     */
+    fun getOrRequestMaterial3DPreview(
+        targetKey: String,
+        visualContentKey: String,
+        sourceBitmap: Bitmap,
+        backdropSnapshot: Bitmap?,
+        cfg: Material3DConfig,
+        tintColor: Int = Color.WHITE,
+        tintOpacity: Float = 0f
+    ): Bitmap {
+        if (!cfg.enabled || sourceBitmap.isRecycled || sourceBitmap.width < 2 || sourceBitmap.height < 2) {
+            return sourceBitmap
+        }
+        val hdCap = if (DeviceTierManager.tier == DevicePerformanceTier.HIGH) 1400 else 1024
+        val matHash = (
+            cfg.material.ordinal * 31 +
+                cfg.bevelDepth.roundToInt() * 17 +
+                cfg.extrusionDepth.roundToInt() * 13 +
+                cfg.glossShine.roundToInt() * 7 +
+                cfg.textureScale.roundToInt() * 5 +
+                cfg.surfaceRoughness.roundToInt() * 3 +
+                cfg.lightAngle.roundToInt() * 11 +
+                cfg.tintHueShift.roundToInt() * 19 +
+                cfg.preserveImageDetail.roundToInt() * 23 +
+                tintColor * 29 +
+                tintOpacity.roundToInt() * 37
+            )
+        val fullKey = "$targetKey|$visualContentKey|$matHash|$hdCap"
+        material3dCache.get(fullKey)?.takeIf { !it.isRecycled }?.let {
+            lastReady3d[targetKey] = it
+            return it
+        }
+        val fastHit = fast3dCache.get(fullKey)?.takeIf { !it.isRecycled }
+        if (fastHit != null) {
+            lastReady3d[targetKey] = fastHit
+        }
+        val curReq = render3dRequestFlow.value
+        if (curReq?.fullKey != fullKey) {
+            val req = Render3DRequest(
+                targetKey = targetKey,
+                fullKey = fullKey,
+                sourceBitmap = sourceBitmap,
+                backdropSnapshot = backdropSnapshot,
+                cfg = cfg,
+                tintColor = tintColor,
+                tintOpacity = tintOpacity,
+                seqId = requestSeq.incrementAndGet()
+            )
+            queued3dRequests[targetKey] = req
+            render3dRequestFlow.value = req
+        }
+        return fastHit
+            ?: lastReady3d[targetKey]?.takeIf { !it.isRecycled }
+            ?: sourceBitmap
     }
 
     fun applyMaterial3D(
@@ -1568,11 +1731,19 @@ object MetalGlass3DEngine {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         ) {
+            material3dCache.evictAll()
+            fast3dCache.evictAll()
+            lastReady3d.clear()
+            queued3dRequests.clear()
             swatchCache.evictAll()
             templateGlyphBmp = null
             templateBackdropBmp = null
         } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            fast3dCache.evictAll()
+            material3dCache.trimToSize(material3dCache.maxSize() / 3)
             swatchCache.trimToSize(24)
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            material3dCache.trimToSize(material3dCache.maxSize() / 2)
         }
     }
 

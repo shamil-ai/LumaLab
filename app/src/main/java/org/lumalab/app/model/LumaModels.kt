@@ -949,12 +949,25 @@ data class ProAdjustments(
     }
 
     fun hasFastMatrixOnly(): Boolean {
-        return highlights == 0f && shadows == 0f && whites == 0f && blacks == 0f &&
+        return highlights == 0f && shadows == 0f &&
             !hdrMode && toneCurve.isIdentity() && hslMix.values.all { it.isIdentity() } &&
             colorGrading.isIdentity() && blurAmount == 0f &&
             texture == 0f && clarity == 0f && dehaze == 0f &&
             vignette == 0f && grain == 0f && sharpening == 0f && noiseReduction == 0f &&
-            !removeChromaticAberration && !enableLensCorrections &&
+            !removeChromaticAberration &&
+            (!enableLensCorrections || (lensDistortion == 0f && lensVignette == 0f)) &&
+            (profileId == "none" || profileAmount == 0f) && vibrance == 0f &&
+            localMasks.none { it.enabled && it.hasAdjustments() }
+    }
+
+    fun hasFastMatrixWithOverlayOnly(): Boolean {
+        return highlights == 0f && shadows == 0f &&
+            !hdrMode && toneCurve.isIdentity() && hslMix.values.all { it.isIdentity() } &&
+            colorGrading.isIdentity() && blurAmount == 0f &&
+            texture == 0f && clarity == 0f && dehaze == 0f &&
+            sharpening == 0f && noiseReduction == 0f &&
+            !removeChromaticAberration &&
+            (!enableLensCorrections || (lensDistortion == 0f && lensVignette == 0f)) &&
             (profileId == "none" || profileAmount == 0f) && vibrance == 0f &&
             localMasks.none { it.enabled && it.hasAdjustments() }
     }
@@ -1135,7 +1148,22 @@ data class GridConfig(
     val verticalGuides: List<Float> = listOf(0.25f, 0.5f, 0.75f),
     val isMagnetSnapEnabled: Boolean = false,
     val showPrintBleed: Boolean = false,
-    val isHapticSnapEnabled: Boolean = true
+    val isHapticSnapEnabled: Boolean = true,
+    val facingPagesEnabled: Boolean = false,
+    val pageColumnCount: Int = 1,
+    val pageColumnGutterPx: Float = 24f,
+    val marginTopMm: Float = 5f,
+    val marginBottomMm: Float = 5f,
+    val marginInsideMm: Float = 5f,
+    val marginOutsideMm: Float = 5f,
+    val bleedTopMm: Float = 3f,
+    val bleedBottomMm: Float = 3f,
+    val bleedLeftMm: Float = 3f,
+    val bleedRightMm: Float = 3f,
+    val slugTopMm: Float = 0f,
+    val slugBottomMm: Float = 0f,
+    val slugLeftMm: Float = 0f,
+    val slugRightMm: Float = 0f
 )
 
 enum class PerspectiveMode(val label: String) {
@@ -1292,13 +1320,16 @@ sealed interface CanvasLayer {
 
 enum class TextWrapMode(val label: String) {
     NONE("None"),
-    BOUNDING_BOX("Bounding Box"),
-    OBJECT_SHAPE("Object Shape"),
-    JUMP_OBJECT("Jump Object")
+    JUMP_OBJECT("Jump"),
+    BOUNDING_BOX("Square"),
+    OBJECT_SHAPE("Tight"),
+    INSIDE("Inside"),
+    EDGE("Edge")
 }
 
 enum class WrapOutSide(val label: String) {
-    BOTH("Both"),
+    BOTH("Both Sides"),
+    LARGEST("Largest"),
     LEFT("Left"),
     RIGHT("Right")
 }
@@ -1493,6 +1524,9 @@ data class TextLayer(
     val columnDivider: Boolean = false,
     val balanceColumns: Boolean = false,
     val areaHeight: Float = 0f,
+    val ignoreTextWrap: Boolean = false,
+    val flowGroupId: String? = null,
+    val flowOrder: Int = 0,
     override val clipPanX: Float = 0f,
     override val clipPanY: Float = 0f,
     override val clipZoom: Float = 1f,
@@ -1607,6 +1641,12 @@ data class ImageLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val textWrapMarginL: Float = -1f,
+    val textWrapMarginR: Float = -1f,
+    val textWrapMarginT: Float = -1f,
+    val textWrapMarginB: Float = -1f,
+    val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
+    val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
     val flowGroupId: String? = null,
     val flowOrder: Int = 0,
@@ -1690,6 +1730,12 @@ data class ShapeLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val textWrapMarginL: Float = -1f,
+    val textWrapMarginR: Float = -1f,
+    val textWrapMarginT: Float = -1f,
+    val textWrapMarginB: Float = -1f,
+    val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
+    val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
     val flowGroupId: String? = null,
     val flowOrder: Int = 0,
@@ -1796,6 +1842,12 @@ data class DrawingLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val textWrapMarginL: Float = -1f,
+    val textWrapMarginR: Float = -1f,
+    val textWrapMarginT: Float = -1f,
+    val textWrapMarginB: Float = -1f,
+    val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
+    val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
     val flowGroupId: String? = null,
     val flowOrder: Int = 0,
@@ -1909,6 +1961,12 @@ data class BezierLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val textWrapMarginL: Float = -1f,
+    val textWrapMarginR: Float = -1f,
+    val textWrapMarginT: Float = -1f,
+    val textWrapMarginB: Float = -1f,
+    val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
+    val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
     val flowGroupId: String? = null,
     val flowOrder: Int = 0,
@@ -2010,6 +2068,12 @@ data class ArrowLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val textWrapMarginL: Float = -1f,
+    val textWrapMarginR: Float = -1f,
+    val textWrapMarginT: Float = -1f,
+    val textWrapMarginB: Float = -1f,
+    val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
+    val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
     val flowGroupId: String? = null,
     val flowOrder: Int = 0,
@@ -2094,6 +2158,12 @@ data class VectorLayer(
     val rasterMask: RasterMaskConfig = RasterMaskConfig(),
     val textWrapMode: TextWrapMode = TextWrapMode.NONE,
     val textWrapMargin: Float = 16f,
+    val textWrapMarginL: Float = -1f,
+    val textWrapMarginR: Float = -1f,
+    val textWrapMarginT: Float = -1f,
+    val textWrapMarginB: Float = -1f,
+    val textWrapSide: WrapOutSide = WrapOutSide.BOTH,
+    val textWrapEdgePoints: List<StrokePoint> = emptyList(),
     val inShapeText: ShapeInTextConfig = ShapeInTextConfig(),
     val flowGroupId: String? = null,
     val flowOrder: Int = 0,

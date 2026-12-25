@@ -52,7 +52,7 @@ enum class ToolKey {
     LAYER_EMBOSS, LAYER_ROTATE, LAYER_3D_ROTATE, LAYER_3D_SHAPE, LAYER_PERSPECTIVE,
     LAYER_POSITION, LAYER_RELATIVE_POS, LAYER_ERASE_COLOR, LAYER_TEXT_WRAP, LAYER_LINK,
     // Background tools
-    BG_COLOR, BG_SIZE,
+    BG_COLOR, BG_SIZE, BG_PAGE_LAYOUT,
     // Effects tools
     FX_ROTATE, FX_ADJUST,
     FX_VIGNETTE, FX_NOISE, FX_STRIPES,
@@ -101,6 +101,7 @@ data class LumaUiState(
     val rulerUnit: RulerUnit = RulerUnit.PIXELS,
     val isGridEnabled: Boolean = false,
     val isGridEditMode: Boolean = false,
+    val isPreviewMode: Boolean = false,
     val gridConfig: GridConfig = GridConfig(),
     val selectedGuide: SelectedGuide? = null,
     val showGuidePositionDialog: Boolean = false,
@@ -919,9 +920,50 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             val next = !it.gridConfig.showPrintBleed
             it.copy(
                 gridConfig = it.gridConfig.copy(showPrintBleed = next),
-                snackbarMessage = if (next) "Print Bleed Guide ON (3mm)" else "Print Bleed Guide OFF"
+                snackbarMessage = if (next) "Print Bleed Guide ON (${it.gridConfig.bleedTopMm.roundToInt()}mm)" else "Print Bleed Guide OFF"
             )
         }
+    }
+
+    fun togglePreviewMode() {
+        _ui.update { s ->
+            val next = !s.isPreviewMode
+            s.copy(
+                isPreviewMode = next,
+                snackbarMessage = if (next) "Preview Mode ON (Guides Hidden)" else "Preview Mode OFF"
+            )
+        }
+    }
+
+    fun updateGridConfig(updater: (GridConfig) -> GridConfig) {
+        _ui.update { it.copy(gridConfig = updater(it.gridConfig)) }
+    }
+
+    fun updateWrapEdgePoints(layerId: String, pts: List<StrokePoint>, recordHistory: Boolean = false) {
+        commitProjectChange(recordHistory = recordHistory) { st ->
+            st.copy(
+                layers = st.layers.map { l ->
+                    if (l.id != layerId) l else when (l) {
+                        is ImageLayer -> l.copy(textWrapEdgePoints = pts)
+                        is ShapeLayer -> l.copy(textWrapEdgePoints = pts)
+                        is VectorLayer -> l.copy(textWrapEdgePoints = pts)
+                        is BezierLayer -> l.copy(textWrapEdgePoints = pts)
+                        else -> l
+                    }
+                }
+            )
+        }
+    }
+
+    fun insertBreakTokenInSelectedText(breakChar: Char) {
+        val sel = _project.value.selectedLayer as? TextLayer ?: return
+        updateSelectedText(true) { l ->
+            val nextText = l.text + breakChar
+            val u = l.copy(text = nextText)
+            u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+        }
+        val label = if (breakChar == TextWrapEngine.CHAR_COLUMN_BREAK) "Column Break inserted" else "Box Break inserted"
+        showMessage(label)
     }
 
     fun setGridCounts(hCount: Int, vCount: Int) {
@@ -1924,7 +1966,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         _ui.update { it.copy(isBusy = true) }
         viewModelScope.launch {
-            val fullResCap = GpuTextureLimits.maxTextureSize.coerceIn(2048, 4096)
+            val fullResCap = DeviceTierManager.computeTierScaledCap(GpuTextureLimits.maxTextureSize, isTile = false)
             val decoded = BitmapUtils.decodeUriSafe(ctx, uri, fullResCap)
             if (decoded == null) {
                 _ui.update { it.copy(isBusy = false, snackbarMessage = "Could not decode selected image") }
@@ -2610,6 +2652,45 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun addLinkedTextFrameFromSelected() {
         val state = _project.value
         val sel = state.selectedLayer
+        if (sel is TextLayer) {
+            val fgid = sel.flowGroupId ?: "tflow_${java.util.UUID.randomUUID().toString().take(8)}"
+            val existingChain = state.layers.filterIsInstance<TextLayer>().filter { it.flowGroupId == fgid }
+            val maxOrder = existingChain.maxOfOrNull { it.flowOrder } ?: 1
+            val selOrder = if (sel.flowGroupId != null) sel.flowOrder else 1
+            val cw = state.canvasWidth.toFloat()
+            val ch = state.canvasHeight.toFloat()
+            val fw = (sel.width * kotlin.math.abs(sel.scaleX)).coerceIn(180f, cw * 0.48f)
+            val curH = if (sel.areaHeight > 0f) sel.areaHeight else CanvasRenderer.measureTextLayerHeight(sel).coerceIn(160f, ch * 0.48f)
+            val candX = sel.x + fw + 28f
+            val newX = if (candX + fw * 0.5f <= cw - 16f) candX else (sel.x - fw - 28f).coerceAtLeast(fw * 0.5f + 16f)
+            val newY = if (candX + fw * 0.5f <= cw - 16f || sel.x - fw - 28f >= fw * 0.5f + 16f) sel.y
+            else (sel.y + curH + 28f).coerceAtMost(ch - curH * 0.5f - 16f)
+            val nextOrder = maxOrder + 1
+            val box2 = sel.copy(
+                id = java.util.UUID.randomUUID().toString(),
+                name = "Text Box $nextOrder",
+                x = newX.coerceIn(fw * 0.5f + 8f, (cw - fw * 0.5f - 8f).coerceAtLeast(fw * 0.5f + 8f)),
+                y = newY.coerceIn(curH * 0.5f + 8f, (ch - curH * 0.5f - 8f).coerceAtLeast(curH * 0.5f + 8f)),
+                width = fw,
+                height = curH,
+                areaHeight = curH,
+                textBgColor = null,
+                textBgGradient = null,
+                flowGroupId = fgid,
+                flowOrder = nextOrder
+            )
+            commitProjectChange(recordHistory = true) { st ->
+                val updated = st.layers.map { l ->
+                    if (l.id == sel.id && l is TextLayer) {
+                        val nextArea = if (l.areaHeight > 0f) l.areaHeight else curH
+                        l.copy(flowGroupId = fgid, flowOrder = selOrder, areaHeight = nextArea, height = nextArea)
+                    } else l
+                } + box2
+                st.copy(layers = updated, selectedLayerId = sel.id)
+            }
+            showMessage("Linked Text Box $nextOrder added (1 -> $nextOrder)")
+            return
+        }
         if (sel == null || (sel !is ShapeLayer && sel !is BezierLayer && sel !is ImageLayer)) {
             openTextFrameCreator()
             return
@@ -2700,6 +2781,30 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun unlinkSelectedFrameFromFlow() {
         val state = _project.value
         val sel = state.selectedLayer ?: return
+        if (sel is TextLayer) {
+            val oldGroup = sel.flowGroupId ?: return
+            commitProjectChange(recordHistory = true) { st ->
+                val unlinked = st.layers.map { l ->
+                    if (l.id == sel.id && l is TextLayer) l.copy(flowGroupId = null, flowOrder = 0) else l
+                }
+                val remaining = unlinked.filterIsInstance<TextLayer>().filter { it.flowGroupId == oldGroup }
+                    .sortedBy { it.flowOrder }
+                val renumbered = if (remaining.size <= 1) {
+                    unlinked.map { l ->
+                        if (l is TextLayer && l.flowGroupId == oldGroup) l.copy(flowGroupId = null, flowOrder = 0) else l
+                    }
+                } else {
+                    val ordMap = remaining.mapIndexed { i, l -> l.id to (i + 1) }.toMap()
+                    unlinked.map { l ->
+                        val ord = ordMap[l.id] ?: return@map l
+                        if (l is TextLayer) l.copy(flowOrder = ord) else l
+                    }
+                }
+                st.copy(layers = renumbered)
+            }
+            showMessage("Unlinked Text Box from flow")
+            return
+        }
         val oldGroup = TextWrapEngine.flowGroupIdOf(sel) ?: return
         commitProjectChange(recordHistory = true) { st ->
             val unlinked = st.layers.map { l ->

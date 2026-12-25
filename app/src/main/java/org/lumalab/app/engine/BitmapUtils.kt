@@ -965,18 +965,19 @@ object BitmapUtils {
     suspend fun importUriToProjectAsset(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         val imagesDir = File(context.filesDir, "images").apply { mkdirs() }
         val outFile = File(imagesDir, "img_${UUID.randomUUID()}.img")
+        val effectiveMax = DeviceTierManager.computeTierScaledCap(MAX_PREVIEW_DIM, isTile = false)
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(outFile).use { output ->
                     input.copyTo(output)
                 }
             } ?: return@withContext null
-            val bmp = decodeFileSafe(outFile.absolutePath, MAX_PREVIEW_DIM)
+            val bmp = decodeFileSafe(outFile.absolutePath, effectiveMax)
             if (bmp == null) {
                 outFile.delete()
                 return@withContext null
             }
-            putCachedBitmap(outFile.absolutePath, bmp, MAX_PREVIEW_DIM)
+            putCachedBitmap(outFile.absolutePath, bmp, effectiveMax)
             putCachedAlphaTightBounds(outFile.absolutePath, computeAlphaTightBoundsSync(bmp))
             outFile.absolutePath
         } catch (_: Throwable) {
@@ -985,21 +986,31 @@ object BitmapUtils {
         }
     }
 
-    suspend fun decodeUriSafe(context: Context, uri: Uri, maxDim: Int = MAX_PREVIEW_DIM): Bitmap? =
+    /**
+     * Tier-bounded URI decoder using power-of-2 inSampleSize capped by DeviceTierManager.
+     * Prevents OOM crashes on 2GB-4GB RAM devices across gallery/camera/background/sticker imports.
+     */
+    fun decodeBoundedUri(context: Context, uri: Uri, maxDim: Int = DeviceTierManager.maxEffectEdgePx): Bitmap? {
+        val effectiveMax = DeviceTierManager.computeTierScaledCap(maxDim, isTile = false)
+        val tmpFile = runCatching { File.createTempFile("luma_import_", ".img", context.cacheDir) }.getOrNull()
+            ?: return null
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            decodeFileSafe(tmpFile.absolutePath, effectiveMax)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            tmpFile.delete()
+        }
+    }
+
+    suspend fun decodeUriSafe(context: Context, uri: Uri, maxDim: Int = DeviceTierManager.maxEffectEdgePx): Bitmap? =
         withContext(Dispatchers.IO) {
-            val tmpFile = File.createTempFile("luma_import_", ".img", context.cacheDir)
-            try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        input.copyTo(output)
-                    }
-                } ?: return@withContext null
-                decodeFileSafe(tmpFile.absolutePath, maxDim)
-            } catch (_: Throwable) {
-                null
-            } finally {
-                tmpFile.delete()
-            }
+            decodeBoundedUri(context, uri, maxDim)
         }
 
     suspend fun saveBitmapAsProjectAsset(context: Context, bitmap: Bitmap): String? = withContext(Dispatchers.IO) {

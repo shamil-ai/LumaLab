@@ -123,10 +123,7 @@ object GpuAdjustShaderEngine {
             && adj.grain == 0f
     }
 
-    fun buildFastColorMatrix(adj: ProAdjustments): ColorMatrixColorFilter {
-        val key = adj.hashCode()
-        matrixFilterCache.get(key)?.let { return it }
-
+    fun buildColorMatrix(adj: ProAdjustments): ColorMatrix {
         val cm = ColorMatrix()
 
         // 1. Exposure + HDR boost
@@ -193,8 +190,13 @@ object GpuAdjustShaderEngine {
             satCm.setSaturation(satMult)
             cm.postConcat(satCm)
         }
+        return cm
+    }
 
-        val filter = ColorMatrixColorFilter(cm)
+    fun buildFastColorMatrix(adj: ProAdjustments): ColorMatrixColorFilter {
+        val key = adj.hashCode()
+        matrixFilterCache.get(key)?.let { return it }
+        val filter = ColorMatrixColorFilter(buildColorMatrix(adj))
         matrixFilterCache.put(key, filter)
         return filter
     }

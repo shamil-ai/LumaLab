@@ -729,15 +729,26 @@ object CanvasRenderer {
         }
 
         if (hasGlobalPostFx) {
+            val useFastMatrixOnPostFx = !adj.isIdentity() && adj.hasFastMatrixOnly()
+            val overlayEffectsForPostFx = if (!adj.isIdentity() && !useFastMatrixOnPostFx) {
+                effects.copy(proAdjustments = adj.copy(vignette = 0f, grain = 0f))
+            } else effects
             if (synchronous || bitmapMaxDim > BitmapUtils.MAX_PREVIEW_DIM) {
                 val scaleDown = if (maxOf(w, h) > bitmapMaxDim) bitmapMaxDim / maxOf(w, h) else 1f
                 val rw = (w * scaleDown).roundToInt().coerceAtLeast(16)
                 val rh = (h * scaleDown).roundToInt().coerceAtLeast(16)
                 val baseBmp = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
                 val baseCanvas = Canvas(baseBmp)
+                if (useFastMatrixOnPostFx) {
+                    val cmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        colorFilter = ColorMatrixColorFilter(buildQuickColorMatrix(adj))
+                    }
+                    baseCanvas.saveLayer(0f, 0f, rw.toFloat(), rh.toFloat(), cmPaint)
+                }
                 baseCanvas.scale(rw / w, rh / h)
                 drawBackgroundLayer(baseCanvas, state.background, effects.canvasRotation, w, h, bitmapMaxDim)
-                val adjBmp = if (!adj.isIdentity()) {
+                if (useFastMatrixOnPostFx) baseCanvas.restore()
+                val adjBmp = if (!adj.isIdentity() && !useFastMatrixOnPostFx) {
                     ProAdjustmentEngine.applyAdjustments(baseBmp, adj, bitmapMaxDim).also {
                         if (it !== baseBmp && !baseBmp.isRecycled) baseBmp.recycle()
                     }
@@ -752,7 +763,7 @@ object CanvasRenderer {
                 canvas.clipRect(0f, 0f, w, h)
                 canvas.drawBitmap(postBmp, null, dst, blitP)
                 if (!postBmp.isRecycled) postBmp.recycle()
-                drawOverlayEffects(canvas, effects, w, h)
+                drawOverlayEffects(canvas, overlayEffectsForPostFx, w, h)
                 canvas.restore()
                 return
             } else {
@@ -766,9 +777,16 @@ object CanvasRenderer {
                         val rh = (h * s).roundToInt().coerceAtLeast(16)
                         val bmp = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
                         val c = Canvas(bmp)
+                        if (useFastMatrixOnPostFx) {
+                            val cmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                colorFilter = ColorMatrixColorFilter(buildQuickColorMatrix(adj))
+                            }
+                            c.saveLayer(0f, 0f, rw.toFloat(), rh.toFloat(), cmPaint)
+                        }
                         c.scale(rw / w, rh / h)
                         drawBackgroundLayer(c, state.background, effects.canvasRotation, w, h, 960)
-                        if (!adj.isIdentity()) {
+                        if (useFastMatrixOnPostFx) c.restore()
+                        if (!adj.isIdentity() && !useFastMatrixOnPostFx) {
                             ProAdjustmentEngine.applyAdjustments(bmp, adj, 960).also { res ->
                                 if (res !== bmp && !bmp.isRecycled) bmp.recycle()
                             }
@@ -783,14 +801,15 @@ object CanvasRenderer {
                     canvas.save()
                     canvas.clipRect(0f, 0f, w, h)
                     canvas.drawBitmap(fxBmp, null, dst, blitP)
-                    drawOverlayEffects(canvas, effects, w, h)
+                    drawOverlayEffects(canvas, overlayEffectsForPostFx, w, h)
                     canvas.restore()
                     return
                 }
             }
         }
 
-        if (!adj.isIdentity() && !adj.hasFastMatrixOnly()) {
+        if (!adj.isIdentity() && !adj.hasFastMatrixWithOverlayOnly()) {
+            val overlayEffectsNoDup = effects.copy(proAdjustments = adj.copy(vignette = 0f, grain = 0f))
             if (synchronous || bitmapMaxDim > BitmapUtils.MAX_PREVIEW_DIM) {
                 val scaleDown = if (maxOf(w, h) > bitmapMaxDim) bitmapMaxDim / maxOf(w, h) else 1f
                 val rw = (w * scaleDown).roundToInt().coerceAtLeast(16)
@@ -809,7 +828,7 @@ object CanvasRenderer {
                 canvas.clipRect(0f, 0f, w, h)
                 canvas.drawBitmap(processed, null, dst, blitP)
                 if (!processed.isRecycled) processed.recycle()
-                drawOverlayEffects(canvas, effects, w, h)
+                drawOverlayEffects(canvas, overlayEffectsNoDup, w, h)
                 canvas.restore()
                 return
             } else {
@@ -836,7 +855,7 @@ object CanvasRenderer {
                     canvas.save()
                     canvas.clipRect(0f, 0f, w, h)
                     canvas.drawBitmap(previewBmp, null, dst, blitP)
-                    drawOverlayEffects(canvas, effects, w, h)
+                    drawOverlayEffects(canvas, overlayEffectsNoDup, w, h)
                     canvas.restore()
                     return
                 }
@@ -844,7 +863,9 @@ object CanvasRenderer {
         }
 
         val scratch = scratchDraw.get() ?: ScratchDrawObjects()
-        val hasMatrix = !adj.isIdentity()
+        val hasMatrix = !adj.isIdentity() && adj.hasFastMatrixWithOverlayOnly() &&
+            !(adj.exposure == 0f && adj.contrast == 0f && adj.hue == 0f && adj.saturation == 0f &&
+                adj.temperature == 0f && adj.tint == 0f && adj.whites == 0f && adj.blacks == 0f && !adj.isBnW)
         val layerSaveCount = if (hasMatrix) {
             val cmPaint = scratch.paint2.apply {
                 reset()
@@ -3222,7 +3243,7 @@ object CanvasRenderer {
             "${layer.dropCapEnabled}|${layer.dropCapLines}|${layer.dropCapChars}|${layer.dropCapGap}|${layer.textWrapOptIn}|${layer.textWrapMargin}|${layer.curveAngle}|" +
             "${layer.wrapOutActive}|${layer.wrapOutSide}|${layer.wrapOutContour}|${layer.wrapInEnabled}|${layer.wrapInShape}|${layer.wrapInTargetLayerId}|" +
             "${layer.wrapInPadding}|${layer.wrapInShowBorder}|${layer.wrapInBorderColor}|${layer.wrapInBorderWidth}|" +
-            "${layer.columnCount}|${layer.columnGap}|${layer.columnDivider}|${layer.balanceColumns}|${layer.areaHeight}|" +
+            "${layer.columnCount}|${layer.columnGap}|${layer.columnDivider}|${layer.balanceColumns}|${layer.areaHeight}|${layer.ignoreTextWrap}|${layer.flowGroupId}|${layer.flowOrder}|" +
             "${layer.paddingH}|${layer.paddingV}|${layer.paddingLeft}|${layer.paddingRight}|${layer.paddingTop}|${layer.paddingBottom}|" +
             "${layer.textBgColor}|${layer.textBgGradient?.hashCode()}|${layer.textBgRadius}|${layer.texturePath}|${layer.textureScale}|" +
             "${layer.textureMaintainRatio}|${layer.stroke.hashCode()}|${layer.shadow.hashCode()}|${layer.innerShadow.hashCode()}|" +
@@ -3249,12 +3270,20 @@ object CanvasRenderer {
                 abs(layer.paddingBottom.finiteOr(0f)),
                 0f
             )
-            val extPad = if (layer.psFilter.material3d.enabled) layer.psFilter.material3d.extrusionDepth * 0.45f + layer.psFilter.material3d.bevelDepth * 0.25f else 0f
+            val extPad = if (layer.psFilter.material3d.enabled || layer.is3dTextEnabled) {
+                maxOf(
+                    layer.psFilter.material3d.extrusionDepth * 0.75f + layer.psFilter.material3d.bevelDepth * 0.35f,
+                    layer.depth3d * 0.75f,
+                    layer.fontSize * 0.42f,
+                    48f
+                )
+            } else 0f
+            val glyphPad = maxOf(layer.fontSize * 0.35f, 32f)
             val pad = maxOf(
                 64f,
                 layer.shadow.blurRadius.finiteOr(0f) * 2.2f + maxOf(abs(layer.shadow.offsetX.finiteOr(0f)), abs(layer.shadow.offsetY.finiteOr(0f))) +
-                    layer.stroke.width.finiteOr(0f) * 2.2f + bgPad + extPad + 32f
-            ).coerceAtMost(480f)
+                    layer.stroke.width.finiteOr(0f) * 2.2f + bgPad + extPad + glyphPad
+            ).coerceAtMost(520f)
             val baseW = layer.width.finiteOr(200f).coerceAtLeast(64f)
             val measuredH = maxOf(layer.height.finiteOr(64f), measureTextLayerHeight(layer)).coerceAtLeast(48f)
             val extraRefH = if (layer.reflectionEnabled) measuredH * 0.75f + abs(layer.reflectionOffsetY.finiteOr(0f)) + 32f else 0f
@@ -3262,10 +3291,9 @@ object CanvasRenderer {
             val totalW = baseW + pad * 2f
             val totalH = baseH + pad * 2f
             val maxSide = maxOf(totalW, totalH).coerceAtLeast(1f)
-            val vpZoom = (activeViewportZoom.get() ?: 1f).coerceAtLeast(1f)
-            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1f, 4f)
-            val layerMaxScale = maxOf(abs(layer.scaleX.finiteOr(1f)), abs(layer.scaleY.finiteOr(1f))).coerceAtLeast(1f)
-            val desiredScale = (layerMaxScale * vpZoom * dispDensity).coerceIn(2.0f, 8.0f)
+            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1.5f, 3.5f)
+            // Decouple cache key & render scale from x, y, rotation, scaleX/Y, and zoom so dragging/selecting never re-bakes 3D/effects
+            val desiredScale = dispDensity.coerceIn(2.0f, 3.5f)
             val isSync = synchronous || safeMaxDim > BitmapUtils.MAX_PREVIEW_DIM
             val tierCap = if (isSync) maxOf(safeMaxDim, DeviceTierManager.maxEffectEdgePx) else DeviceTierManager.maxEffectEdgePx
             val capDim = tierCap.coerceAtMost(GpuTextureLimits.maxTextureSize)
@@ -3307,8 +3335,19 @@ object CanvasRenderer {
                 }
             }
             if (layer.psFilter.isActive()) {
+                val isPureMat3d = layer.psFilter.material3d.enabled && layer.psFilter.resolvedStack().isEmpty()
                 val fil = if (isSync) {
                     PhotoshopFilterEngine.applyFilter(processed, layer.psFilter, capDim)
+                } else if (isPureMat3d) {
+                    MetalGlass3DEngine.getOrRequestMaterial3DPreview(
+                        targetKey = "m3d_txt_${layer.id}",
+                        visualContentKey = "${baseKey}_${layer.emboss.hashCode()}",
+                        sourceBitmap = processed,
+                        backdropSnapshot = null,
+                        cfg = layer.psFilter.material3d,
+                        tintColor = layer.psFilter.tintColor,
+                        tintOpacity = layer.psFilter.tintOpacity
+                    )
                 } else {
                     PhotoshopFilterEngine.getOrRequestPreview("txt_${layer.id}", "${baseKey}_${layer.emboss.hashCode()}", processed, layer.psFilter, maxCapPx = capDim)
                 }
@@ -3858,16 +3897,53 @@ object CanvasRenderer {
         canvas.scale(1f, vScale)
 
         val allLayers = activeProjectLayers.get() ?: emptyList()
-        val wrapObstaclesV2 = if (layer.textWrapOptIn || layer.wrapOutActive) {
+        val isLinkedTextBox = !layer.flowGroupId.isNullOrBlank()
+        val linkedTextChain = if (isLinkedTextBox) TextWrapEngine.resolveLinkedTextChain(allLayers, layer.flowGroupId!!) else emptyList()
+        val effectiveLayerForText = if (linkedTextChain.size > 1) {
+            val master = linkedTextChain.first()
+            if (master.id == layer.id) layer else layer.copy(
+                text = master.text,
+                fontSpans = master.fontSpans,
+                colorSpans = master.colorSpans
+            )
+        } else layer
+        val wrapObstaclesV2 = if (!layer.ignoreTextWrap && (layer.textWrapOptIn || layer.wrapOutActive)) {
             TextWrapEngine.collectObstacles(layer, allLayers, boxLeft, contentTopY) { computeWorldTightCorners(it) }
         } else emptyList()
-        if (layer.columnCount > 1 || layer.areaHeight > 0f || layer.wrapInEnabled || layer.wrapOutActive || (wrapObstaclesV2.isNotEmpty() && !layer.dropCapEnabled)) {
+        val usesFlowEngine = layer.columnCount > 1 || layer.areaHeight > 0f || layer.wrapInEnabled ||
+            layer.wrapOutActive || isLinkedTextBox ||
+            rawText.contains(TextWrapEngine.CHAR_COLUMN_BREAK) ||
+            rawText.contains(TextWrapEngine.CHAR_BOX_BREAK) ||
+            (wrapObstaclesV2.isNotEmpty() && !layer.dropCapEnabled)
+        if (usesFlowEngine) {
             val contentAreaH = (boxH - layer.paddingV * 2f - layer.spaceBefore - layer.spaceAfter).coerceAtLeast(lineHeight)
             val targetWrapInLayer = allLayers.firstOrNull { it.id == layer.wrapInTargetLayerId }
+            val flowSpannable = if (effectiveLayerForText !== layer) {
+                SpannableString(buildFormattedText(effectiveLayerForText)).also { sp ->
+                    applyPhysicalParagraphAlignSpans(sp, layer.alignment, layer.textDirection)
+                    applyParagraphIndentSpans(sp, layer, fillPaint)
+                }
+            } else spannable
+            val startOff = if (linkedTextChain.size > 1) {
+                TextWrapEngine.computeStartOffsetForLinkedTextLayer(
+                    target = layer,
+                    allLayers = allLayers,
+                    spannable = flowSpannable,
+                    fillPaint = scratch.textPaint2.apply { set(fillPaint) },
+                    lineHeight = lineHeight,
+                    effLeading = effLeading,
+                    layoutAlign = layoutAlign,
+                    dirHeuristic = dirHeuristic,
+                    obstaclesForBox = { box, bLeft, cTopY ->
+                        if (box.ignoreTextWrap) emptyList()
+                        else TextWrapEngine.collectObstacles(box, allLayers, bLeft, cTopY) { computeWorldTightCorners(it) }
+                    }
+                ).first
+            } else 0
             TextWrapEngine.flowMagazineText(
                 canvas = canvas,
-                layer = layer,
-                spannable = spannable,
+                layer = effectiveLayerForText,
+                spannable = flowSpannable,
                 fillPaint = scratch.textPaint2.apply { set(fillPaint) },
                 strokePaint = strokePaint,
                 availW = availW.toFloat(),
@@ -3878,11 +3954,12 @@ object CanvasRenderer {
                 dirHeuristic = dirHeuristic,
                 obstacles = wrapObstaclesV2,
                 targetWrapInLayer = targetWrapInLayer,
-                dryRun = false
+                dryRun = false,
+                startOffset = startOff
             )
         } else {
             TextWrapEngine.updateOverflowFlag(layer.id, false)
-            val wrapObstacles = if (layer.textWrapOptIn) collectLocalWrapObstacles(layer, boxLeft, contentTopY) else emptyList()
+            val wrapObstacles = if (!layer.ignoreTextWrap && layer.textWrapOptIn) collectLocalWrapObstacles(layer, boxLeft, contentTopY) else emptyList()
             if (layer.dropCapEnabled || wrapObstacles.isNotEmpty() || layer.hangingIndent > 0.5f) {
                 drawMagazineFlowText(
                     canvas = canvas,
@@ -4621,8 +4698,20 @@ object CanvasRenderer {
                 }
             }
             if (layer.psFilter.isActive()) {
+                val isPureMat3d = layer.psFilter.material3d.enabled && layer.psFilter.resolvedStack().isEmpty()
                 val fil = if (isSync) {
                     PhotoshopFilterEngine.applyFilter(bmp, layer.psFilter, bitmapMaxDim)
+                } else if (isPureMat3d) {
+                    val srcKey = "${layer.imagePath}_${eraseSig}_${layer.emboss.hashCode()}_${bmp.width}x${bmp.height}"
+                    MetalGlass3DEngine.getOrRequestMaterial3DPreview(
+                        targetKey = "m3d_img_${layer.id}",
+                        visualContentKey = srcKey,
+                        sourceBitmap = bmp,
+                        backdropSnapshot = null,
+                        cfg = layer.psFilter.material3d,
+                        tintColor = layer.psFilter.tintColor,
+                        tintOpacity = layer.psFilter.tintOpacity
+                    )
                 } else {
                     val srcKey = "${layer.imagePath}_${eraseSig}_${layer.emboss.hashCode()}_${bmp.width}x${bmp.height}_${bmp.generationId}"
                     PhotoshopFilterEngine.getOrRequestPreview("img_${layer.id}", srcKey, bmp, layer.psFilter)
@@ -4639,9 +4728,10 @@ object CanvasRenderer {
                 }
             }
 
-            // Step 3: Layer Adjust (ProAdjustments) ALWAYS runs AFTER Filters & 3D Materials
+            // Step 3: Layer Adjust (ProAdjustments) ALWAYS runs AFTER Filters & 3D Materials.
+            // Use fast GPU ColorMatrixColorFilter identically on BOTH preview and export for 1:1 WYSIWYG parity.
+            val useFastMatrix = !adj.isIdentity() && GpuAdjustShaderEngine.canUseInstantMatrix(adj)
             val canLiveGpu = !isSync && !hasErase && !adj.isIdentity() && !layer.emboss.enabled && !layer.psFilter.isActive()
-            val useFastMatrix = canLiveGpu && GpuAdjustShaderEngine.canUseInstantMatrix(adj)
             val useLiveAgsl = canLiveGpu && !useFastMatrix && canvas.isHardwareAccelerated &&
                 !layer.layer3d.enabled && GpuAdjustShaderEngine.canUseGpuAgslShader(adj)
 
@@ -4673,18 +4763,19 @@ object CanvasRenderer {
                     (crop.bottom * bmp.height).roundToInt().coerceIn(1, bmp.height)
                 )
             }
-            val paint = scratch.paint.apply {
-                reset()
-                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
-                if (useFastMatrix) {
-                    colorFilter = GpuAdjustShaderEngine.buildFastColorMatrix(adj)
-                }
-            }
+            val fastMatrixFilter = if (useFastMatrix) GpuAdjustShaderEngine.buildFastColorMatrix(adj) else null
             val hasTexture = !layer.texturePath.isNullOrBlank()
             val hasColorOverlay = layer.colorOverlay != null || layer.colorOverlayGradient != null
             val hasStroke = layer.stroke.enabled && layer.stroke.width > 0f
             val needsBuffer = hasTexture || hasColorOverlay || cornerR > 0.5f ||
                 layer.shadow.enabled || hasStroke || layer.innerShadow.enabled
+            val paint = scratch.paint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+                if (fastMatrixFilter != null && !needsBuffer) {
+                    colorFilter = fastMatrixFilter
+                }
+            }
 
             val useLiveAgslAdjusted = canLiveGpu && !useFastMatrix && !needsBuffer &&
                 canvas.isHardwareAccelerated && !layer.layer3d.enabled && GpuAdjustShaderEngine.canUseGpuAgslShader(adj)
@@ -4723,7 +4814,8 @@ object CanvasRenderer {
                         "${layer.width}|${layer.height}|${crop.hashCode()}|$cornerR|${layer.texturePath}|" +
                         "${layer.textureScale}|${layer.textureMaintainRatio}|${layer.colorOverlay}|" +
                         "${layer.colorOverlayGradient?.hashCode()}|${layer.colorOverlayAlpha}|" +
-                        "${layer.shadow.hashCode()}|${layer.stroke.hashCode()}|${layer.innerShadow.hashCode()}"
+                        "${layer.shadow.hashCode()}|${layer.stroke.hashCode()}|${layer.innerShadow.hashCode()}|" +
+                        "${if (fastMatrixFilter != null) adj.hashCode() else 0}"
                 } else ""
 
                 val totalW = layer.width.coerceAtLeast(1f) + padWorld * 2f
@@ -4767,7 +4859,8 @@ object CanvasRenderer {
                                     bitmapMaxDim = bitmapMaxDim,
                                     hasTexture = hasTexture,
                                     hasColorOverlay = hasColorOverlay,
-                                    hasStroke = hasStroke
+                                    hasStroke = hasStroke,
+                                    adjColorFilter = fastMatrixFilter
                                 )
                                 if (built != null && !built.isRecycled) {
                                     lastImageCompositeByLayerId[layer.id] = built to dstSnap
@@ -4792,7 +4885,8 @@ object CanvasRenderer {
                     bitmapMaxDim = bitmapMaxDim,
                     hasTexture = hasTexture,
                     hasColorOverlay = hasColorOverlay,
-                    hasStroke = hasStroke
+                    hasStroke = hasStroke,
+                    adjColorFilter = fastMatrixFilter
                 )
                 if (compBmp != null) {
                     drawImageBitmapWithOptional3D(
@@ -4886,7 +4980,8 @@ object CanvasRenderer {
         bitmapMaxDim: Int,
         hasTexture: Boolean,
         hasColorOverlay: Boolean,
-        hasStroke: Boolean
+        hasStroke: Boolean,
+        adjColorFilter: ColorFilter? = null
     ): Bitmap? {
         if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return null
         val safeMaxDim = bitmapMaxDim.coerceAtLeast(16)
@@ -4896,10 +4991,13 @@ object CanvasRenderer {
         val bw = (layer.width.finiteOr(100f).coerceAtLeast(1f) * bufScale).roundToInt().coerceIn(16, safeMaxDim)
         val bh = (layer.height.finiteOr(100f).coerceAtLeast(1f) * bufScale).roundToInt().coerceIn(16, safeMaxDim)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = adjColorFilter
+        }
         val offBmp = BitmapUtils.safeCreateBitmap(bw, bh)
         val offCanvas = Canvas(offBmp)
         val offRect = RectF(0f, 0f, bw.toFloat(), bh.toFloat())
-        offCanvas.drawBitmap(bmp, src, offRect, paint)
+        offCanvas.drawBitmap(bmp, src, offRect, imgPaint)
 
         if (hasTexture) {
             val texShader = buildTextureShader(
@@ -5159,19 +5257,17 @@ object CanvasRenderer {
         }
         if (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity()) {
             val fPad = if (layer.psFilter.isActive()) maxOf(layer.psFilter.param1.finiteOr(0f) * 1.4f, layer.psFilter.param2.finiteOr(0f), 48f) else 0f
-            val extPad = if (layer.psFilter.material3d.enabled) layer.psFilter.material3d.extrusionDepth * 0.45f + layer.psFilter.material3d.bevelDepth * 0.25f else 0f
+            val extPad = if (layer.psFilter.material3d.enabled) layer.psFilter.material3d.extrusionDepth * 0.75f + layer.psFilter.material3d.bevelDepth * 0.35f else 0f
             val pad = maxOf(
                 72f,
                 layer.shadow.blurRadius.finiteOr(0f) * 2.2f + maxOf(abs(layer.shadow.offsetX.finiteOr(0f)), abs(layer.shadow.offsetY.finiteOr(0f))) +
                     layer.stroke.width.finiteOr(0f) * 2.2f + layer.strokeBlurRadius.finiteOr(0f) * 2.2f + fPad + extPad + 24f
-            ).coerceAtMost(320f)
+            ).coerceAtMost(360f)
             val totalW = layer.width.finiteOr(100f).coerceAtLeast(32f) + pad * 2f
             val totalH = layer.height.finiteOr(100f).coerceAtLeast(32f) + pad * 2f
             val maxSide = maxOf(totalW, totalH).coerceAtLeast(1f)
-            val vpZoom = (activeViewportZoom.get() ?: 1f).coerceAtLeast(1f)
-            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1f, 4f)
-            val layerMaxScale = maxOf(abs(layer.scaleX.finiteOr(1f)), abs(layer.scaleY.finiteOr(1f))).coerceAtLeast(1f)
-            val desiredScale = (layerMaxScale * vpZoom * dispDensity).coerceIn(2.0f, 8.0f)
+            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1.5f, 3.5f)
+            val desiredScale = dispDensity.coerceIn(2.0f, 3.5f)
             val isSync = synchronous || safeMaxDim > BitmapUtils.MAX_PREVIEW_DIM
             val tierCap = if (isSync) maxOf(safeMaxDim, DeviceTierManager.maxEffectEdgePx) else DeviceTierManager.maxEffectEdgePx
             val capDim = tierCap.coerceAtMost(GpuTextureLimits.maxTextureSize)
@@ -5213,8 +5309,19 @@ object CanvasRenderer {
                 }
             }
             if (layer.psFilter.isActive()) {
+                val isPureMat3d = layer.psFilter.material3d.enabled && layer.psFilter.resolvedStack().isEmpty()
                 val fil = if (isSync) {
                     PhotoshopFilterEngine.applyFilter(processed, layer.psFilter, capDim)
+                } else if (isPureMat3d) {
+                    MetalGlass3DEngine.getOrRequestMaterial3DPreview(
+                        targetKey = "m3d_shp_${layer.id}",
+                        visualContentKey = "${baseKey}_${layer.emboss.hashCode()}",
+                        sourceBitmap = processed,
+                        backdropSnapshot = null,
+                        cfg = layer.psFilter.material3d,
+                        tintColor = layer.psFilter.tintColor,
+                        tintOpacity = layer.psFilter.tintOpacity
+                    )
                 } else {
                     PhotoshopFilterEngine.getOrRequestPreview("shp_${layer.id}", "${baseKey}_${layer.emboss.hashCode()}", processed, layer.psFilter, maxCapPx = capDim)
                 }
@@ -6110,64 +6217,70 @@ object CanvasRenderer {
         val vigEnabled = effects.vignetteEnabled || adj.vignette != 0f
         if (vigEnabled) {
             val intensity = if (effects.vignetteEnabled) effects.vignetteIntensity else (abs(adj.vignette) / 100f)
-            val radMult = if (effects.vignetteEnabled) effects.vignetteRadius else (adj.vignetteMidpoint / 100f).coerceIn(0.3f, 1.1f)
-            val featherFrac = if (effects.vignetteEnabled) (effects.vignetteFeather / 100f).coerceIn(0f, 1f) else (adj.vignetteFeather / 100f).coerceIn(0f, 1f)
-            val featherStop = (0.78f - featherFrac * 0.52f).coerceIn(0.15f, 0.85f)
-            val radius = (maxOf(w, h) * radMult).coerceAtLeast(20f)
-            val edgeAlpha = (intensity.coerceIn(0f, 1f) * 235f).roundToInt()
-            val edgeColor = if (adj.vignette > 0f && !effects.vignetteEnabled) {
-                Color.argb(edgeAlpha, 255, 255, 255)
-            } else {
-                Color.argb(edgeAlpha, 0, 0, 0)
+            if (intensity > 0.002f) {
+                val radMult = if (effects.vignetteEnabled) effects.vignetteRadius else (adj.vignetteMidpoint / 100f).coerceIn(0.3f, 1.1f)
+                val featherFrac = if (effects.vignetteEnabled) (effects.vignetteFeather / 100f).coerceIn(0f, 1f) else (adj.vignetteFeather / 100f).coerceIn(0f, 1f)
+                val featherStop = (0.78f - featherFrac * 0.52f).coerceIn(0.08f, 0.90f)
+                val radius = (maxOf(w, h) * radMult).coerceAtLeast(20f)
+                val edgeAlpha = (intensity.coerceIn(0f, 1f) * 235f).roundToInt().coerceIn(0, 255)
+                val edgeColor = if (adj.vignette > 0f && !effects.vignetteEnabled) {
+                    Color.argb(edgeAlpha, 255, 255, 255)
+                } else {
+                    Color.argb(edgeAlpha, 0, 0, 0)
+                }
+                val paint = scratch.fillPaint.apply {
+                    reset()
+                    flags = Paint.ANTI_ALIAS_FLAG
+                    style = Paint.Style.FILL
+                    shader = RadialGradient(
+                        w / 2f, h / 2f, radius,
+                        intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, edgeColor),
+                        floatArrayOf(0f, featherStop, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawRect(0f, 0f, w, h, paint)
             }
-            val paint = scratch.fillPaint.apply {
-                reset()
-                flags = Paint.ANTI_ALIAS_FLAG
-                style = Paint.Style.FILL
-                shader = RadialGradient(
-                    w / 2f, h / 2f, radius,
-                    intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, edgeColor),
-                    floatArrayOf(0f, featherStop, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawRect(0f, 0f, w, h, paint)
         }
 
         val noiseOn = effects.noiseEnabled || adj.grain > 0f
         if (noiseOn) {
             val intensity = if (effects.noiseEnabled) effects.noiseIntensity else (adj.grain / 100f)
-            val noiseScale = (0.6f + (effects.noiseSize / 100f) * 2.2f).coerceIn(0.5f, 3f)
-            scratch.matrix.reset()
-            scratch.matrix.setScale(noiseScale, noiseScale)
-            noiseShader.setLocalMatrix(scratch.matrix)
-            val paint = scratch.paint2.apply {
-                reset()
-                alpha = (intensity.coerceIn(0f, 1f) * 190f).roundToInt()
-                shader = noiseShader
+            if (intensity > 0.002f) {
+                val normUnit = (maxOf(w, h) / 1080f).coerceIn(0.5f, 2.5f)
+                val noiseScale = ((0.6f + (effects.noiseSize / 100f) * 2.2f) * normUnit).coerceIn(0.4f, 6f)
+                scratch.matrix.reset()
+                scratch.matrix.setScale(noiseScale, noiseScale)
+                noiseShader.setLocalMatrix(scratch.matrix)
+                val paint = scratch.paint2.apply {
+                    reset()
+                    alpha = (intensity.coerceIn(0f, 1f) * 190f).roundToInt().coerceIn(0, 255)
+                    shader = noiseShader
+                }
+                canvas.drawRect(0f, 0f, w, h, paint)
             }
-            canvas.drawRect(0f, 0f, w, h, paint)
         }
 
-        if (effects.stripesEnabled && effects.stripesIntensity > 0f) {
-            val spacing = effects.stripesSpacing.coerceIn(4f, 64f)
-            val paint = scratch.strokePaint.apply {
+        if (effects.stripesEnabled && effects.stripesIntensity > 0.002f) {
+            val normUnit = (maxOf(w, h) / 1080f).coerceIn(0.5f, 2.5f)
+            val spacing = (effects.stripesSpacing.coerceIn(4f, 64f) * normUnit).coerceAtLeast(3f)
+            val stripeCol = Color.argb((effects.stripesIntensity.coerceIn(0f, 1f) * 150f).roundToInt().coerceIn(0, 255), 255, 255, 255)
+            val stripeShader = LinearGradient(
+                0f, 0f, 0f, spacing,
+                intArrayOf(stripeCol, stripeCol, Color.TRANSPARENT, Color.TRANSPARENT),
+                floatArrayOf(0f, 0.28f, 0.2801f, 1f),
+                Shader.TileMode.REPEAT
+            )
+            scratch.matrix.reset()
+            scratch.matrix.setRotate(effects.stripesAngle, w / 2f, h / 2f)
+            stripeShader.setLocalMatrix(scratch.matrix)
+            val paint = scratch.fillPaint.apply {
                 reset()
                 flags = Paint.ANTI_ALIAS_FLAG
-                style = Paint.Style.STROKE
-                color = Color.argb((effects.stripesIntensity.coerceIn(0f, 1f) * 150f).roundToInt(), 255, 255, 255)
-                strokeWidth = (spacing * 0.28f).coerceAtLeast(1.5f)
+                style = Paint.Style.FILL
+                shader = stripeShader
             }
-            val diag = hypot(w, h)
-            canvas.save()
-            canvas.translate(w / 2f, h / 2f)
-            canvas.rotate(effects.stripesAngle)
-            var y = -diag
-            while (y <= diag) {
-                canvas.drawLine(-diag, y, diag, y, paint)
-                y += spacing
-            }
-            canvas.restore()
+            canvas.drawRect(0f, 0f, w, h, paint)
         }
     }
 
@@ -6470,87 +6583,5 @@ object CanvasRenderer {
     }
 
 
-    fun buildQuickColorMatrix(e: ProAdjustments): ColorMatrix {
-        val cm = ColorMatrix()
-
-        if (e.isBnW) {
-            cm.postConcat(ColorMatrix().apply { setSaturation(0f) })
-        } else if (e.saturation != 0f) {
-            val sat = (1f + e.saturation / 100f).coerceIn(0f, 2.5f)
-            cm.postConcat(ColorMatrix().apply { setSaturation(sat) })
-        }
-
-        if (e.exposure != 0f) {
-            val expMult = 2.0.pow(e.exposure / 50.0).toFloat()
-            cm.postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        expMult, 0f, 0f, 0f, 0f,
-                        0f, expMult, 0f, 0f, 0f,
-                        0f, 0f, expMult, 0f, 0f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-            )
-        }
-
-        if (e.contrast != 0f) {
-            val scale = (1f + e.contrast / 100f).coerceIn(0.15f, 2.5f)
-            val translate = 128f * (1f - scale)
-            cm.postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        scale, 0f, 0f, 0f, translate,
-                        0f, scale, 0f, 0f, translate,
-                        0f, 0f, scale, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-            )
-        }
-
-        if (e.temperature != 0f || e.tint != 0f) {
-            val t = e.temperature * 0.55f
-            val gTint = e.tint * 0.45f
-            cm.postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        1f, 0f, 0f, 0f, t - gTint * 0.25f,
-                        0f, 1f, 0f, 0f, gTint * 0.6f,
-                        0f, 0f, 1f, 0f, -t - gTint * 0.25f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-            )
-        }
-
-        if (e.hue != 0f) {
-            val rad = Math.toRadians(e.hue.toDouble())
-            val cosVal = cos(rad).toFloat()
-            val sinVal = sin(rad).toFloat()
-            val lumR = 0.213f
-            val lumG = 0.715f
-            val lumB = 0.072f
-            cm.postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        lumR + cosVal * (1 - lumR) + sinVal * (-lumR),
-                        lumG + cosVal * (-lumG) + sinVal * (-lumG),
-                        lumB + cosVal * (-lumB) + sinVal * (1 - lumB),
-                        0f, 0f,
-                        lumR + cosVal * (-lumR) + sinVal * 0.143f,
-                        lumG + cosVal * (1 - lumG) + sinVal * 0.140f,
-                        lumB + cosVal * (-lumB) + sinVal * (-0.283f),
-                        0f, 0f,
-                        lumR + cosVal * (-lumR) + sinVal * (-(1 - lumR)),
-                        lumG + cosVal * (-lumG) + sinVal * lumG,
-                        lumB + cosVal * (1 - lumB) + sinVal * lumB,
-                        0f, 0f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-            )
-        }
-        return cm
-    }
+    fun buildQuickColorMatrix(e: ProAdjustments): ColorMatrix = GpuAdjustShaderEngine.buildColorMatrix(e)
 }

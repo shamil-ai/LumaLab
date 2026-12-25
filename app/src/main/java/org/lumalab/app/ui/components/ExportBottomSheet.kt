@@ -453,7 +453,7 @@ fun ExportBottomSheet(
                                 }
                             }
                         }
-                        PixelLabToggleRow("Print Bleed & Corner Crop Marks", showBleedCropMarks) {
+                        PixelLabToggleRow("Include Bleed & Crop Marks", showBleedCropMarks) {
                             showBleedCropMarks = it
                         }
                     }

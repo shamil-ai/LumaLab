@@ -166,15 +166,11 @@ fun AiStudioDialog(
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             pickerScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val decoded = runCatching {
-                    val bOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bOpts) }
-                    var sample = 1
-                    val maxD = maxOf(bOpts.outWidth, bOpts.outHeight)
-                    while (maxD / sample > 1600) sample *= 2
-                    val dOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, dOpts) }
-                }.getOrNull()
+                val decoded = org.lumalab.app.engine.BitmapUtils.decodeBoundedUri(
+                    ctx,
+                    uri,
+                    minOf(1600, org.lumalab.app.engine.DeviceTierManager.maxEffectEdgePx)
+                )
                 if (decoded != null) {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                         manualAttachedBitmap = decoded

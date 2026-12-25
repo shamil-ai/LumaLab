@@ -3130,197 +3130,220 @@ fun ImageSizeDialog(
     val mmW = String.format(Locale.US, "%.1f", (safeW / 300f) * 25.4f)
     val mmH = String.format(Locale.US, "%.1f", (safeH / 300f) * 25.4f)
 
-    LumaFullScreenScaffoldOverlay(
-        onBack = onDismiss,
-        confirmOnBack = true,
-        containerColor = LumaColors.PureBlack,
-        topBar = {
-            Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack)) {
-                Spacer(modifier = Modifier.height(6.dp))
-                PixelLabRedCapHeader("Image Size Dialog")
-            }
-        },
-        bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth().background(LumaColors.PureBlack).imePadding()) {
-                PixelLabDialogActions(
-                    onCancel = onDismiss,
-                    onOk = { onConfirm(safeW, safeH, dontRecrop) }
-                )
-            }
-        }
-    ) {
-        Column(
+    val quickChips = remember {
+        listOf(
+            Triple("1:1", 1080, 1080),
+            Triple("4:5", 1080, 1350),
+            Triple("16:9", 1920, 1080),
+            Triple("9:16", 1080, 1920),
+            Triple("A4", 2480, 3508),
+            Triple("Custom", null, null)
+        )
+    }
+
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = false) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(LumaColors.PureBlack)
+                .background(Color(0xAA000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .imePadding()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center
         ) {
-
-            Column(
+            PixelLabDialogBox(
                 modifier = Modifier
-                    .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .wrapContentHeight()
+                    .heightIn(max = 560.dp)
             ) {
-                // Live centered readout
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(LumaColors.RowBg)
-                        .border(1.dp, LumaColors.Divider)
-                        .padding(vertical = 8.dp, horizontal = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        .wrapContentHeight()
+                        .background(LumaColors.PureBlack)
                 ) {
-                    Text(
-                        text = "Aspect Ratio : ${safeW / g}:${safeH / g}",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Pixel: $safeW x $safeH  |  Inch: $inchW x $inchH",
-                        color = LumaColors.TextSecondary,
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "CM: $cmW x $cmH  |  MM: $mmW x $mmH",
-                        color = LumaColors.TextSecondary,
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                    PixelLabRedCapHeader("Image Size")
 
-                // Pixel List unit dropdown
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Pixel List", color = LumaColors.TextSecondary, fontSize = 12.sp)
-                    Box {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Compact Aspect / Size Preset Chips
                         Row(
                             modifier = Modifier
-                                .width(175.dp)
-                                .background(LumaColors.SubtleBox)
-                                .border(1.dp, LumaColors.Divider)
-                                .clickable { showUnitMenu = true }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(selectedUnit.label, color = Color.White, fontSize = 12.sp)
-                            Icon(LumaLabIcons.ArrowDown, null, tint = LumaColors.TextSecondary, modifier = Modifier.size(14.dp))
-                        }
-                        DropdownMenu(
-                            expanded = showUnitMenu,
-                            onDismissRequest = { showUnitMenu = false },
-                            containerColor = LumaColors.PureBlack
-                        ) {
-                            ImageSizeUnit.entries.forEach { u ->
-                                DropdownMenuItem(
-                                    text = { Text(u.label, color = Color.White, fontSize = 12.sp) },
-                                    leadingIcon = { Icon(LumaLabIcons.Ruler, null, tint = Color.White, modifier = Modifier.size(15.dp)) },
-                                    onClick = {
-                                        selectedUnit = u
-                                        wText = pxToUnitStr(safeW, u)
-                                        hText = pxToUnitStr(safeH, u)
-                                        showUnitMenu = false
+                            quickChips.forEach { (label, cw, ch) ->
+                                val isSelected = if (cw != null && ch != null) {
+                                    safeW == cw && safeH == ch
+                                } else {
+                                    quickChips.none { (_, pw, ph) -> pw != null && ph != null && safeW == pw && safeH == ph }
+                                }
+                                PixelLabFlatButton(label, isSelected) {
+                                    if (cw != null && ch != null) {
+                                        wPx = cw
+                                        hPx = ch
+                                        wText = pxToUnitStr(cw, selectedUnit)
+                                        hText = pxToUnitStr(ch, selectedUnit)
+                                        selectedPreset = ImageSizePresets.firstOrNull { it.w == cw && it.h == ch } ?: ImageSizePresets.first()
                                     }
-                                )
+                                }
                             }
                         }
-                    }
-                }
 
-                // Preset dropdown
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Preset", color = LumaColors.TextSecondary, fontSize = 12.sp)
-                    Box {
-                        Row(
+                        // Compact live readout
+                        Column(
                             modifier = Modifier
-                                .width(175.dp)
-                                .background(LumaColors.SubtleBox)
+                                .fillMaxWidth()
+                                .background(LumaColors.RowBg)
                                 .border(1.dp, LumaColors.Divider)
-                                .clickable { showPresetMenu = true }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(vertical = 6.dp, horizontal = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                selectedPreset.title,
+                                text = "Ratio ${safeW / g}:${safeH / g}  •  $safeW × $safeH px",
                                 color = Color.White,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
                             )
-                            Icon(LumaLabIcons.ArrowDown, null, tint = LumaColors.TextSecondary, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "$inchW×$inchH in  |  $cmW×$cmH cm  |  $mmW×$mmH mm",
+                                color = LumaColors.TextSecondary,
+                                fontSize = 10.5.sp,
+                                textAlign = TextAlign.Center
+                            )
                         }
-                        DropdownMenu(
-                            expanded = showPresetMenu,
-                            onDismissRequest = { showPresetMenu = false },
-                            containerColor = LumaColors.PureBlack
+
+                        // Unit + Preset compact row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            ImageSizePresets.forEach { p ->
-                                DropdownMenuItem(
-                                    text = { Text(p.title, color = Color.White, fontSize = 12.sp) },
-                                    leadingIcon = { PixelLabIcon(R.drawable.pl_resize_image, null, Color.White, Modifier.size(15.dp)) },
-                                    onClick = {
-                                        selectedPreset = p
-                                        if (p.w != null && p.h != null) {
-                                            wPx = p.w
-                                            hPx = p.h
-                                            wText = pxToUnitStr(p.w, selectedUnit)
-                                            hText = pxToUnitStr(p.h, selectedUnit)
-                                        }
-                                        showPresetMenu = false
+                            Box(modifier = Modifier.weight(0.9f)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(LumaColors.SubtleBox)
+                                        .border(1.dp, LumaColors.Divider)
+                                        .clickable { showUnitMenu = true }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(selectedUnit.label, color = Color.White, fontSize = 11.5.sp, maxLines = 1)
+                                    Icon(LumaLabIcons.ArrowDown, null, tint = LumaColors.TextSecondary, modifier = Modifier.size(13.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = showUnitMenu,
+                                    onDismissRequest = { showUnitMenu = false },
+                                    containerColor = LumaColors.PureBlack
+                                ) {
+                                    ImageSizeUnit.entries.forEach { u ->
+                                        DropdownMenuItem(
+                                            text = { Text(u.label, color = Color.White, fontSize = 12.sp) },
+                                            leadingIcon = { Icon(LumaLabIcons.Ruler, null, tint = Color.White, modifier = Modifier.size(15.dp)) },
+                                            onClick = {
+                                                selectedUnit = u
+                                                wText = pxToUnitStr(safeW, u)
+                                                hText = pxToUnitStr(safeH, u)
+                                                showUnitMenu = false
+                                            }
+                                        )
                                     }
-                                )
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1.3f)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(LumaColors.SubtleBox)
+                                        .border(1.dp, LumaColors.Divider)
+                                        .clickable { showPresetMenu = true }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        selectedPreset.title,
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(LumaLabIcons.ArrowDown, null, tint = LumaColors.TextSecondary, modifier = Modifier.size(13.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = showPresetMenu,
+                                    onDismissRequest = { showPresetMenu = false },
+                                    containerColor = LumaColors.PureBlack
+                                ) {
+                                    ImageSizePresets.forEach { p ->
+                                        DropdownMenuItem(
+                                            text = { Text(p.title, color = Color.White, fontSize = 12.sp) },
+                                            leadingIcon = { PixelLabIcon(R.drawable.pl_resize_image, null, Color.White, Modifier.size(15.dp)) },
+                                            onClick = {
+                                                selectedPreset = p
+                                                if (p.w != null && p.h != null) {
+                                                    wPx = p.w
+                                                    hPx = p.h
+                                                    wText = pxToUnitStr(p.w, selectedUnit)
+                                                    hText = pxToUnitStr(p.h, selectedUnit)
+                                                }
+                                                showPresetMenu = false
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
+
+                        // Side-by-side underlined Width & Height numeric inputs
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            PixelLabUnderlinedField(
+                                value = wText,
+                                onValueChange = { raw ->
+                                    val clean = raw.filter { it.isDigit() || it == '.' }
+                                    wText = clean
+                                    wPx = unitValToPx(clean, selectedUnit, wPx)
+                                    selectedPreset = ImageSizePresets.first()
+                                },
+                                label = "Width",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            PixelLabUnderlinedField(
+                                value = hText,
+                                onValueChange = { raw ->
+                                    val clean = raw.filter { it.isDigit() || it == '.' }
+                                    hText = clean
+                                    hPx = unitValToPx(clean, selectedUnit, hPx)
+                                    selectedPreset = ImageSizePresets.first()
+                                },
+                                label = "Height",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        PixelLabToggleRow("Don't re-crop", dontRecrop) { dontRecrop = it }
                     }
-                }
 
-                // Don't re-crop switch
-                PixelLabToggleRow("Don't re-crop", dontRecrop) { dontRecrop = it }
-
-                // Side-by-side underlined Width & Height numeric inputs
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    PixelLabUnderlinedField(
-                        value = wText,
-                        onValueChange = { raw ->
-                            val clean = raw.filter { it.isDigit() || it == '.' }
-                            wText = clean
-                            wPx = unitValToPx(clean, selectedUnit, wPx)
-                            selectedPreset = ImageSizePresets.first()
-                        },
-                        label = "Width",
-                        keyboardType = KeyboardType.Decimal,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PixelLabUnderlinedField(
-                        value = hText,
-                        onValueChange = { raw ->
-                            val clean = raw.filter { it.isDigit() || it == '.' }
-                            hText = clean
-                            hPx = unitValToPx(clean, selectedUnit, hPx)
-                            selectedPreset = ImageSizePresets.first()
-                        },
-                        label = "Height",
-                        keyboardType = KeyboardType.Decimal,
-                        modifier = Modifier.weight(1f)
+                    PixelLabDialogActions(
+                        onCancel = onDismiss,
+                        onOk = { onConfirm(safeW, safeH, dontRecrop) }
                     )
                 }
             }

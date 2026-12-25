@@ -133,14 +133,22 @@ object ExportManager {
                             pageIndices.forEachIndexed { seqIdx, pageIdx ->
                                 onProgress("Rendering PDF page ${seqIdx + 1}/${pageIndices.size}", 0.1f + 0.7f * ((seqIdx + 1f) / pageIndices.size))
                                 val pageState = state.pageProjectState(pageIdx)
-                                val pageInfo = PdfDocument.PageInfo.Builder(outW, outH, seqIdx + 1).create()
+                                val bleedPad = if (options.showBleedCropMarks) (minOf(outW, outH) * 0.025f).roundToInt().coerceIn(8, 72) else 0
+                                val pageW = outW + bleedPad * 2
+                                val pageH = outH + bleedPad * 2
+                                val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, seqIdx + 1).create()
                                 val page = pdf.startPage(pageInfo)
-                                renderVectorPdfPage(page.canvas, pageState, outW, outH)
-                                if (options.showBleedCropMarks) {
-                                    PdfPrintOptimizer.drawBleedCropMarks(page.canvas, outW.toFloat(), outH.toFloat(), minOf(outW, outH) * 0.025f)
+                                if (bleedPad > 0) {
+                                    page.canvas.save()
+                                    page.canvas.translate(bleedPad.toFloat(), bleedPad.toFloat())
+                                    renderVectorPdfPage(page.canvas, pageState, outW, outH)
+                                    page.canvas.restore()
+                                    PdfPrintOptimizer.drawBleedCropMarks(page.canvas, pageW.toFloat(), pageH.toFloat(), bleedPad.toFloat())
+                                } else {
+                                    renderVectorPdfPage(page.canvas, pageState, outW, outH)
                                 }
                                 pdf.finishPage(page)
-                                pageLinks.add(PdfLinkAnnotator.collectPageLinks(pageState, outW.toFloat(), outH.toFloat()))
+                                pageLinks.add(PdfLinkAnnotator.collectPageLinks(pageState, pageW.toFloat(), pageH.toFloat()))
                             }
                             onProgress("Saving PDF atomically...", 0.9f)
                             val rawPdf = java.io.ByteArrayOutputStream().apply { pdf.writeTo(this) }.toByteArray()
