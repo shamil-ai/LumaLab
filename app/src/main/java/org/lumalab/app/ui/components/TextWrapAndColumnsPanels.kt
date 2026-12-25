@@ -255,7 +255,7 @@ fun DualObjectTextWrapPanel(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
-                    PixelLabToggleRow("Fill / Show Shape", curInCfg.showShape) { show ->
+                    PixelLabToggleRow("Show Box Fill", curInCfg.showShape) { show ->
                         onUpdateInShapeText(true, false) { it.copy(enabled = true, showShape = show) }
                     }
                 }
@@ -273,127 +273,6 @@ fun DualObjectTextWrapPanel(
                 onBeginGesture()
                 onUpdateInShapeText(false, false) { it.copy(enabled = true, innerPadding = pad) }
             }
-
-            // Full Text Styling Controls
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PixelLabFlatButton("Font (Multi)", false, icon = LumaLabIcons.Font) {
-                    if (!curInCfg.enabled) onUpdateInShapeText(true, true) { it.copy(enabled = true) }
-                    onOpenInShapeFontDialog()
-                }
-                PixelLabFlatButton("B", masterCfg.isBold) {
-                    onUpdateInShapeText(true, true) { it.copy(enabled = true, isBold = !masterCfg.isBold) }
-                }
-                PixelLabFlatButton("I", masterCfg.isItalic) {
-                    onUpdateInShapeText(true, true) { it.copy(enabled = true, isItalic = !masterCfg.isItalic) }
-                }
-                listOf(
-                    TextAlignMode.LEFT to "Left",
-                    TextAlignMode.CENTER to "Center",
-                    TextAlignMode.RIGHT to "Right",
-                    TextAlignMode.JUSTIFY to "Justify"
-                ).forEach { (al, lbl) ->
-                    PixelLabFlatButton(lbl, masterCfg.alignment == al) {
-                        onUpdateInShapeText(true, true) { it.copy(enabled = true, alignment = al) }
-                    }
-                }
-            }
-
-            PixelLabSlider(
-                label = "Text Size",
-                value = masterCfg.fontSize,
-                valueRange = 10f..140f,
-                displayValue = "${masterCfg.fontSize.roundToInt()} px",
-                nudgeStep = 1f,
-                resetValue = 26f,
-                onValueChangeFinished = onEndGesture
-            ) { fs ->
-                onBeginGesture()
-                onUpdateInShapeText(false, true) { it.copy(enabled = true, fontSize = fs) }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Color:", color = Color(0xFFCCCCCC), fontSize = 10.sp)
-                listOf(
-                    0xFFFFFFFF.toInt(),
-                    0xFF111111.toInt(),
-                    0xFFD4D4D4.toInt(),
-                    0xFFF59E0B.toInt(),
-                    0xFFEF4444.toInt(),
-                    0xFF22C55E.toInt(),
-                    0xFF38BDF8.toInt()
-                ).forEach { col ->
-                    val sel = masterCfg.color == col
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(Color(col))
-                            .border(if (sel) 2.dp else 1.dp, if (sel) Color.White else Color(0xFF555555), CircleShape)
-                            .clickable {
-                                onUpdateInShapeText(true, true) { it.copy(enabled = true, color = col) }
-                            }
-                    )
-                }
-            }
-
-            PixelLabSlider(
-                label = "Line Spacing",
-                value = masterCfg.lineSpacing,
-                valueRange = 0.7f..2.5f,
-                displayValue = String.format(java.util.Locale.US, "%.2fx", masterCfg.lineSpacing),
-                nudgeStep = 0.05f,
-                resetValue = 1.18f,
-                onValueChangeFinished = onEndGesture
-            ) { ls ->
-                onBeginGesture()
-                onUpdateInShapeText(false, true) { it.copy(enabled = true, lineSpacing = ls) }
-            }
-
-            PixelLabSlider(
-                label = "Letter Spacing",
-                value = masterCfg.letterSpacing * 100f,
-                valueRange = -10f..40f,
-                displayValue = "${(masterCfg.letterSpacing * 100f).roundToInt()}",
-                nudgeStep = 1f,
-                resetValue = 0f,
-                onValueChangeFinished = onEndGesture
-            ) { sp ->
-                onBeginGesture()
-                onUpdateInShapeText(false, true) { it.copy(enabled = true, letterSpacing = sp / 100f) }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(modifier = Modifier.weight(1f)) {
-                    PixelLabToggleRow("Shadow", masterCfg.shadow.enabled) { en ->
-                        onUpdateInShapeText(true, true) {
-                            it.copy(
-                                enabled = true,
-                                shadow = if (en) ShadowConfig(enabled = true, blurRadius = 6f, offsetX = 0f, offsetY = 2f, color = 0xCC000000.toInt())
-                                else it.shadow.copy(enabled = false)
-                            )
-                        }
-                    }
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    PixelLabToggleRow("Stroke", masterCfg.stroke.enabled) { en ->
-                        onUpdateInShapeText(true, true) {
-                            it.copy(
-                                enabled = true,
-                                stroke = if (en) StrokeConfig(enabled = true, color = 0xFF000000.toInt(), width = 2f)
-                                else it.stroke.copy(enabled = false)
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -402,6 +281,7 @@ fun DualObjectTextWrapPanel(
 fun TextWrapDrawerContent(
     layer: TextLayer,
     allLayers: List<CanvasLayer>,
+    onEditText: () -> Unit = {},
     onBeginGesture: () -> Unit,
     onEndGesture: () -> Unit,
     onUpdateText: (Boolean, (TextLayer) -> TextLayer) -> Unit
@@ -492,11 +372,22 @@ fun TextWrapDrawerContent(
                 }
             }
         } else {
-            PixelLabToggleRow("Wrap Inside Shape", layer.wrapInEnabled) { en ->
-                onUpdateText(true) { l ->
-                    val nextH = if (en && l.areaHeight <= 0f) maxOf(l.width * 0.85f, CanvasRenderer.measureTextLayerHeight(l)) else l.areaHeight
-                    val u = l.copy(wrapInEnabled = en, areaHeight = nextH)
-                    u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    PixelLabToggleRow("Wrap Inside Shape", layer.wrapInEnabled) { en ->
+                        onUpdateText(true) { l ->
+                            val nextH = if (en && l.areaHeight <= 0f) maxOf(l.width * 0.85f, CanvasRenderer.measureTextLayerHeight(l)) else l.areaHeight
+                            val u = l.copy(wrapInEnabled = en, areaHeight = nextH)
+                            u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                        }
+                    }
+                }
+                PixelLabFlatButton("Edit Text", true, icon = LumaLabIcons.Edit) {
+                    onEditText()
                 }
             }
 

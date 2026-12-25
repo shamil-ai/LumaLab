@@ -3698,9 +3698,13 @@ fun CanvasWorkspace(
                     selectionBoxPath.lineTo(corners[3].x, corners[3].y)
                     selectionBoxPath.close()
                     val boxPath = selectionBoxPath
-                    val borderStroke = 1.5.dp.toPx()
+                    val isDashedFrame = selected is ShapeLayer ||
+                        (selected is TextLayer && selected.wrapInEnabled) ||
+                        (selected is BezierLayer && selected.inShapeText.enabled) ||
+                        (selected is ImageLayer && selected.inShapeText.enabled)
+                    val borderStroke = if (selected is TextLayer && selected.wrapInEnabled) 1.0.dp.toPx() else 1.5.dp.toPx()
                     val borderColor = if (selected.isLocked) Color(0xFFF59E0B) else Color(0xFFE0E0E0)
-                    val boxStyle = if (selected is ShapeLayer) {
+                    val boxStyle = if (isDashedFrame) {
                         Stroke(
                             width = borderStroke,
                             pathEffect = shapeDashEffect
@@ -3708,13 +3712,13 @@ fun CanvasWorkspace(
                     } else {
                         Stroke(width = borderStroke)
                     }
-                    // Subtle dark outer stroke + crisp 1.5dp border (dashed for ShapeLayer)
+                    // Subtle dark outer stroke + crisp border (1dp dashed guide for ShapeLayer & Text Frames)
                     drawPath(
                         path = boxPath,
                         color = Color(0x88000000),
-                        style = if (selected is ShapeLayer) {
+                        style = if (isDashedFrame) {
                             Stroke(
-                                width = borderStroke + 1.4.dp.toPx(),
+                                width = borderStroke + 1.2.dp.toPx(),
                                 pathEffect = shapeDashEffect
                             )
                         } else {

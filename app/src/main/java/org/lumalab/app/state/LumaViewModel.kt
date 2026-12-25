@@ -90,6 +90,7 @@ enum class BatchToolMode {
 
 @Immutable
 data class LumaUiState(
+    val isSplashFinished: Boolean = false,
     val activeTab: BottomTab = BottomTab.TEXT,
     val activeTool: ToolKey = ToolKey.NONE,
     val isZoomMode: Boolean = false,
@@ -300,12 +301,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private var hasUserEditedSession: Boolean = false
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            val recents = runCatching { FontManager.getRecentFontKeys(getApplication()) }.getOrDefault(emptyList())
-            if (recents.isNotEmpty()) {
-                _ui.update { it.copy(recentFontKeys = recents) }
-            }
-        }
         viewModelScope.launch {
             MyProjectsRepository.projectsFlow.collect { cached ->
                 if (cached.isNotEmpty() || _ui.value.savedProjects.isEmpty()) {
@@ -313,10 +308,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        refreshLibraries()
-        preloadBundledAssets()
-        checkForRecoverableAutosave()
-        LumaLayerClipboard.initializeAsync(getApplication())
+        viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.yield()
+            val recents = runCatching { FontManager.getRecentFontKeys(getApplication()) }.getOrDefault(emptyList())
+            if (recents.isNotEmpty()) {
+                _ui.update { it.copy(recentFontKeys = recents) }
+            }
+            refreshLibraries()
+            preloadBundledAssets()
+            checkForRecoverableAutosave()
+            LumaLayerClipboard.initializeAsync(getApplication())
+        }
     }
 
     private fun checkForRecoverableAutosave() {
@@ -338,6 +340,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 _ui.update { it.copy(showRecoverSessionDialog = true) }
             }
         }
+    }
+
+    fun markSplashFinished() {
+        _ui.update { if (it.isSplashFinished) it else it.copy(isSplashFinished = true) }
     }
 
     fun dismissRecoverSessionDialog(discardAutosave: Boolean = false) {
@@ -2560,27 +2566,41 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val state = _project.value
         val cw = state.canvasWidth.toFloat()
         val ch = state.canvasHeight.toFloat()
-        val fw = (cw * 0.42f).coerceIn(220f, 560f)
-        val fh = (ch * 0.42f).coerceIn(220f, 560f)
-        val frame = ShapeLayer(
-            name = "Text Frame ${countLayersOfType<ShapeLayer>() + 1}",
+        val fw = (cw * 0.62f).coerceIn(260f, 720f)
+        val fh = (ch * 0.44f).coerceIn(200f, 600f)
+        val frame = TextLayer(
+            name = "Text Frame ${countLayersOfType<TextLayer>() + 1}",
             x = cw * 0.5f,
             y = ch * 0.5f,
             width = fw,
             height = fh,
-            shapeType = ShapeType.ROUNDED_RECT,
-            fillColor = 0xFF1E222A.toInt(),
-            stroke = StrokeConfig(enabled = true, color = 0xFF737373.toInt(), width = 2.5f),
-            cornerRadius = 18f,
-            inShapeText = ShapeInTextConfig(enabled = true)
+            areaHeight = fh,
+            text = "Tap Edit to type or paste your paragraph...",
+            fontSize = (minOf(cw, ch) * 0.045f).coerceIn(24f, 64f),
+            color = 0xFFFFFFFF.toInt(),
+            isBold = false,
+            alignment = TextAlignMode.LEFT,
+            verticalAlignment = TextVerticalAlign.TOP,
+            paddingH = 18f,
+            paddingV = 18f,
+            paddingLeft = 18f,
+            paddingRight = 18f,
+            paddingTop = 18f,
+            paddingBottom = 18f,
+            textBgColor = null,
+            textBgGradient = null,
+            wrapInEnabled = true,
+            wrapInShape = WrapInShapeType.ROUNDED_RECT,
+            wrapInPadding = 18f,
+            wrapInShowBorder = false
         )
         commitProjectChange(recordHistory = true) { st ->
             st.copy(layers = st.layers + frame, selectedLayerId = frame.id)
         }
         _ui.update {
             it.copy(
-                activeTab = BottomTab.ELEMENTS,
-                activeTool = ToolKey.LAYER_TEXT_WRAP,
+                activeTab = BottomTab.TEXT,
+                activeTool = ToolKey.TEXT_WRAP,
                 isDrawMode = false,
                 isMaskEditMode = false
             )
@@ -2617,10 +2637,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             width = fw,
             height = fh,
             shapeType = if (sel is ShapeLayer) sel.shapeType else ShapeType.ROUNDED_RECT,
-            fillColor = if (sel is ShapeLayer) sel.fillColor else 0xFF1E222A.toInt(),
-            stroke = sel.stroke,
+            fillColor = if (sel is ShapeLayer) sel.fillColor else 0x00000000,
+            stroke = if (sel is ShapeLayer) sel.stroke else StrokeConfig(enabled = false),
             cornerRadius = if (sel is ShapeLayer) sel.cornerRadius else 18f,
-            inShapeText = masterCfg,
+            inShapeText = masterCfg.copy(showShape = false),
             flowGroupId = fgid,
             flowOrder = nextOrder
         )

@@ -683,12 +683,16 @@ object TextWrapEngine {
                         .setMaxLines(1)
                         .build()
 
+                    if (probeLayout.lineCount <= 0) break
                     val lineEnd = probeLayout.getLineEnd(0).coerceIn(offset + 1, nlPos)
                     val isParaEnd = lineEnd >= nlPos
+                    var drawEnd = lineEnd
+                    while (drawEnd > offset && spannable[drawEnd - 1] == ' ') drawEnd--
+                    if (drawEnd <= offset) drawEnd = lineEnd
 
                     if (canvas != null) {
                         val drawLayoutBuilder = { p: TextPaint ->
-                            StaticLayout.Builder.obtain(spannable, offset, lineEnd, p, spanW)
+                            StaticLayout.Builder.obtain(spannable, offset, drawEnd, p, spanW)
                                 .setAlignment(layoutAlign)
                                 .setLineSpacing(0f, effLeading)
                                 .setTextDirection(dirHeuristic)
@@ -1048,12 +1052,16 @@ object TextWrapEngine {
                         .setIncludePad(false)
                         .setMaxLines(1)
                         .build()
+                    if (probeLayout.lineCount <= 0) break
                     val lineEnd = probeLayout.getLineEnd(0).coerceIn(charOffset + 1, nlPos)
                     val isParaEnd = lineEnd >= nlPos
+                    var drawEnd = lineEnd
+                    while (drawEnd > charOffset && spannable[drawEnd - 1] == ' ') drawEnd--
+                    if (drawEnd <= charOffset) drawEnd = lineEnd
                     linesForFrame.add(
                         InShapeLineSpan(
                             start = charOffset,
-                            end = lineEnd,
+                            end = drawEnd,
                             x = sL,
                             y = cursorY,
                             width = spanW,

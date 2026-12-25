@@ -16,20 +16,26 @@ class LumaLabApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // Keep DeviceTierManager.init synchronous (<2ms, zero disk I/O) so CanvasRenderer,
+        // BitmapUtils, and LumaViewModel never hit an uninitialized tier profile.
         runCatching { org.lumalab.app.engine.DeviceTierManager.init(this) }
         installCrashHandler()
-        isOpenCvReady = try {
-            OpenCVLoader.initLocal().also { loaded ->
-                if (!loaded) {
-                    Log.w(TAG, "OpenCVLoader.initLocal() returned false")
+        // Defer heavy native OpenCV loading and repository prewarming off the Main Thread
+        // so MainActivity + SplashIntroOverlay mount on frame 1 with zero black-screen delay.
+        Thread({
+            isOpenCvReady = try {
+                OpenCVLoader.initLocal().also { loaded ->
+                    if (!loaded) {
+                        Log.w(TAG, "OpenCVLoader.initLocal() returned false")
+                    }
                 }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to initialize OpenCV locally", t)
+                false
             }
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to initialize OpenCV locally", t)
-            false
-        }
-        runCatching { org.lumalab.app.engine.MyProjectsRepository.prewarmAsync(this) }
-        runCatching { org.lumalab.app.engine.LumaLayerClipboard.initializeAsync(this) }
+            runCatching { org.lumalab.app.engine.MyProjectsRepository.prewarmAsync(this) }
+            runCatching { org.lumalab.app.engine.LumaLayerClipboard.initializeAsync(this) }
+        }, "lumalab-app-init").start()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -62,14 +68,20 @@ class LumaLabApplication : Application() {
                 }
 
                 runCatching {
+                    org.lumalab.app.engine.LumaAnalytics.recordUncaughtCrash(this, throwable)
+                }
+
+                runCatching {
                     getExternalFilesDir(null)?.let { dir ->
                         dir.mkdirs()
+                        File(dir, "last_crash.txt").writeText(report)
                         File(dir, "lumalab_last_crash.txt").writeText(report)
                     }
                 }
                 runCatching {
                     val dlDir = File("/storage/emulated/0/Download")
                     if (dlDir.exists() || dlDir.mkdirs()) {
+                        File(dlDir, "lumalab_last_crash.txt").writeText(report)
                         File(dlDir, "lumalab_crash.txt").writeText(report)
                     }
                 }

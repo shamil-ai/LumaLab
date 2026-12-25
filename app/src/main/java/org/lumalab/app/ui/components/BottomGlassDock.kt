@@ -98,6 +98,7 @@ import org.lumalab.app.engine.AssetMediaItem
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.BuiltInPresets
 import org.lumalab.app.engine.CanvasRenderer
+import org.lumalab.app.engine.LumaAnalytics
 import org.lumalab.app.engine.OfflineBgRemover
 import org.lumalab.app.engine.PlabPreset
 import org.lumalab.app.engine.PosterPreset
@@ -549,6 +550,7 @@ fun BottomGlassDock(
                             selectedText = selectedLayer as? TextLayer,
                             activeTool = ui.activeTool,
                             onAddText = onAddText,
+                            onOpenTextFrame = onOpenTextFrame,
                             onEditText = onEditText,
                             onToggleTool = onToggleTool,
                             onOpenMask = { onOpenMaskMode(false) },
@@ -1742,6 +1744,7 @@ private fun TextToolsStrip(
     selectedText: TextLayer?,
     activeTool: ToolKey,
     onAddText: () -> Unit,
+    onOpenTextFrame: () -> Unit,
     onEditText: (String) -> Unit,
     onToggleTool: (ToolKey) -> Unit,
     onOpenMask: () -> Unit,
@@ -1761,6 +1764,7 @@ private fun TextToolsStrip(
     ) {
         if (selectedText == null) {
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
+            ToolStripVectorButton("text frame", ProStudioIcons.TextWrapIn, false, onClick = onOpenTextFrame)
         } else {
             if (selectedText.parentGroupId != null) {
                 ToolStripVectorButton("parent grp", LumaLabIcons.GroupWorkspaces, false) {
@@ -1801,6 +1805,8 @@ private fun TextToolsStrip(
             ToolStripButton("3d text", R.drawable.pl_controls_3d, activeTool == ToolKey.TEXT_3D_DEPTH || selectedText.is3dTextEnabled) { onToggleTool(ToolKey.TEXT_3D_DEPTH) }
             ToolStripButton("3d shadow", R.drawable.pl_shadow_3d, activeTool == ToolKey.TEXT_3D_SHADOW || selectedText.shadow3dEnabled) { onToggleTool(ToolKey.TEXT_3D_SHADOW) }
             ToolStripButton("reflection", R.drawable.pl_controls_reflection, activeTool == ToolKey.TEXT_REFLECTION || selectedText.reflectionEnabled) { onToggleTool(ToolKey.TEXT_REFLECTION) }
+            ToolStripVectorButton("text wrap", ProStudioIcons.TextWrapOut, activeTool == ToolKey.TEXT_WRAP || selectedText.wrapOutActive || selectedText.wrapInEnabled) { onToggleTool(ToolKey.TEXT_WRAP) }
+            ToolStripVectorButton("text frame", ProStudioIcons.TextWrapIn, false, onClick = onOpenTextFrame)
             ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         }
     }
@@ -1923,12 +1929,6 @@ private fun ElementToolsStrip(
                 kind = ElementTileKind.ARROW,
                 active = activeTool == ToolKey.ARROW_EDITOR,
                 onClick = onOpenArrowCreator
-            )
-            ElementTileButton(
-                label = "text frame",
-                kind = ElementTileKind.TEXT_FRAME,
-                active = false,
-                onClick = onOpenTextFrame
             )
         } else {
             if (selectedLayer != null && selectedLayer.parentGroupId != null) {
@@ -2364,6 +2364,7 @@ private fun ToolParameterContent(
                     activeType = textLayer.psFilter.activeEditEntry()?.filterType,
                     activeMaterial = textLayer.psFilter.material3d.takeIf { it.enabled }?.material,
                     onSelectMaterial = { mat ->
+                        LumaAnalytics.trackEvent("use_3d_material", mat?.label ?: "none")
                         onBeginGesture()
                         onUpdateText(false) { l -> l.copy(psFilter = l.psFilter.withMaterial3D(mat)) }
                         onEndGesture()
@@ -2641,6 +2642,7 @@ private fun ToolParameterContent(
             TextWrapDrawerContent(
                 layer = textLayer,
                 allLayers = project.layers,
+                onEditText = onEditInShapeText,
                 onBeginGesture = onBeginGesture,
                 onEndGesture = onEndGesture,
                 onUpdateText = onUpdateText
@@ -3469,6 +3471,7 @@ private fun ToolParameterContent(
                     activeType = shp.psFilter.activeEditEntry()?.filterType,
                     activeMaterial = shp.psFilter.material3d.takeIf { it.enabled }?.material,
                     onSelectMaterial = { mat ->
+                        LumaAnalytics.trackEvent("use_3d_material", mat?.label ?: "none")
                         onBeginGesture()
                         onUpdateShape(false) { it.copy(psFilter = it.psFilter.withMaterial3D(mat)) }
                         onEndGesture()
@@ -6804,7 +6807,10 @@ private fun PhotoshopFilterDrawerContent(
             Material3DStudioSection(
                 matConfig = config.material3d,
                 isImageLayer = isImageLayer,
-                onSelectMaterial = { mat -> onUpdateConfig(config.withMaterial3D(mat)) },
+                onSelectMaterial = { mat ->
+                    LumaAnalytics.trackEvent("use_3d_material", mat?.label ?: "none")
+                    onUpdateConfig(config.withMaterial3D(mat))
+                },
                 onUpdateMaterialConfig = { nextMat -> onUpdateConfig(config.copy(material3d = nextMat)) }
             )
         } else {

@@ -78,6 +78,7 @@ import org.lumalab.app.engine.ExportManager
 import org.lumalab.app.engine.GitHubAutoUpdater
 import org.lumalab.app.engine.GitHubReleaseUpdate
 import org.lumalab.app.engine.GpuTextureLimits
+import org.lumalab.app.engine.LumaAnalytics
 import org.lumalab.app.engine.PixelLabStorage
 import org.lumalab.app.engine.UpdateCheckResult
 import org.lumalab.app.model.*
@@ -119,6 +120,21 @@ class MainActivity : ComponentActivity() {
         extractPlpUri(intent)?.let { incomingPlpUriState.value = it }
     }
 
+    override fun onResume() {
+        super.onResume()
+        LumaAnalytics.onAppResume(applicationContext)
+    }
+
+    override fun onPause() {
+        LumaAnalytics.onAppPause()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        LumaAnalytics.onAppStop()
+        super.onStop()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         runCatching { org.lumalab.app.engine.DeviceTierManager.onTrimMemory(level) }
@@ -146,12 +162,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         extractPlpUri(intent)?.let { incomingPlpUriState.value = it }
 
-        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         val crashMsgState = mutableStateOf<String?>(null)
-        Thread.setDefaultUncaughtExceptionHandler { t, e ->
-            crashMsgState.value = e.stackTraceToString().take(1800)
-            defaultHandler?.uncaughtException(t, e)
+        if (!crashHandlerInstalled) {
+            crashHandlerInstalled = true
+            val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { t, e ->
+                LumaAnalytics.recordUncaughtCrash(applicationContext, e)
+                crashMsgState.value = e.stackTraceToString().take(1800)
+                defaultHandler?.uncaughtException(t, e)
+            }
         }
+        LumaAnalytics.initAndStartSession(applicationContext)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK),
@@ -159,33 +180,34 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             LumaLabTheme {
-                var showIntroSplash by rememberSaveable { mutableStateOf(true) }
+                val vm: LumaViewModel = viewModel()
+                val ui by vm.ui.collectAsState()
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                    LumaLabScreen(
-                        isSplashFinished = !showIntroSplash,
-                        crashMessage = crashMsgState.value,
-                        onDismissCrash = { crashMsgState.value = null },
-                        incomingPlpUri = incomingPlpUriState.value,
-                        onConsumedIncomingPlp = { incomingPlpUriState.value = null }
-                    )
-                    if (showIntroSplash) {
+                    if (!ui.isSplashFinished) {
                         SplashIntroOverlay(
-                            onFinished = { showIntroSplash = false }
+                            onFinished = { vm.markSplashFinished() }
+                        )
+                    } else {
+                        LumaLabScreen(
+                            isSplashFinished = true,
+                            crashMessage = crashMsgState.value,
+                            onDismissCrash = { crashMsgState.value = null },
+                            incomingPlpUri = incomingPlpUriState.value,
+                            onConsumedIncomingPlp = { incomingPlpUriState.value = null },
+                            vm = vm
                         )
                     }
-                    LaunchedEffect(showIntroSplash) {
-                        if (!showIntroSplash) {
-                            val appCtx = this@MainActivity.applicationContext
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                runCatching {
-                                    org.lumalab.app.engine.FontManager.listBundledFonts(appCtx)
-                                    org.lumalab.app.engine.FontManager.loadCachedCustomFontsIndex(appCtx)
-                                    org.lumalab.app.engine.BundledAssetManager.loadStickers(appCtx)
-                                    org.lumalab.app.engine.BundledAssetManager.loadTypography(appCtx)
-                                    org.lumalab.app.engine.BundledAssetManager.loadBackgrounds(appCtx)
-                                    org.lumalab.app.engine.BundledAssetManager.loadTextStyles(appCtx)
-                                    org.lumalab.app.engine.BundledAssetManager.loadPresets(appCtx)
-                                }
+                    LaunchedEffect(Unit) {
+                        val appCtx = this@MainActivity.applicationContext
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching {
+                                org.lumalab.app.engine.FontManager.listBundledFonts(appCtx)
+                                org.lumalab.app.engine.FontManager.loadCachedCustomFontsIndex(appCtx)
+                                org.lumalab.app.engine.BundledAssetManager.loadStickers(appCtx)
+                                org.lumalab.app.engine.BundledAssetManager.loadTypography(appCtx)
+                                org.lumalab.app.engine.BundledAssetManager.loadBackgrounds(appCtx)
+                                org.lumalab.app.engine.BundledAssetManager.loadTextStyles(appCtx)
+                                org.lumalab.app.engine.BundledAssetManager.loadPresets(appCtx)
                             }
                         }
                     }
@@ -193,53 +215,86 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    companion object {
+        @Volatile
+        private var crashHandlerInstalled = false
+    }
 }
 
 @Composable
 private fun SplashIntroOverlay(onFinished: () -> Unit) {
     val context = LocalContext.current
-    var fadingOut by remember { mutableStateOf(false) }
-    var canSkip by remember { mutableStateOf(false) }
-    var finished by remember { mutableStateOf(false) }
-    val overlayAlpha by animateFloatAsState(
-        targetValue = if (fadingOut) 0f else 1f,
-        animationSpec = tween(durationMillis = 200),
-        label = "splashFadeOut"
-    )
-
-    fun triggerFadeOut() {
-        if (!fadingOut) fadingOut = true
-    }
-
-    LaunchedEffect(Unit) {
-        delay(800L)
-        canSkip = true
-        delay(3700L) // 4.5s max total guard
-        triggerFadeOut()
-    }
-
-    LaunchedEffect(fadingOut) {
-        if (fadingOut && !finished) {
-            delay(210L)
-            if (!finished) {
-                finished = true
-                onFinished()
-            }
-        }
-    }
-
+    val hasStarted = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val hasFinished = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
     val surfaceRef = remember { mutableStateOf<Surface?>(null) }
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
 
+    fun finishSplash() {
+        if (hasFinished.compareAndSet(false, true)) {
+            onFinished()
+        }
+    }
+
+    fun startVideoOnSurface(st: SurfaceTexture) {
+        if (!hasStarted.compareAndSet(false, true)) return
+        runCatching {
+            val surface = Surface(st)
+            surfaceRef.value = surface
+            val afd = context.resources.openRawResourceFd(R.raw.logo_animation)
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                isLooping = false
+                setVolume(0f, 0f)
+                setSurface(surface)
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                setOnVideoSizeChangedListener { _, w, h ->
+                    if (w > 0 && h > 0) {
+                        videoAspectRatio = (w.toFloat() / h.toFloat()).coerceIn(0.4f, 3.0f)
+                    }
+                }
+                setOnPreparedListener { player ->
+                    val vw = player.videoWidth
+                    val vh = player.videoHeight
+                    if (vw > 0 && vh > 0) {
+                        videoAspectRatio = (vw.toFloat() / vh.toFloat()).coerceIn(0.4f, 3.0f)
+                    }
+                    runCatching { player.start() }
+                }
+                setOnCompletionListener { finishSplash() }
+                setOnErrorListener { _, _, _ ->
+                    finishSplash()
+                    true
+                }
+                prepareAsync()
+            }
+            mediaPlayerRef.value = mp
+        }.onFailure {
+            finishSplash()
+        }
+    }
+
+    // Consume back press cleanly during splash so user never exits prematurely
+    androidx.activity.compose.BackHandler(enabled = true) {}
+
+    // Safety watchdog in case a device codec hangs or fails silently
+    LaunchedEffect(Unit) {
+        delay(4500L)
+        finishSplash()
+    }
+
     DisposableEffect(Unit) {
         onDispose {
-            runCatching {
-                mediaPlayerRef.value?.stop()
-            }
-            runCatching {
-                mediaPlayerRef.value?.release()
-            }
+            runCatching { mediaPlayerRef.value?.setSurface(null) }
+            runCatching { mediaPlayerRef.value?.stop() }
+            runCatching { mediaPlayerRef.value?.release() }
             mediaPlayerRef.value = null
             runCatching { surfaceRef.value?.release() }
             surfaceRef.value = null
@@ -249,86 +304,37 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .zIndex(999f)
-            .graphicsLayer { alpha = overlayAlpha }
-            .background(Color.Black)
-            .pointerInput(Unit) {
-                detectTapGestures {
-                    if (canSkip) triggerFadeOut()
-                }
-            },
+            .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
         AndroidView(
             modifier = Modifier
-                .fillMaxWidth(0.42f)
+                .fillMaxWidth(0.62f)
                 .aspectRatio(videoAspectRatio),
             factory = { ctx ->
                 TextureView(ctx).apply {
-                    val tv = this
-                    tv.alpha = 0f
-                    tv.isOpaque = true
-
+                    isOpaque = true
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                            val surf = Surface(st)
-                            surfaceRef.value = surf
-                            runCatching {
-                                val afd = ctx.resources.openRawResourceFd(R.raw.logo_animation)
-                                val mp = MediaPlayer().apply {
-                                    setAudioAttributes(
-                                        AudioAttributes.Builder()
-                                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                                            .build()
-                                    )
-                                    setVolume(0f, 0f)
-                                    setSurface(surf)
-                                    setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                                    afd.close()
-                                    setOnVideoSizeChangedListener { _, vw, vh ->
-                                        if (vw > 0 && vh > 0) {
-                                            videoAspectRatio = (vw.toFloat() / vh.toFloat()).coerceIn(0.4f, 3.0f)
-                                        }
-                                    }
-                                    setOnInfoListener { _, what, _ ->
-                                        if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                                            tv.alpha = 1f
-                                        }
-                                        false
-                                    }
-                                    setOnPreparedListener { prepared ->
-                                        val vw = prepared.videoWidth
-                                        val vh = prepared.videoHeight
-                                        if (vw > 0 && vh > 0) {
-                                            videoAspectRatio = (vw.toFloat() / vh.toFloat()).coerceIn(0.4f, 3.0f)
-                                        }
-                                        prepared.start()
-                                        tv.postDelayed({ tv.alpha = 1f }, 60L)
-                                    }
-                                    setOnCompletionListener { triggerFadeOut() }
-                                    setOnErrorListener { _, _, _ ->
-                                        triggerFadeOut()
-                                        true
-                                    }
-                                    prepareAsync()
-                                }
-                                mediaPlayerRef.value = mp
-                            }.onFailure {
-                                triggerFadeOut()
-                            }
+                            startVideoOnSurface(st)
                         }
 
                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
 
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                             runCatching { mediaPlayerRef.value?.setSurface(null) }
+                            runCatching { mediaPlayerRef.value?.release() }
+                            mediaPlayerRef.value = null
                             runCatching { surfaceRef.value?.release() }
                             surfaceRef.value = null
                             return true
                         }
 
                         override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                    }
+                    // Guard against SurfaceTexture already being available before listener attach
+                    if (isAvailable) {
+                        surfaceTexture?.let { startVideoOnSurface(it) }
                     }
                 }
             }
@@ -600,6 +606,7 @@ fun LumaLabScreen(
             } catch (_: SecurityException) {
             } catch (_: Throwable) {
             }
+            LumaAnalytics.trackEvent("import_project", "uri")
             vm.importProjectFile(uri)
         }
     }
@@ -832,6 +839,24 @@ fun LumaLabScreen(
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
+    }
+
+    LaunchedEffect(
+        ui.showAiStudioDialog,
+        ui.showEraseEditor,
+        ui.showModernEraseEditor,
+        ui.showProjectBrowserDialog,
+        ui.showExportSheet
+    ) {
+        val screenName = when {
+            ui.showAiStudioDialog -> "AIStudio"
+            ui.showEraseEditor -> "Eraser"
+            ui.showModernEraseEditor -> "ModernErase"
+            ui.showProjectBrowserDialog -> "MyProjects"
+            ui.showExportSheet -> "Export"
+            else -> "Editor"
+        }
+        LumaAnalytics.setCurrentScreen(screenName)
     }
 
     // Show non-blocking Toast confirmation for Save as PSD / exports / import status
@@ -1442,7 +1467,10 @@ private fun LumaLabProjectAndAiDialogs(
 ) {
     if (ui.showStorageImportDialog) {
         StorageFilePickerDialog(
-            onPickFile = { file -> vm.importProjectFromFile(file) },
+            onPickFile = { file ->
+                LumaAnalytics.trackEvent("import_project", file.extension.ifBlank { "file" })
+                vm.importProjectFromFile(file)
+            },
             onLaunchSystemPicker = {
                 vm.setDialogFlags(showStorageImportDialog = false)
                 onLaunchPlpPicker()
@@ -1681,6 +1709,7 @@ private fun LumaLabExportAndErrorDialogs(
                 }
             },
             onExport = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode, targetPdfBytes, bleedMarks ->
+                LumaAnalytics.trackEvent("export_image", "${fmt.label} ${w}x${h} ($scopeMode)")
                 vm.exportProject(
                     fmt, w, h, name, scopeMode, range,
                     outlineText = outlineText,
@@ -2076,7 +2105,10 @@ private fun LumaTopBarHost(
         onOpenTemplateStore = { onOpenProSuiteDialog(ProSuiteDialogType.TEMPLATE_STORE) },
         onOpenBulkGenerator = { onOpenProSuiteDialog(ProSuiteDialogType.BULK_GENERATOR) },
         onOpenMagicResize = { onOpenProSuiteDialog(ProSuiteDialogType.MAGIC_RESIZE) },
-        onOpenAiStudio = { vm.setDialogFlags(showAiStudioDialog = true) },
+        onOpenAiStudio = {
+            LumaAnalytics.trackEvent("use_ai_studio", "open")
+            vm.setDialogFlags(showAiStudioDialog = true)
+        },
         onToggleLayers = { vm.toggleLayerDrawer() },
         onOpenPages = { vm.togglePageRail() }
     )
@@ -2258,8 +2290,14 @@ private fun LumaBottomDockHost(
         },
         onStartDefaultProject = { vm.startDefaultProject() },
         onOpenProAdjust = { forLayer -> vm.openProAdjust(forLayer) },
-        onOpenEraseEditor = { vm.setDialogFlags(showEraseEditor = true) },
-        onOpenModernErase = { vm.setDialogFlags(showModernEraseEditor = true) },
+        onOpenEraseEditor = {
+            LumaAnalytics.trackEvent("use_eraser", "classic")
+            vm.setDialogFlags(showEraseEditor = true)
+        },
+        onOpenModernErase = {
+            LumaAnalytics.trackEvent("use_eraser", "modern")
+            vm.setDialogFlags(showModernEraseEditor = true)
+        },
         onOpenMaskMode = { isBezier ->
             vm.setDialogFlags(isMaskEditMode = true, maskEditMode = if (isBezier) 1 else 0)
         },
@@ -2355,7 +2393,10 @@ private fun LumaBottomDockHost(
         onAutoFitTextFontSize = { vm.autoFitSelectedTextSize() },
         onPickDesignerIcon = { vm.addDesignerVectorIcon(it) },
         onCommitEditedImageBitmap = { lid, bmp -> vm.commitEditedImageBitmap(lid, bmp) },
-        onOpenTextFrame = { vm.openTextFrameCreator() },
+        onOpenTextFrame = {
+            LumaAnalytics.trackEvent("text_frame", "create")
+            vm.openTextFrameCreator()
+        },
         onAddLinkedTextFrame = { vm.addLinkedTextFrameFromSelected() },
         onLinkFramesFlow = { ids -> vm.linkFramesIntoFlow(ids) },
         onUnlinkFrameFlow = { vm.unlinkSelectedFrameFromFlow() },

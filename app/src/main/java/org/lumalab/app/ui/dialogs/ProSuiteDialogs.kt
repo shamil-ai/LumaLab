@@ -59,6 +59,16 @@ import java.io.FileOutputStream
 import kotlin.math.roundToInt
 
 // 1. 4K Tiled Upscaler Dialog
+private fun decodeBoundedUri(ctx: android.content.Context, uri: Uri, maxDim: Int = 2048): Bitmap? = runCatching {
+    val bOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bOpts) }
+    val maxSide = maxOf(bOpts.outWidth, bOpts.outHeight)
+    var sample = 1
+    while (maxSide > 0 && maxSide / sample > maxDim) sample *= 2
+    val dOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, dOpts) }
+}.getOrNull()
+
 @Composable
 fun Upscale4KDialog(
     initialSource: Bitmap?,
@@ -79,7 +89,7 @@ fun Upscale4KDialog(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
-                val bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                val bmp = decodeBoundedUri(ctx, uri, maxDim = 2048)
                 if (bmp != null) {
                     withContext(Dispatchers.Main) {
                         sourceBmp = bmp
@@ -195,7 +205,7 @@ fun PosterBgExtractorDialog(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
-                val bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                val bmp = decodeBoundedUri(ctx, uri, maxDim = 2048)
                 if (bmp != null) withContext(Dispatchers.Main) { sourceBmp = bmp; extracted = null }
             }
         }
