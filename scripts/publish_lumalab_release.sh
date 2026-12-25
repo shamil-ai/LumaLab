@@ -368,7 +368,7 @@ PYEOF
     done
     echo "Uploading ${fname} via curl -4 --http1.1..."
     ASSET_RESP="$STAGE_DIR/upload_${fname}.json"
-    UP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 --max-time 120 --speed-limit 1024 --speed-time 45 -sS -o "$ASSET_RESP" -w "%{http_code}" \
+    UP_CODE="$(curl -4 --http1.1 --retry 4 --retry-delay 3 --retry-all-errors --connect-timeout 30 --max-time 900 --speed-limit 1024 --speed-time 45 -sS -o "$ASSET_RESP" -w "%{http_code}" \
         -X POST \
         -H "Authorization: Bearer ${GH_TOKEN}" \
         -H "Accept: application/vnd.github+json" \
