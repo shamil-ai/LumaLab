@@ -88,12 +88,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import org.lumalab.app.LumaLabApplication
 import org.lumalab.app.R
+import org.lumalab.app.engine.AssetCacheManager
 import org.lumalab.app.engine.AssetMediaItem
 import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.BundledAssetManager
 import org.lumalab.app.engine.CanvasRenderer
+import org.lumalab.app.engine.CloudStickerCategory
+import org.lumalab.app.engine.CloudStickerFolder
+import org.lumalab.app.engine.CloudStickerItem
 import org.lumalab.app.engine.FontManager
 import org.lumalab.app.engine.PixelLabStorage
 import org.lumalab.app.engine.PlabTextStyle
@@ -784,30 +789,34 @@ fun FontPickerDialog(
                     }
                 }
 
-                // Row 2: Sub-Category Horizontal Chip Bar — Styles for Selected Language (with live counts)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(start = 12.dp, end = 12.dp, top = 3.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val totalStyleCount = langFiltered.size
-                    FontCategories.STYLES.forEach { style ->
-                        val count = if (style == "All") totalStyleCount else (styleCounts[style] ?: 0)
-                        val selected = activeStyle == style
-                        if (style != "All" && count == 0 && !selected) return@forEach
-                        FontCategoryChip(
-                            label = "$style ($count)",
-                            selected = selected,
-                            dimmed = count == 0 && !selected,
-                            isPrimaryRow = false,
-                            onClick = {
-                                if (tabIndex == 0) fontsStyle = style else myFontsStyle = style
-                            }
-                        )
+                // Row 2: Sub-Category Horizontal Chip Bar — shown ONLY when a specific language is selected
+                if (activeLang != "All") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 12.dp, top = 3.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val totalStyleCount = langFiltered.size
+                        FontCategories.STYLES.forEach { style ->
+                            val count = if (style == "All") totalStyleCount else (styleCounts[style] ?: 0)
+                            val selected = activeStyle == style
+                            if (style != "All" && count == 0 && !selected) return@forEach
+                            FontCategoryChip(
+                                label = "$style ($count)",
+                                selected = selected,
+                                dimmed = count == 0 && !selected,
+                                isPrimaryRow = false,
+                                onClick = {
+                                    if (tabIndex == 0) fontsStyle = style else myFontsStyle = style
+                                }
+                            )
+                        }
                     }
+                } else {
+                    Spacer(modifier = Modifier.height(4.dp))
                 }
 
                 FlatHDivider()
@@ -1021,19 +1030,12 @@ private fun FontCategoryChip(
     isPrimaryRow: Boolean,
     onClick: () -> Unit
 ) {
-    val bgColor = when {
-        selected && isPrimaryRow -> LumaColors.AccentBlue
-        selected -> Color(0xFF142236)
-        else -> LumaColors.RowBg
-    }
-    val borderColor = when {
-        selected -> LumaColors.AccentBlue
-        else -> LumaColors.Divider
-    }
+    val bgColor = if (selected) Color(0xFFFFFFFF) else Color(0xFF262626)
+    val borderColor = if (selected) Color(0xFFFFFFFF) else Color(0xFF3A3A3A)
     val textColor = when {
-        selected -> Color.White
-        dimmed -> LumaColors.TextMuted.copy(alpha = 0.5f)
-        else -> LumaColors.TextSecondary
+        selected -> Color(0xFF121212)
+        dimmed -> Color(0xFF777777)
+        else -> Color(0xFFD4D4D4)
     }
     Box(
         modifier = Modifier
@@ -1054,6 +1056,199 @@ private fun FontCategoryChip(
     }
 }
 
+@Composable
+private fun CloudStickerThumbCard(
+    thumbRelPath: String,
+    relPath: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    bgColor: Color = Color(0xFF737B8C),
+    innerPadding: Dp = 6.dp,
+    cornerRadius: Dp = 8.dp,
+    isDownloadingItem: Boolean = false,
+    isDownloaded: Boolean = false
+) {
+    val ctx = LocalContext.current
+    val dlState by AssetCacheManager.downloadState.collectAsState()
+    val bmp by produceState<Bitmap?>(initialValue = null, key1 = thumbRelPath, key2 = dlState.thumbsReady) {
+        value = AssetCacheManager.getOrLoadStickerThumbBitmap(ctx, thumbRelPath, relPath)
+    }
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, LumaColors.Divider, shape)
+            .clickable(onClick = onClick)
+            .padding(innerPadding),
+        contentAlignment = Alignment.Center
+    ) {
+        val loaded = bmp
+        if (loaded != null && !loaded.isRecycled) {
+            Image(
+                bitmap = loaded.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF5D6473).copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+            )
+        }
+        if (isDownloadingItem) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x88000000), shape),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White
+                )
+            }
+        } else if (isDownloaded) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC16A34A)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("✓", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudFolderCard(
+    folder: CloudStickerFolder,
+    isDownloaded: Boolean,
+    progress: Float?,
+    onOpenFolder: () -> Unit,
+    onDownloadFolder: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val previews = remember(folder.previewThumbPaths, folder.items) {
+        if (folder.previewThumbPaths.isNotEmpty()) {
+            folder.previewThumbPaths.mapIndexed { idx, tp ->
+                tp to (folder.items.getOrNull(idx)?.relPath ?: "")
+            }
+        } else {
+            folder.items.take(4).map { it.thumbRelPath to it.relPath }
+        }
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1A1A1A))
+            .border(1.dp, Color(0xFF2E2E2E), RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpenFolder)
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1.22f)
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color(0xFF6E7687))
+                .padding(3.dp)
+        ) {
+            if (previews.size <= 1) {
+                val first = previews.firstOrNull()
+                if (first != null) {
+                    CloudStickerThumbCard(
+                        thumbRelPath = first.first,
+                        relPath = first.second,
+                        onClick = onOpenFolder,
+                        modifier = Modifier.fillMaxSize(),
+                        bgColor = Color(0xFF7B8394),
+                        innerPadding = 3.dp,
+                        cornerRadius = 5.dp
+                    )
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    for (row in 0..1) {
+                        Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            for (col in 0..1) {
+                                val p = previews.getOrNull(row * 2 + col)
+                                if (p != null) {
+                                    CloudStickerThumbCard(
+                                        thumbRelPath = p.first,
+                                        relPath = p.second,
+                                        onClick = onOpenFolder,
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        bgColor = Color(0xFF7B8394),
+                                        innerPadding = 2.dp,
+                                        cornerRadius = 4.dp
+                                    )
+                                } else {
+                                    Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color(0xFF5D6473), RoundedCornerShape(4.dp)))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Per-folder download badge on cover corner
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isDownloaded -> Color(0xDD16A34A)
+                            progress != null -> Color(0xDD262626)
+                            else -> Color(0xCC000000)
+                        }
+                    )
+                    .border(1.dp, Color(0x55FFFFFF), CircleShape)
+                    .clickable(enabled = !isDownloaded && progress == null) { onDownloadFolder() },
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    progress != null -> CircularProgressIndicator(
+                        progress = { progress.coerceIn(0.05f, 1f) },
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                    isDownloaded -> Text("✓", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    else -> Text("↓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = folder.displayName,
+                color = Color.White,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${folder.count} • ${AssetCacheManager.formatBytes(folder.zipBytes)}",
+                color = Color(0xFF94A3B8),
+                fontSize = 9.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 private data class AssetFolderGroup(
     val name: String,
     val items: List<AssetMediaItem>
@@ -1068,21 +1263,20 @@ private fun AssetFolderCard(
     val previews = remember(folder.items) { folder.items.take(4) }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF171B26))
-            .border(1.dp, Color(0xFF2B3245), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFF1A1A1A))
+            .border(1.dp, Color(0xFF2E2E2E), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        // 2x2 mini preview collage
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1.18f)
-                .clip(RoundedCornerShape(8.dp))
+                .aspectRatio(1.22f)
+                .clip(RoundedCornerShape(7.dp))
                 .background(Color(0xFF6E7687))
-                .padding(4.dp)
+                .padding(3.dp)
         ) {
             if (previews.size == 1) {
                 AsyncAssetThumbCard(
@@ -1092,16 +1286,16 @@ private fun AssetFolderCard(
                     bgColor = Color(0xFF7B8394),
                     contentScale = ContentScale.Fit,
                     innerPadding = 4.dp,
-                    cornerRadius = 6.dp
+                    cornerRadius = 5.dp
                 )
             } else {
                 Column(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Row(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         for (c in 0..1) {
                             val p = previews.getOrNull(c)
@@ -1122,7 +1316,7 @@ private fun AssetFolderCard(
                     }
                     Row(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         for (c in 2..3) {
                             val p = previews.getOrNull(c)
@@ -1148,7 +1342,7 @@ private fun AssetFolderCard(
             Text(
                 text = folder.name,
                 color = Color.White,
-                fontSize = 11.5.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1156,7 +1350,7 @@ private fun AssetFolderCard(
             Text(
                 text = "${folder.items.size} ${if (folder.items.size == 1) "item" else "items"}",
                 color = Color(0xFF94A3B8),
-                fontSize = 10.sp,
+                fontSize = 9.sp,
                 maxLines = 1
             )
         }
@@ -1178,6 +1372,15 @@ fun AssetLibraryBrowserBody(
     onRequestExpandFull: (() -> Unit)? = null
 ) {
     val dlgCtx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cloudCatalog by AssetCacheManager.catalog.collectAsState()
+    val dlState by AssetCacheManager.downloadState.collectAsState()
+    val autoDownloadOn by AssetCacheManager.autoDownloadEnabled.collectAsState()
+
+    LaunchedEffect(Unit) {
+        AssetCacheManager.ensureCatalogLoadedAsync(dlgCtx)
+    }
+
     var myStickers by remember { mutableStateOf(CustomAssetLibrary.listStickers(dlgCtx)) }
     val galleryMultiStickerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) {
@@ -1193,9 +1396,12 @@ fun AssetLibraryBrowserBody(
             }
         }
     }
+
+    // Tabs: 0=Malayalam, 1=English, 2=Arabic, 3=Icons, 4=3D, 5=Pro, 6=My
     var tab by remember { mutableIntStateOf(0) }
     var stickerSearchQuery by remember { mutableStateOf("") }
-    var openFolder by remember(tab) { mutableStateOf<String?>(null) }
+    var openCloudFolderId by remember(tab) { mutableStateOf<String?>(null) }
+    var openBundledFolder by remember(tab) { mutableStateOf<String?>(null) }
     var quickMode by remember(tab) { mutableStateOf("Folders") }
 
     val prefs = remember(dlgCtx) {
@@ -1221,58 +1427,83 @@ fun AssetLibraryBrowserBody(
         prefs.edit().putString("recent_stickers", next.joinToString("|")).apply()
     }
 
-    val rawTabItems = when (tab) {
-        0 -> typography
-        2 -> stickers
-        3 -> proStickers
-        else -> emptyList()
+    val isCloudTab = tab in 0..3
+    val cloudCatIds = listOf("malayalam", "english", "arabic", "icons")
+    val activeCloudCat: CloudStickerCategory? = if (isCloudTab) {
+        val targetId = cloudCatIds[tab]
+        cloudCatalog?.categories?.firstOrNull { it.id.equals(targetId, ignoreCase = true) }
+    } else null
+
+    val allCloudItemsInCat = remember(activeCloudCat) {
+        activeCloudCat?.folders?.flatMap { f ->
+            f.items.map { it to f.displayName }
+        } ?: emptyList()
     }
 
-    val folders = remember(rawTabItems) {
-        rawTabItems
+    val searchQuery = stickerSearchQuery.trim().lowercase()
+    val isShowingCloudFolderGrid = isCloudTab && quickMode == "Folders" && openCloudFolderId == null && searchQuery.isEmpty()
+    val openCloudFolder = remember(activeCloudCat, openCloudFolderId) {
+        activeCloudCat?.folders?.firstOrNull { it.id == openCloudFolderId }
+    }
+
+    val displayedCloudItems = remember(activeCloudCat, allCloudItemsInCat, searchQuery, quickMode, openCloudFolder, favoriteIds, recentIds) {
+        if (!isCloudTab) emptyList()
+        else if (searchQuery.isNotEmpty()) {
+            allCloudItemsInCat
+                .filter { (it, folderName) ->
+                    it.fileName.lowercase().contains(searchQuery) ||
+                        folderName.lowercase().contains(searchQuery) ||
+                        it.relPath.lowercase().contains(searchQuery)
+                }
+                .map { it.first }
+        } else {
+            when (quickMode) {
+                "★" -> allCloudItemsInCat.map { it.first }.filter { it.relPath in favoriteIds }
+                "🕒" -> recentIds.mapNotNull { rid -> allCloudItemsInCat.firstOrNull { it.first.relPath == rid }?.first }
+                else -> openCloudFolder?.items ?: emptyList()
+            }
+        }
+    }
+
+    val rawBundledItems = when (tab) {
+        4 -> stickers
+        5 -> proStickers
+        else -> emptyList()
+    }
+    val bundledFolders = remember(rawBundledItems) {
+        rawBundledItems
             .groupBy { it.category.ifBlank { "General" } }
             .entries
             .sortedBy { it.key }
             .map { AssetFolderGroup(it.key, it.value) }
     }
-
-    val searchQuery = stickerSearchQuery.trim().lowercase()
-    val isShowingFolderGrid = (tab == 0 || tab == 2 || tab == 3) && quickMode == "Folders" && openFolder == null && searchQuery.isEmpty()
-
-    val displayedItems = remember(rawTabItems, searchQuery, quickMode, openFolder, favoriteIds, recentIds) {
+    val isShowingBundledFolderGrid = (tab == 4 || tab == 5) && quickMode == "Folders" && openBundledFolder == null && searchQuery.isEmpty()
+    val displayedBundledItems = remember(rawBundledItems, searchQuery, quickMode, openBundledFolder, favoriteIds, recentIds) {
         if (searchQuery.isNotEmpty()) {
-            rawTabItems.filter {
+            rawBundledItems.filter {
                 it.title.lowercase().contains(searchQuery) ||
                     it.category.lowercase().contains(searchQuery) ||
                     it.id.lowercase().contains(searchQuery)
             }
         } else {
             when (quickMode) {
-                "★ Favorites" -> rawTabItems.filter { it.id in favoriteIds }
-                "🕒 Recent" -> recentIds.mapNotNull { rid -> rawTabItems.firstOrNull { it.id == rid } }
+                "★" -> rawBundledItems.filter { it.id in favoriteIds }
+                "🕒" -> recentIds.mapNotNull { rid -> rawBundledItems.firstOrNull { it.id == rid } }
                 else -> {
-                    val fName = openFolder
-                    if (fName != null) rawTabItems.filter { it.category.ifBlank { "General" } == fName }
+                    val fName = openBundledFolder
+                    if (fName != null) rawBundledItems.filter { it.category.ifBlank { "General" } == fName }
                     else emptyList()
                 }
             }
         }
     }
 
-    val tabEntries = remember(typography.size, stickers.size, proStickers.size, myStickers.size) {
-        listOf(
-            Triple("Typography", LumaLabIcons.Font, typography.size),
-            Triple("Icons", LumaLabIcons.Sticker, org.lumalab.app.assets.DesignerIconCatalog.icons.size),
-            Triple("3D", LumaLabIcons.EffectsTab, stickers.size),
-            Triple("Pro", LumaLabIcons.EffectsTab, proStickers.size),
-            Triple("My", LumaLabIcons.Add, myStickers.size)
-        )
+    val tabLabels = remember {
+        listOf("Malayalam", "English", "Arabic", "Icons", "3D", "Pro", "My")
     }
+    val colCount = if (isShowingCloudFolderGrid || isShowingBundledFolderGrid) (if (compactMode) 2 else 3) else 4
 
-    val colCount = if (isShowingFolderGrid) (if (compactMode) 2 else 3) else 4
-
-    Column(modifier = modifier) {
-        // Drag-Up Handle in compact Bottom Dock -> swipe UP or tap Full to expand full screen
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (compactMode && onRequestExpandFull != null) {
             var dragSum by remember { mutableFloatStateOf(0f) }
             Box(
@@ -1292,237 +1523,349 @@ fun AssetLibraryBrowserBody(
                         )
                     }
                     .clickable { onRequestExpandFull() }
-                    .padding(top = 2.dp, bottom = 5.dp)
+                    .padding(top = 1.dp, bottom = 3.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .width(42.dp)
-                        .height(4.dp)
+                        .width(38.dp)
+                        .height(3.5.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(Color(0xFF64748B))
                 )
                 Text(
                     text = "⤢ Full",
                     color = Color.White,
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color(0xFF262626))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                        .padding(horizontal = 6.dp, vertical = 1.5.dp)
                 )
             }
         }
 
-        // Unified Scrollable Grid: Tabs + Search + Chips + Actions scroll up smoothly when browsing!
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(colCount),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(if (isShowingFolderGrid) 8.dp else 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (isShowingFolderGrid) 8.dp else 6.dp)
+        // Top Category Tabs: Malayalam | English | Arabic | Icons | 3D | Pro | My
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1. 4-Tab Top Bar (scrolls away cleanly when scrolling down)
-            item(key = "hdr_tabs", span = { GridItemSpan(maxLineSpan) }) {
+            tabLabels.forEachIndexed { idx, label ->
+                val active = tab == idx
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) Color.White else Color(0xFF1E1E1E))
+                        .border(1.dp, if (active) Color.White else Color(0xFF333333), RoundedCornerShape(8.dp))
+                        .clickable { tab = idx }
+                        .padding(horizontal = 10.dp, vertical = if (compactMode) 4.dp else 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) Color(0xFF121212) else Color(0xFFD4D4D4),
+                        fontSize = 10.5.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Single Compact Control Row: Search bar + Folders | ★ | 🕒 chips on the SAME row
+        if (tab != 6) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF191919))
+                        .border(1.dp, Color(0xFF2E2E2E), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.Default.Search, "Search", tint = LumaColors.TextSecondary, modifier = Modifier.size(13.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (stickerSearchQuery.isEmpty()) {
+                            Text(
+                                "Search...",
+                                color = LumaColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                        BasicTextField(
+                            value = stickerSearchQuery,
+                            onValueChange = { stickerSearchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = Color.White, fontSize = 11.5.sp),
+                            cursorBrush = SolidColor(LumaColors.AccentBlue),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (stickerSearchQuery.isNotEmpty()) {
+                        Text(
+                            "✕",
+                            color = LumaColors.TextSecondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { stickerSearchQuery = "" }.padding(horizontal = 2.dp)
+                        )
+                    }
+                }
+
+                listOf("Folders", "★", "🕒").forEach { mode ->
+                    val active = quickMode == mode && searchQuery.isEmpty()
+                    Box(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) Color(0xFF262626) else Color(0xFF141414))
+                            .border(
+                                1.dp,
+                                if (active) Color(0xFF737373) else Color(0xFF2A2A2A),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable {
+                                quickMode = mode
+                                if (mode == "Folders") {
+                                    openCloudFolderId = null
+                                    openBundledFolder = null
+                                }
+                            }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = mode,
+                            color = if (active) Color.White else Color(0xFFCCCCCC),
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Compact Download Action Bar (Category Download + Download All + Auto-Download) OR Opened Folder Header
+        if (isCloudTab) {
+            val curFolder = openCloudFolder
+            if (curFolder != null && searchQuery.isEmpty() && quickMode == "Folders") {
+                val fldDownloaded = remember(curFolder, dlState.downloadedRevision) {
+                    AssetCacheManager.isFolderDownloaded(dlgCtx, curFolder)
+                }
+                val fldProg = dlState.folderProgress[curFolder.id]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF404040), RoundedCornerShape(8.dp))
+                            .clickable { openCloudFolderId = null }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text("Back", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(
+                        text = "${curFolder.displayName} (${curFolder.count})",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (fldDownloaded) Color(0xFF166534) else Color(0xFF262626))
+                            .border(1.dp, if (fldDownloaded) Color(0xFF22C55E) else Color(0xFF737373), RoundedCornerShape(8.dp))
+                            .clickable(enabled = !fldDownloaded && fldProg == null) {
+                                AssetCacheManager.downloadFolderPack(dlgCtx, curFolder)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = when {
+                                fldProg != null -> "${(fldProg * 100).roundToInt()}%"
+                                fldDownloaded -> "✓ Saved"
+                                else -> "↓ Download"
+                            },
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            } else {
+                val cat = activeCloudCat
+                val catDone = remember(cat, dlState.downloadedRevision) {
+                    cat != null && AssetCacheManager.isCategoryDownloaded(dlgCtx, cat)
+                }
+                val allDone = remember(cloudCatalog, dlState.downloadedRevision) {
+                    AssetCacheManager.areAllCategoriesDownloaded(dlgCtx)
+                }
+                val catProg = if (cat != null) dlState.categoryProgress[cat.id] else null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF141824))
-                        .border(1.dp, Color(0xFF252B3B), RoundedCornerShape(12.dp))
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    tabEntries.forEachIndexed { idx, (label, icon, _) ->
-                        val active = tab == idx
+                    if (cat != null) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (active) LumaColors.StudioActive else Color.Transparent)
-                                .border(1.dp, if (active) LumaColors.StudioActiveBorder else Color.Transparent, RoundedCornerShape(9.dp))
-                                .clickable { tab = idx }
-                                .padding(vertical = if (compactMode) 5.dp else 7.dp, horizontal = 2.dp),
-                            contentAlignment = Alignment.Center
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (catDone) Color(0xFF166534) else Color(0xFF262626))
+                                .border(1.dp, if (catDone) Color(0xFF22C55E) else Color(0xFF525252), RoundedCornerShape(7.dp))
+                                .clickable(enabled = !catDone && catProg == null) {
+                                    AssetCacheManager.downloadCategoryPack(dlgCtx, cat)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = if (active) Color.White else LumaColors.TextSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = label,
-                                    color = if (active) Color.White else LumaColors.TextSecondary,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = when {
+                                    catProg != null -> "${cat.name} ${(catProg * 100).roundToInt()}%"
+                                    catDone -> "✓ ${cat.name}"
+                                    else -> "↓ Download ${cat.name} (${AssetCacheManager.formatBytes(cat.categoryZipBytes)})"
+                                },
+                                color = Color.White,
+                                fontSize = 9.8.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
                         }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (allDone) Color(0xFF166534) else Color(0xFF1A1A1A))
+                            .border(1.dp, if (allDone) Color(0xFF22C55E) else Color(0xFF404040), RoundedCornerShape(7.dp))
+                            .clickable(enabled = !allDone && !dlState.isDownloadingAll && cloudCatalog != null) {
+                                AssetCacheManager.downloadAllCategories(dlgCtx)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                dlState.isDownloadingAll -> "All ${(dlState.downloadAllProgress * 100).roundToInt()}%"
+                                allDone -> "✓ All Saved"
+                                else -> "↓ Download All"
+                            },
+                            color = Color.White,
+                            fontSize = 9.8.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (autoDownloadOn) Color(0xFF262626) else Color(0xFF141414))
+                            .border(1.dp, if (autoDownloadOn) Color.White else Color(0xFF333333), RoundedCornerShape(7.dp))
+                            .clickable {
+                                AssetCacheManager.setAutoDownloadEnabled(dlgCtx, !autoDownloadOn)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (autoDownloadOn) "Auto: ON" else "Auto: OFF",
+                            color = if (autoDownloadOn) Color.White else Color(0xFF94A3B8),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
-
-            if (tab != 4) {
-                // 2. Search Bar
-                item(key = "hdr_search", span = { GridItemSpan(maxLineSpan) }) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF191D2A))
-                            .border(1.dp, Color(0xFF2B3245), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = if (compactMode) 6.dp else 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Search, "Search", tint = LumaColors.TextSecondary, modifier = Modifier.size(16.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (stickerSearchQuery.isEmpty()) {
-                                Text(
-                                    "Search typography, 3D, pro overlays...",
-                                    color = LumaColors.TextMuted,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            BasicTextField(
-                                value = stickerSearchQuery,
-                                onValueChange = { stickerSearchQuery = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = Color.White, fontSize = 12.5.sp),
-                                cursorBrush = SolidColor(LumaColors.AccentBlue),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (stickerSearchQuery.isNotEmpty()) {
-                            Text(
-                                "✕",
-                                color = LumaColors.TextSecondary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.clickable { stickerSearchQuery = "" }.padding(horizontal = 4.dp)
-                            )
-                        }
-                    }
+        } else if ((tab == 4 || tab == 5) && openBundledFolder != null && searchQuery.isEmpty() && quickMode == "Folders") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF262626))
+                        .border(1.dp, Color(0xFF404040), RoundedCornerShape(8.dp))
+                        .clickable { openBundledFolder = null }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text("Back", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                 }
+                Text(
+                    text = "$openBundledFolder (${displayedBundledItems.size})",
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
 
-                // 3. Folders / Favorites / Recent OR Back-to-Folders bar
-                if (tab == 0 || tab == 2 || tab == 3) {
-                item(key = "hdr_chips", span = { GridItemSpan(maxLineSpan) }) {
-                    if (openFolder != null && searchQuery.isEmpty() && quickMode == "Folders") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF1E2536))
-                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
-                                    .clickable { openFolder = null }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(13.dp)
+        // Main Scrollable Grid
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(colCount),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(if (isShowingCloudFolderGrid || isShowingBundledFolderGrid) 7.dp else 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isShowingCloudFolderGrid || isShowingBundledFolderGrid) 7.dp else 5.dp)
+        ) {
+            if (tab == 6) {
+                item(key = "hdr_actions", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!selectedImagePath.isNullOrBlank()) {
+                            PixelLabFlatButton("+ Add Selected PNG", true, icon = LumaLabIcons.Add) {
+                                val saved = CustomAssetLibrary.saveStickerFromFilePath(
+                                    dlgCtx, selectedImagePath, selectedImageName ?: "Sticker", "canvas"
                                 )
-                                Text("Back to Folders", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            Text(
-                                text = "$openFolder (${displayedItems.size})",
-                                color = Color(0xFFE2E8F0),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("Folders", "★ Favorites", "🕒 Recent").forEach { mode ->
-                                val active = quickMode == mode && searchQuery.isEmpty()
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(if (active) LumaColors.StudioActive else Color(0xFF181818))
-                                        .border(
-                                            1.dp,
-                                            if (active) LumaColors.StudioActiveBorder else Color(0xFF2E2E2E),
-                                            RoundedCornerShape(16.dp)
-                                        )
-                                        .clickable {
-                                            quickMode = mode
-                                            if (mode == "Folders") openFolder = null
-                                        }
-                                        .padding(horizontal = 11.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = mode,
-                                        color = if (active) Color.White else Color(0xFFCBD5E1),
-                                        fontSize = 11.sp,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1
-                                    )
+                                if (saved != null) {
+                                    myStickers = CustomAssetLibrary.listStickers(dlgCtx)
+                                    Toast.makeText(dlgCtx, "Added selected PNG to My Stickers!", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
-                    }
-                }
-                }
-            }
-
-            // 4. Quick Actions (+ Add Selected PNG & + Gallery PNG)
-            if (tab == 4) {
-            item(key = "hdr_actions", span = { GridItemSpan(maxLineSpan) }) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (!selectedImagePath.isNullOrBlank()) {
-                        PixelLabFlatButton("+ Add Selected PNG", true, icon = LumaLabIcons.Add) {
-                            val saved = CustomAssetLibrary.saveStickerFromFilePath(
-                                dlgCtx, selectedImagePath, selectedImageName ?: "Sticker", "canvas"
-                            )
-                            if (saved != null) {
-                                myStickers = CustomAssetLibrary.listStickers(dlgCtx)
-                                tab = 4
-                                Toast.makeText(dlgCtx, "Added selected PNG to My Stickers!", Toast.LENGTH_SHORT).show()
-                            }
+                        PixelLabFlatButton("+ Gallery PNG/SVG", false, icon = LumaLabIcons.Add) {
+                            galleryMultiStickerPicker.launch("image/*")
                         }
                     }
-                    PixelLabFlatButton("+ Gallery PNG/SVG", false, icon = LumaLabIcons.Add) {
-                        galleryMultiStickerPicker.launch("image/*")
-                        tab = 4
-                    }
                 }
-            }
-            }
-
-            // 5. Grid Content
-            if (tab == 1) {
-                item(key = "designer_icons", span = { GridItemSpan(maxLineSpan) }) {
-                    DesignerIconsGrid(
-                        searchQuery = stickerSearchQuery,
-                        compactMode = compactMode,
-                        onSelectIcon = onPickDesignerIcon,
-                        modifier = Modifier.fillMaxWidth().height(if (compactMode) 150.dp else 380.dp)
-                    )
-                }
-            } else if (tab == 4) {
                 if (myStickers.isEmpty()) {
                     item(key = "empty_my", span = { GridItemSpan(maxLineSpan) }) {
                         Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
@@ -1575,27 +1918,135 @@ fun AssetLibraryBrowserBody(
                         }
                     }
                 }
-            } else if (isShowingFolderGrid) {
-                if (folders.isEmpty()) {
+            } else if (isCloudTab) {
+                val cat = activeCloudCat
+                if (cat == null) {
+                    item(key = "cloud_loading", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (dlState.isLoadingCatalog) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = Color.White)
+                                Text("Loading ${tabLabels[tab]} catalog...", color = LumaColors.TextSecondary, fontSize = 11.5.sp)
+                            } else {
+                                Text(
+                                    dlState.catalogError ?: "Catalog unavailable offline.",
+                                    color = LumaColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                PixelLabFlatButton("Retry", true) {
+                                    AssetCacheManager.ensureCatalogLoadedAsync(dlgCtx, forceRefresh = true)
+                                }
+                            }
+                        }
+                    }
+                } else if (isShowingCloudFolderGrid) {
+                    items(cat.folders, key = { it.id }, contentType = { "cloud_folder" }) { folder ->
+                        val fldDone = remember(folder.id, dlState.downloadedRevision) {
+                            AssetCacheManager.isFolderDownloaded(dlgCtx, folder)
+                        }
+                        CloudFolderCard(
+                            folder = folder,
+                            isDownloaded = fldDone,
+                            progress = dlState.folderProgress[folder.id],
+                            onOpenFolder = { openCloudFolderId = folder.id },
+                            onDownloadFolder = { AssetCacheManager.downloadFolderPack(dlgCtx, folder) }
+                        )
+                    }
+                } else if (displayedCloudItems.isEmpty()) {
+                    item(key = "empty_cloud_items", span = { GridItemSpan(maxLineSpan) }) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = when (quickMode) {
+                                    "★" -> "Tap ★ on any sticker to save it to Favorites."
+                                    "🕒" -> "Recently used stickers will appear here."
+                                    else -> "No matching stickers found."
+                                },
+                                color = LumaColors.TextMuted,
+                                fontSize = 11.5.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    items(displayedCloudItems, key = { it.relPath }, contentType = { "cloud_item" }) { item ->
+                        val itemDownloaded = remember(item.relPath, dlState.downloadedRevision) {
+                            AssetCacheManager.isStickerDownloaded(dlgCtx, item.relPath)
+                        }
+                        val isActiveFetch = dlState.activeItemRelPath == item.relPath
+                        Box(modifier = Modifier.aspectRatio(1f)) {
+                            CloudStickerThumbCard(
+                                thumbRelPath = item.thumbRelPath,
+                                relPath = item.relPath,
+                                isDownloadingItem = isActiveFetch,
+                                isDownloaded = itemDownloaded,
+                                onClick = {
+                                    if (dlState.activeItemRelPath != null) return@CloudStickerThumbCard
+                                    scope.launch {
+                                        val localPath = AssetCacheManager.ensureStickerFile(dlgCtx, item)
+                                        if (localPath != null) {
+                                            recordRecent(item.relPath)
+                                            val title = item.fileName.substringBeforeLast('.')
+                                            onPickItem(
+                                                AssetMediaItem(
+                                                    id = item.relPath,
+                                                    title = title,
+                                                    thumbAssetPath = localPath,
+                                                    fullAssetPath = localPath,
+                                                    category = item.relPath.substringBeforeLast('/')
+                                                )
+                                            )
+                                        } else {
+                                            Toast.makeText(dlgCtx, "Failed to download sticker", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            val isFav = item.relPath in favoriteIds
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(19.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x99000000))
+                                    .clickable { toggleFavorite(item.relPath) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (isFav) "★" else "☆",
+                                    color = if (isFav) Color(0xFFFACC15) else Color(0xFFCBD5E1),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (isShowingBundledFolderGrid) {
+                if (bundledFolders.isEmpty()) {
                     item(key = "empty_folders", span = { GridItemSpan(maxLineSpan) }) {
                         Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
                             Text("No folders available.", color = LumaColors.TextMuted, fontSize = 12.sp)
                         }
                     }
                 } else {
-                    items(folders, key = { "folder_${it.name}" }, contentType = { "asset_folder" }) { folder ->
+                    items(bundledFolders, key = { "folder_${it.name}" }, contentType = { "asset_folder" }) { folder ->
                         AssetFolderCard(
                             folder = folder,
-                            onClick = { openFolder = folder.name }
+                            onClick = { openBundledFolder = folder.name }
                         )
                     }
                 }
-            } else if (displayedItems.isEmpty()) {
+            } else if (displayedBundledItems.isEmpty()) {
                 item(key = "empty_items", span = { GridItemSpan(maxLineSpan) }) {
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            text = if (quickMode == "★ Favorites") "Tap ★ on any asset to save it to Favorites."
-                            else if (quickMode == "🕒 Recent") "Recently used assets will appear here."
+                            text = if (quickMode == "★") "Tap ★ on any asset to save it to Favorites."
+                            else if (quickMode == "🕒") "Recently used assets will appear here."
                             else "No matching assets found.",
                             color = LumaColors.TextMuted,
                             fontSize = 12.sp,
@@ -1604,7 +2055,7 @@ fun AssetLibraryBrowserBody(
                     }
                 }
             } else {
-                items(displayedItems, key = { it.id }, contentType = { "asset_item" }) { item ->
+                items(displayedBundledItems, key = { it.id }, contentType = { "asset_item" }) { item ->
                     Box(modifier = Modifier.aspectRatio(1f)) {
                         AsyncAssetThumbCard(
                             thumbAssetPath = item.thumbAssetPath,
@@ -1778,6 +2229,8 @@ fun BackgroundGalleryDialog(
     onPickCustomImage: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val dlgCtx = LocalContext.current
+    val autoDownloadOn by AssetCacheManager.autoDownloadEnabled.collectAsState()
     var selectedCategory by remember { mutableStateOf("All") }
     val categories = remember(backgrounds) {
         val cats = backgrounds.map { it.category }.distinct().filter { it != "General" && it.isNotBlank() }.sorted()
@@ -1804,7 +2257,22 @@ fun BackgroundGalleryDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Studio Backgrounds (${filtered.size})", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (autoDownloadOn) Color(0xFF262626) else Color(0xFF141414))
+                                .border(1.dp, if (autoDownloadOn) Color.White else Color(0xFF333333), RoundedCornerShape(8.dp))
+                                .clickable { AssetCacheManager.setAutoDownloadEnabled(dlgCtx, !autoDownloadOn) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (autoDownloadOn) "Auto: ON" else "Auto: OFF",
+                                color = if (autoDownloadOn) Color.White else Color(0xFF94A3B8),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         if (onPickCustomImage != null) {
                             PixelLabFlatButton("Gallery", false, icon = LumaLabIcons.Image, onClick = onPickCustomImage)
                         }
@@ -4124,32 +4592,10 @@ private fun CropBottomBtn(
 
 @Composable
 private fun GetFontsGuideBanner() {
-    var langIndex by remember { mutableIntStateOf(0) }
     val ctx = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(4500L)
-            langIndex = (langIndex + 1) % 3
-        }
-    }
-
-    val langTags = listOf("ML", "EN", "AR")
-    val titles = listOf(
-        "LumaLab Fonts • കസ്റ്റം ഫോണ്ടുകൾ",
-        "LumaLab Fonts • Custom Font Library",
-        "LumaLab Fonts • مكتبة الخطوط المخصصة"
-    )
-    val messages = listOf(
-        "മലയാളം, ഇംഗ്ലീഷ്, അറബി ഫോണ്ടുകൾ (.ttf, .otf, .woff) ചേർക്കാൻ മുകളിലുള്ള +T / +📁 ബട്ടണുകൾ ഉപയോഗിക്കുക, അല്ലെങ്കിൽ താഴെയുള്ള സ്രോതസ്സുകളിൽ നിന്ന് ഡൗൺലോഡ് ചെയ്യുക.",
-        "Import Malayalam, English, or Arabic fonts (.ttf, .otf, .woff) using +T / +📁 above, or download from the sources below.",
-        "أضف خطوطك المخصصة (.ttf, .otf, .woff) عبر أزرار +T أو +📁 أعلاه، أو حمّلها من المصادر أدناه."
-    )
-    val linkLabels = listOf(
-        listOf("Malayalam Font Finder", "Kalkandam", "Pencemode Design", "Fonts Store"),
-        listOf("Malayalam Font Finder", "Kalkandam", "Pencemode Design", "Fonts Store"),
-        listOf("باحث الخطوط", "كلكندام", "بينسيمود", "متجر الخطوط")
-    )
+    val linkLabels = listOf("Malayalam Font Finder", "Kalkandam", "Pencemode Design", "Fonts Store")
     val linkUrls = listOf(
         "https://malayalamfontfinder.in/",
         "https://kalkandam.in/",
@@ -4165,112 +4611,72 @@ private fun GetFontsGuideBanner() {
             }
             ctx.startActivity(intent)
         }.onFailure {
-            Toast.makeText(ctx, "ലിങ്ക് തുറക്കാനായില്ല: $normalized", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "Could not open link: $normalized", Toast.LENGTH_SHORT).show()
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF161616))
-            .border(1.dp, Color(0xFF2E2E2E), RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF141414))
+            .border(1.dp, Color(0xFF262626), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AnimatedContent(
-                targetState = langIndex,
-                transitionSpec = {
-                    fadeIn(animationSpec = tween(650)) togetherWith fadeOut(animationSpec = tween(500))
-                },
-                label = "get_fonts_title_fade",
+            Text(
+                text = "LumaLab Fonts • Import .ttf / .otf / .woff via +T or +📁",
+                color = Color(0xFFE5E5E5),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
-            ) { idx ->
-                CompositionLocalProvider(
-                    LocalLayoutDirection provides if (idx == 2) LayoutDirection.Rtl else LayoutDirection.Ltr
-                ) {
-                    Text(
-                        text = titles[idx],
-                        color = Color.White,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = if (idx == 2) TextAlign.End else TextAlign.Start,
-                        maxLines = 1,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                langTags.forEachIndexed { idx, tag ->
-                    val active = langIndex == idx
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (active) Color(0xFF262626) else Color(0xFF181818))
-                            .border(1.dp, if (active) Color(0xFF737373) else Color.Transparent, RoundedCornerShape(6.dp))
-                            .clickable { langIndex = idx }
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = tag,
-                            color = if (active) Color.White else Color(0xFF94A3B8),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
+            )
+            Text(
+                text = if (expanded) "Hide ▴" else "Get Fonts ▾",
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF262626))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            )
         }
 
-        AnimatedContent(
-            targetState = langIndex,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(700)) togetherWith fadeOut(animationSpec = tween(550))
-            },
-            label = "get_fonts_body_fade"
-        ) { idx ->
-            CompositionLocalProvider(
-                LocalLayoutDirection provides if (idx == 2) LayoutDirection.Rtl else LayoutDirection.Ltr
+        if (expanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = messages[idx],
-                        color = Color(0xFFE2E8F0),
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.5.sp,
-                        textAlign = if (idx == 2) TextAlign.End else TextAlign.Start,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
+                linkUrls.forEachIndexed { lIdx, url ->
+                    val lbl = linkLabels.getOrElse(lIdx) { url }
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color(0xFF404040), RoundedCornerShape(7.dp))
+                            .clickable { openExternalLink(url) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
                     ) {
-                        linkUrls.forEachIndexed { lIdx, url ->
-                            val lbl = linkLabels[idx].getOrElse(lIdx) { url }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(Color(0xFF1B273B))
-                                    .border(1.dp, Color(0xFF334E78), RoundedCornerShape(7.dp))
-                                    .clickable { openExternalLink(url) }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = "⬇ $lbl",
-                                    color = Color(0xFF7DD3FC),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                        }
+                        Text(
+                            text = "⬇ $lbl",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                     }
                 }
             }

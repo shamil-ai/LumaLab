@@ -37,9 +37,10 @@ object FontManager {
     private const val PREFS = "lumalab_fonts"
     private const val KEY_RECENT = "recent_fonts"
     private const val INDEX_FILE = "my_fonts_index.json"
+    private const val FONT_INDEX_JSON_V2 = "font_index_v2.json"
     private const val CUSTOM_INDEX_TSV = "my_fonts_index_v2.tsv"
     private const val BUNDLED_INDEX_TSV = "bundled_fonts_index_v2.tsv"
-    private const val CACHE_VERSION_CUSTOM = "LUMALAB_FONT_CACHE_V3"
+    private const val CACHE_VERSION_CUSTOM = "LUMALAB_FONT_CACHE_V4"
     private const val CACHE_VERSION_BUNDLED = "LUMALAB_BUNDLED_FONT_CACHE_V3"
     const val ASSET_FONT_PREFIX = "asset:"
 
@@ -240,8 +241,82 @@ object FontManager {
         }
     }
 
+    private fun watchedFontDirectories(context: Context): List<File> {
+        val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        val dirs = ArrayList<File>(12)
+        dirs.add(File(context.filesDir, "fonts"))
+        if (PixelLabStorage.hasAllFilesAccess(context) && extRoot != null) {
+            dirs.add(PixelLabStorage.LUMALAB_FONTS_DIR)
+            dirs.add(PixelLabStorage.PIXELLAB_FONTS_DIR)
+            dirs.add(File(extRoot, "Fonts"))
+            dirs.add(File(extRoot, "Download"))
+            dirs.add(File(extRoot, "Documents"))
+            dirs.add(File(extRoot, "pixellab"))
+            dirs.add(File(extRoot, "LumaLab"))
+            dirs.add(File(extRoot, "Telegram"))
+            dirs.add(File(extRoot, "WhatsApp"))
+        }
+        return dirs
+    }
+
+    fun haveCustomFontDirectoriesChanged(context: Context): Boolean {
+        val jsonFile = File(context.filesDir, FONT_INDEX_JSON_V2)
+        if (!jsonFile.exists() || jsonFile.length() < 32L) return true
+        return runCatching {
+            val root = JSONObject(jsonFile.readText(Charsets.UTF_8))
+            if (root.optString("cacheVersion") != CACHE_VERSION_CUSTOM) return@runCatching true
+            val mtimes = root.optJSONObject("dirMtimes") ?: return@runCatching true
+            for (d in watchedFontDirectories(context)) {
+                val prev = mtimes.optLong(d.absolutePath, -1L)
+                val cur = if (d.exists()) d.lastModified() else 0L
+                if (prev != cur) return@runCatching true
+            }
+            false
+        }.getOrDefault(true)
+    }
+
     fun loadCachedCustomFontsIndex(context: Context): List<FontEntry> {
         cachedCustomFontsList?.let { return it }
+
+        // 1. Primary fast JSON index (<20ms)
+        val jsonV2File = File(context.filesDir, FONT_INDEX_JSON_V2)
+        if (jsonV2File.exists() && jsonV2File.length() > 16L) {
+            val parsed = runCatching {
+                val root = JSONObject(jsonV2File.readText(Charsets.UTF_8))
+                if (root.optString("cacheVersion") != CACHE_VERSION_CUSTOM) return@runCatching emptyList()
+                val arr = root.optJSONArray("fonts") ?: return@runCatching emptyList()
+                val list = ArrayList<FontEntry>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val key = obj.optString("key").ifBlank {
+                        val p = obj.optString("path")
+                        if (p.isNotBlank()) "file:$p" else ""
+                    }
+                    if (key.isBlank()) continue
+                    list.add(
+                        FontEntry(
+                            key = key,
+                            displayName = obj.optString("displayName"),
+                            isCustom = true,
+                            folderGroup = obj.optString("folderGroup", "My Fonts"),
+                            formatLabel = obj.optString("formatLabel", ""),
+                            folderSubtitle = obj.optString("folderSubtitle", ""),
+                            languageCategory = obj.optString("language", obj.optString("languageCategory", "Other")).ifBlank { "Other" },
+                            styleCategory = obj.optString("style", obj.optString("styleCategory", "Classic / Regular")).ifBlank { "Classic / Regular" },
+                            lastModifiedMs = obj.optLong("mtime", obj.optLong("lastModifiedMs", 0L)),
+                            fileSizeBytes = obj.optLong("size", obj.optLong("fileSizeBytes", 0L))
+                        )
+                    )
+                }
+                list
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) {
+                cachedCustomFontsList = parsed
+                return parsed
+            }
+        }
+
+        // 2. Fallback TSV index
         val tsvFile = File(context.filesDir, CUSTOM_INDEX_TSV)
         val tsvList = loadFontIndexTsv(tsvFile, expectedHeader = CACHE_VERSION_CUSTOM, isCustom = true)
         if (tsvList.isNotEmpty()) {
@@ -287,6 +362,42 @@ object FontManager {
     private fun saveCachedCustomFontsIndex(context: Context, fonts: List<FontEntry>) {
         cachedCustomFontsList = fonts
         saveFontIndexTsv(File(context.filesDir, CUSTOM_INDEX_TSV), CACHE_VERSION_CUSTOM, fonts)
+        runCatching {
+            val dirMtimes = JSONObject()
+            for (d in watchedFontDirectories(context)) {
+                dirMtimes.put(d.absolutePath, if (d.exists()) d.lastModified() else 0L)
+            }
+            val arr = JSONArray()
+            for (f in fonts) {
+                arr.put(
+                    JSONObject().apply {
+                        put("key", f.key)
+                        put("path", f.key.removePrefix("file:"))
+                        put("displayName", f.displayName)
+                        put("language", f.languageCategory)
+                        put("style", f.styleCategory)
+                        put("mtime", f.lastModifiedMs)
+                        put("size", f.fileSizeBytes)
+                        put("folderGroup", f.folderGroup)
+                        put("formatLabel", f.formatLabel)
+                        put("folderSubtitle", f.folderSubtitle)
+                    }
+                )
+            }
+            val root = JSONObject().apply {
+                put("version", 2)
+                put("cacheVersion", CACHE_VERSION_CUSTOM)
+                put("dirMtimes", dirMtimes)
+                put("fonts", arr)
+            }
+            val target = File(context.filesDir, FONT_INDEX_JSON_V2)
+            val tmp = File(context.filesDir, "$FONT_INDEX_JSON_V2.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
     }
 
     fun listUserCustomFonts(context: Context): List<FontEntry> {
@@ -544,6 +655,28 @@ object FontManager {
             }
         }
 
+        fun isCrypticFontStem(stem: String): Boolean {
+            val s = stem.trim()
+            if (s.length <= 5) return true
+            if (s.all { it.isDigit() || it == '_' || it == '-' }) return true
+            val digits = s.count { it.isDigit() }
+            val uppers = s.count { it.isUpperCase() }
+            val lowers = s.count { it.isLowerCase() }
+            // Random hash/short codes like 0hJQ, 0k4p, 11h3, a9B2xQ
+            if (s.length <= 10 && digits > 0 && uppers > 0 && lowers > 0 && !s.contains(' ')) return true
+            return false
+        }
+
+        fun chooseReadableDisplayName(fileStem: String, sfntFamily: String?): String {
+            val cleanStem = fileStem.replace('_', ' ').replace('-', ' ').trim()
+            val fam = sfntFamily?.trim()
+            if (!fam.isNullOrBlank()) {
+                if (isCrypticFontStem(fileStem)) return fam
+                if (fam.contains(' ') && !cleanStem.contains(' ') && fam.length > cleanStem.length) return fam
+            }
+            return cleanStem.ifBlank { fam ?: fileStem }
+        }
+
         fun tryAddFontFile(f: File) {
             try {
                 if (!f.isFile || !f.canRead()) return
@@ -570,13 +703,13 @@ object FontManager {
                 ) {
                     prev
                 } else {
-                    val cleanName = f.nameWithoutExtension.replace('_', ' ').replace('-', ' ').trim().ifBlank { f.name }
                     val fmtLabel = if (isSupportedExt) ext.uppercase() else "TTF"
                     val subtitle = makeFolderSubtitle(f)
                     val cls = FontClassifier.classifyFile(f)
+                    val readableName = chooseReadableDisplayName(f.nameWithoutExtension, cls.familyName).ifBlank { f.name }
                     FontEntry(
                         key = key,
-                        displayName = cleanName,
+                        displayName = readableName,
                         isCustom = true,
                         folderGroup = "My Fonts",
                         formatLabel = fmtLabel,

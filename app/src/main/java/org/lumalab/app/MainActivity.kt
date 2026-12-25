@@ -208,8 +208,8 @@ class MainActivity : ComponentActivity() {
                             runCatching {
                                 org.lumalab.app.engine.FontManager.listBundledFonts(appCtx)
                                 org.lumalab.app.engine.FontManager.loadCachedCustomFontsIndex(appCtx)
+                                org.lumalab.app.engine.AssetCacheManager.ensureCatalogLoadedAsync(appCtx)
                                 org.lumalab.app.engine.BundledAssetManager.loadStickers(appCtx)
-                                org.lumalab.app.engine.BundledAssetManager.loadTypography(appCtx)
                                 org.lumalab.app.engine.BundledAssetManager.loadBackgrounds(appCtx)
                                 org.lumalab.app.engine.BundledAssetManager.loadTextStyles(appCtx)
                                 org.lumalab.app.engine.BundledAssetManager.loadPresets(appCtx)
@@ -238,9 +238,19 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
     var isVideoRenderingStarted by remember { mutableStateOf(false) }
     var showFallbackLogo by remember { mutableStateOf(false) }
-    var adaptiveWatchdogMs by remember { mutableLongStateOf(3500L) }
+    var adaptiveWatchdogMs by remember { mutableLongStateOf(3200L) }
     val splashStartUptimeMs = remember { android.os.SystemClock.uptimeMillis() }
     val fallbackAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
+    val instantLogoAlpha by animateFloatAsState(
+        targetValue = if (isVideoRenderingStarted) 0f else 1f,
+        animationSpec = tween(160),
+        label = "instant_splash_logo"
+    )
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (isVideoRenderingStarted) 1f else 0f,
+        animationSpec = tween(140),
+        label = "splash_video_fade"
+    )
 
     fun finishSplash() {
         if (hasFinished.compareAndSet(false, true)) {
@@ -294,7 +304,7 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
                     }
                     val durMs = runCatching { player.duration }.getOrDefault(0)
                     if (durMs > 0) {
-                        adaptiveWatchdogMs = (durMs + 450L).coerceIn(1000L, 3500L)
+                        adaptiveWatchdogMs = (durMs + 450L).coerceIn(1000L, 3200L)
                     }
                     // logo_animation.mp4 is pre-compressed with 1.5x speed baked in; play natively at 1.0f
                     runCatching { player.start() }.onFailure { triggerCodecFallback() }
@@ -351,12 +361,22 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
+        // Frame 0 instant logo mark visible at 0ms (zero black startup gap before MediaPlayer starts)
+        Image(
+            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = "LumaLab",
+            modifier = Modifier
+                .size(116.dp)
+                .graphicsLayer {
+                    alpha = if (showFallbackLogo) fallbackAlpha.value else instantLogoAlpha
+                }
+        )
         if (!showFallbackLogo) {
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth(0.62f)
                     .aspectRatio(videoAspectRatio)
-                    .graphicsLayer { alpha = if (isVideoRenderingStarted) 1f else 0f },
+                    .graphicsLayer { alpha = videoAlpha },
                 factory = { ctx ->
                     TextureView(ctx).apply {
                         isOpaque = true
@@ -388,14 +408,6 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
                         }
                     }
                 }
-            )
-        } else {
-            Image(
-                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground),
-                contentDescription = "LumaLab",
-                modifier = Modifier
-                    .size(104.dp)
-                    .graphicsLayer { alpha = fallbackAlpha.value }
             )
         }
     }

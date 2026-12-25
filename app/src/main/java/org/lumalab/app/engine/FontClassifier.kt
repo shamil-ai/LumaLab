@@ -23,30 +23,44 @@ object FontClassifier {
         val malayalamCount: Int = 0,
         val arabicCount: Int = 0,
         val urduUniqueCount: Int = 0,
+        val urduStrictRetroflexCount: Int = 0,
         val hindiCount: Int = 0,
         val latinCount: Int = 0,
         val weightClass: Int = 400,
         val panoseFamilyType: Int = 0,
         val panoseSerifStyle: Int = 0,
         val familyClassMajor: Int = 0,
-        val nameHints: String = ""
+        val nameHints: String = "",
+        val realFamilyName: String? = null
     )
 
     private val TOKEN_SPLIT_RE = Regex("""(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^a-zA-Z0-9\u0600-\u06FF\u0D00-\u0D7F]+""")
 
     private val URDU_STRICT_MARKERS = intArrayOf(
         0x0679, // ٹ Tteh
+        0x067E, // پ Peh
+        0x0686, // چ Tcheh
         0x0688, // ڈ Ddal
         0x0691, // ڑ Rreh
         0x06BA, // ں Noon Ghunna
+        0x06BE, // ھ Heh Doachashmee
+        0x06C1, // ہ Heh Goal
         0x06D2  // ے Yeh Barree
     )
 
+    private val URDU_RETROFLEX_MARKERS = intArrayOf(
+        0x0679, // ٹ
+        0x0688, // ڈ
+        0x0691, // ڑ
+        0x06BA, // ں
+        0x06D2  // ے
+    )
+
     private val MALAYALAM_TOKENS = setOf(
-        "malayalam", "mal", "fml", "mltt", "ml", "mvm", "fkl", "ksc", "amc", "akb",
-        "nupuram", "karthika", "manjari", "gayathri", "rachana", "chilanka", "dyuthi",
+        "malayalam", "mal", "fsl", "fml", "mltt", "ml", "fm", "mvm", "fkl", "ksc", "amc", "akb",
+        "nupuram", "karthika", "manjari", "gayathri", "rachana", "chilanka", "dyuthi", "anekmalayalam",
         "meera", "anjali", "anjalioldlipi", "suruma", "keraleeyam", "uroob", "raghumalayalam",
-        "kalyani", "panchari", "revathi", "revathy", "ambili", "aswathi", "thoolika",
+        "karumbi", "kalyani", "panchari", "revathi", "revathy", "ambili", "aswathi", "thoolika",
         "scribe", "majid", "kerala", "മലയാളം"
     )
 
@@ -56,8 +70,8 @@ object FontClassifier {
     )
 
     private val ARABIC_TOKENS = setOf(
-        "arabic", "arab", "ar", "thuluth", "diwani", "kufi", "kufic", "naskh", "ruqah",
-        "ruqaa", "riqaa", "khat", "maghribi", "andalus", "amiri", "cairo", "tajawal",
+        "arabic", "adobearabic", "29lt", "azer", "arab", "ar", "thuluth", "diwani", "kufi", "kufic",
+        "naskh", "ruqah", "ruqaa", "riqaa", "khat", "maghribi", "andalus", "amiri", "cairo", "tajawal",
         "almarai", "changa", "scheherazade", "harmattan", "lateef", "reem", "aref",
         "خط", "عربي", "العربي", "الثلث", "ديواني", "النسخ", "الرقعة", "كوفي"
     )
@@ -170,7 +184,7 @@ object FontClassifier {
         return FontClassification(
             language = language,
             style = style,
-            familyName = meta?.nameHints?.takeIf { it.isNotBlank() }
+            familyName = meta?.realFamilyName ?: meta?.nameHints?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -180,10 +194,17 @@ object FontClassifier {
         fileNameLower: String,
         meta: SfntMeta?
     ): String {
-        val isLegacyFml = fileNameLower.startsWith("fml") || fileNameLower.startsWith("ml-") ||
-            fileNameLower.startsWith("ml_") || fileNameLower.startsWith("mltt") ||
-            fileNameLower.startsWith("mvm") || fileNameLower.startsWith("fkl") ||
-            fileNameLower.startsWith("akb") || fileNameLower.startsWith("shree-mal")
+        val isLegacyFml = fileNameLower.startsWith("fsl") ||
+            fileNameLower.startsWith("fml") ||
+            fileNameLower.startsWith("fm-") ||
+            fileNameLower.startsWith("fm_") ||
+            fileNameLower.startsWith("ml-") ||
+            fileNameLower.startsWith("ml_") ||
+            fileNameLower.startsWith("mltt") ||
+            fileNameLower.startsWith("mvm") ||
+            fileNameLower.startsWith("fkl") ||
+            fileNameLower.startsWith("akb") ||
+            fileNameLower.startsWith("shree-mal")
 
         val nameMal = isLegacyFml || nameTokens.any { it in MALAYALAM_TOKENS }
         val nameUr = nameTokens.any { it in URDU_TOKENS }
@@ -198,17 +219,18 @@ object FontClassifier {
         // Signal 1: True Unicode cmap glyph counts (highest accuracy)
         if (meta != null) {
             when {
-                meta.malayalamCount >= 8 -> return "Malayalam"
+                meta.malayalamCount >= 6 -> return "Malayalam"
                 meta.hindiCount >= 8 -> return "Hindi"
                 meta.arabicCount >= 12 -> {
-                    return if (meta.urduUniqueCount >= 3 || nameUr || folderUr) "Urdu" else "Arabic"
+                    val strictUrdu = nameUr || folderUr ||
+                        (!nameAr && !folderAr && meta.urduStrictRetroflexCount >= 3 && meta.urduUniqueCount >= 5)
+                    return if (strictUrdu) "Urdu" else "Arabic"
                 }
-                // Legacy ASCII-mapped non-Unicode fonts (FML / ML-TT / KrutiDev / legacy Arabic)
-                nameMal -> return "Malayalam"
+                // Legacy ASCII-mapped non-Unicode fonts (FSL / FML / FM- / ML-TT / KrutiDev)
+                nameMal || folderMal -> return "Malayalam"
                 nameUr -> return "Urdu"
                 nameAr -> return "Arabic"
                 nameHi -> return "Hindi"
-                folderMal && meta.latinCount > 0 -> return "Malayalam"
                 folderUr && meta.latinCount > 0 -> return "Urdu"
                 folderAr && meta.latinCount > 0 -> return "Arabic"
                 folderHi && meta.latinCount > 0 -> return "Hindi"
@@ -384,6 +406,7 @@ object FontClassifier {
         var hiCount = 0
         var latCount = 0
         var urduMask = 0
+        var retroMask = 0
 
         fun accumulateRange(startC: Int, endC: Int) {
             malCount += overlapCount(startC, endC, 0x0D05, 0x0D7F)
@@ -393,6 +416,10 @@ object FontClassifier {
             for (idx in URDU_STRICT_MARKERS.indices) {
                 val cp = URDU_STRICT_MARKERS[idx]
                 if (cp in startC..endC) urduMask = urduMask or (1 shl idx)
+            }
+            for (idx in URDU_RETROFLEX_MARKERS.indices) {
+                val cp = URDU_RETROFLEX_MARKERS[idx]
+                if (cp in startC..endC) retroMask = retroMask or (1 shl idx)
             }
         }
 
@@ -463,28 +490,45 @@ object FontClassifier {
             panoseSerif = os2Bytes[33].toInt() and 0xFF
         }
 
-        val nameHints = parseNameHints(nameBytes)
+        val (nameHints, realFamily) = parseNameHintsAndFamily(nameBytes)
         return SfntMeta(
             malayalamCount = malCount,
             arabicCount = arCount,
             urduUniqueCount = Integer.bitCount(urduMask),
+            urduStrictRetroflexCount = Integer.bitCount(retroMask),
             hindiCount = hiCount,
             latinCount = latCount,
             weightClass = weightClass,
             panoseFamilyType = panoseFam,
             panoseSerifStyle = panoseSerif,
             familyClassMajor = famClassMajor,
-            nameHints = nameHints
+            nameHints = nameHints,
+            realFamilyName = realFamily
         )
     }
 
-    private fun parseNameHints(nameBytes: ByteArray?): String {
-        if (nameBytes == null || nameBytes.size < 6) return ""
+    private fun isValidReadableFontName(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        val s = raw.trim()
+        if (s.length < 2 || s.length > 80) return false
+        val lower = s.lowercase()
+        if (lower == "untitled" || lower == "font" || lower == "new" || lower == "regular" || lower == "normal") return false
+        return s.any { it.isLetter() }
+    }
+
+    private fun parseNameHintsAndFamily(nameBytes: ByteArray?): Pair<String, String?> {
+        if (nameBytes == null || nameBytes.size < 6) return "" to null
         val nbb = ByteBuffer.wrap(nameBytes).order(ByteOrder.BIG_ENDIAN)
         nbb.short
         val count = (nbb.short.toInt() and 0xFFFF).coerceIn(0, 128)
         val stringOffset = nbb.short.toInt() and 0xFFFF
         val sb = StringBuilder()
+        var id1: String? = null
+        var id2: String? = null
+        var id4: String? = null
+        var id16: String? = null
+        var id17: String? = null
+
         for (i in 0 until count) {
             val recPos = 6 + i * 12
             if (recPos + 12 > nameBytes.size) break
@@ -492,23 +536,41 @@ object FontClassifier {
             val nameId = nbb.getShort(recPos + 6).toInt() and 0xFFFF
             val len = nbb.getShort(recPos + 8).toInt() and 0xFFFF
             val off = nbb.getShort(recPos + 10).toInt() and 0xFFFF
-            if ((nameId == 1 || nameId == 2 || nameId == 4 || nameId == 6) && len in 2..128) {
+            if (nameId in intArrayOf(1, 2, 4, 6, 16, 17) && len in 2..160) {
                 val absOff = stringOffset + off
                 if (absOff >= 0 && absOff + len <= nameBytes.size) {
                     val str = if (pid == 3 || pid == 0) {
                         String(nameBytes, absOff, len, Charsets.UTF_16BE)
                     } else {
                         String(nameBytes, absOff, len, Charsets.ISO_8859_1)
-                    }
+                    }.replace("\u0000", "").trim()
                     if (str.isNotBlank()) {
-                        if (sb.isNotEmpty()) sb.append(' ')
-                        sb.append(str.trim())
+                        if (sb.length < 140) {
+                            if (sb.isNotEmpty()) sb.append(' ')
+                            sb.append(str)
+                        }
+                        when (nameId) {
+                            1 -> if (id1 == null || pid == 3) id1 = str
+                            2 -> if (id2 == null || pid == 3) id2 = str
+                            4 -> if (id4 == null || pid == 3) id4 = str
+                            16 -> if (id16 == null || pid == 3) id16 = str
+                            17 -> if (id17 == null || pid == 3) id17 = str
+                        }
                     }
-                    if (sb.length >= 120) break
                 }
             }
         }
-        return sb.toString()
+        val famBase = id16?.takeIf { isValidReadableFontName(it) } ?: id1?.takeIf { isValidReadableFontName(it) }
+        val subBase = id17 ?: id2
+        val combinedFam = if (famBase != null) {
+            if (!subBase.isNullOrBlank() &&
+                !subBase.equals("Regular", ignoreCase = true) &&
+                !subBase.equals("Normal", ignoreCase = true) &&
+                !famBase.contains(subBase, ignoreCase = true)
+            ) "$famBase $subBase" else famBase
+        } else null
+        val bestName = id4?.takeIf { isValidReadableFontName(it) } ?: combinedFam
+        return sb.toString() to bestName
     }
 
     private fun overlapCount(s1: Int, e1: Int, s2: Int, e2: Int): Int {

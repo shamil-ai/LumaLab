@@ -306,7 +306,12 @@ fun CanvasWorkspace(
         liveBezierWidth = 0f
         liveBezierHeight = 0f
         dragCacheBuildJob?.cancel()
+        val oldDrag = dragCache
+        val oldPrep = preparedDragCache
         dragCache = null
+        preparedDragCache = null
+        if (oldDrag != null) oldDrag.recycle()
+        if (oldPrep != null && oldPrep !== oldDrag) oldPrep.recycle()
         snapVerticalPos = null
         snapHorizontalPos = null
         liveRotationDeg = null
@@ -1108,9 +1113,10 @@ fun CanvasWorkspace(
                     var activeBezierLayerNodeIdx = -1
                     var activeWrapEdgeNodeIdx = -1
 
-                    // 0-overflow. 28dp Overflow '+' Badge tap (creates/links Box 2 immediately)
+                    // 0-overflow. 28dp Overflow '+' Badge tap (ONLY on fixed-height or linked text boxes)
                     if (mode == ActiveHandle.NONE && !currentPreviewMode && selected != null &&
-                        (selected is TextLayer || org.lumalab.app.engine.TextWrapEngine.flowGroupIdOf(selected) != null) &&
+                        ((selected is TextLayer && (selected.areaHeight > 0f || !selected.flowGroupId.isNullOrBlank())) ||
+                            (selected !is TextLayer && org.lumalab.app.engine.TextWrapEngine.flowGroupIdOf(selected) != null)) &&
                         org.lumalab.app.engine.TextWrapEngine.isLayerOverflowing(selected.id)
                     ) {
                         val selCorners = computeLayerScreenCorners(selected, ::toScreen)
@@ -3217,6 +3223,7 @@ fun CanvasWorkspace(
             val sliderWarm = if (liveGestureLayerId == null && sliderLive != null) {
                 preparedDragCache?.takeIf {
                     it.layerId == sliderLive.layerId &&
+                        it.contentKey == dragCacheContentKey &&
                         !it.belowBitmap.isRecycled &&
                         !it.aboveBitmap.isRecycled &&
                         !it.activeBitmap.isRecycled
@@ -3985,7 +3992,9 @@ fun CanvasWorkspace(
                                 drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
                                 drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
                             }
-                            if (org.lumalab.app.engine.TextWrapEngine.isLayerOverflowing(selected.id)) {
+                            if ((selected.areaHeight > 0f || !selected.flowGroupId.isNullOrBlank()) &&
+                                org.lumalab.app.engine.TextWrapEngine.isLayerOverflowing(selected.id)
+                            ) {
                                 val ovR = 14.dp.toPx() // 28dp touchable overflow '+' badge
                                 val ovC = corners[2]
                                 drawCircle(Color(0xFFEF4444), radius = ovR, center = ovC)
@@ -4821,10 +4830,17 @@ private fun computePixelLabLayerCanvasCorners(layer: CanvasLayer): List<Offset> 
         val tight = CanvasRenderer.computeLocalTightBounds(layer)
         val padX = (layer.fontSize * 0.14f).coerceIn(8f, 20f)
         val padY = (layer.fontSize * 0.10f).coerceIn(6f, 16f)
-        val x1 = (tight.left - padX) * layer.scaleX
-        val x2 = (tight.right + padX) * layer.scaleX
-        val y1 = (tight.top - padY) * layer.scaleY
-        val y2 = (tight.bottom + padY) * layer.scaleY
+        val mat3dCfg = layer.psFilter.resolveEffectiveMaterial3D()
+        val bevelPad = if (mat3dCfg != null) (mat3dCfg.bevelDepth * 0.22f).coerceIn(2f, 18f) else 0f
+        val extRight = if (mat3dCfg != null) (mat3dCfg.extrusionDepth * 0.40f + bevelPad).coerceIn(4f, 44f) else 0f
+        val extBot = if (mat3dCfg != null) (mat3dCfg.extrusionDepth * 0.40f + bevelPad).coerceIn(4f, 44f) else 0f
+        val text3dPad = if (layer.is3dTextEnabled && layer.depth3d > 0.5f) {
+            (layer.depth3d * 0.55f).coerceIn(2f, 40f)
+        } else 0f
+        val x1 = (tight.left - padX - bevelPad) * layer.scaleX
+        val x2 = (tight.right + padX + extRight + text3dPad) * layer.scaleX
+        val y1 = (tight.top - padY - bevelPad) * layer.scaleY
+        val y2 = (tight.bottom + padY + extBot + text3dPad) * layer.scaleY
         val l = minOf(x1, x2)
         val r = maxOf(x1, x2)
         val t = minOf(y1, y2)

@@ -35,6 +35,7 @@ import org.lumalab.app.model.Material3DType
 import org.lumalab.app.model.PhotoshopFilterConfig
 import org.lumalab.app.model.PhotoshopFilterType
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.*
 
 /**
@@ -386,6 +387,7 @@ object MetalGlass3DEngine {
     private val render3dScope = CoroutineScope(SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
     private val pending3dKeys = ConcurrentHashMap<String, String>()
     private val active3dJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val renderGenerations = ConcurrentHashMap<String, AtomicLong>()
 
     private val material3dCache: LruCache<String, Bitmap> by lazy {
         object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 2).coerceIn(6 * 1024, 28 * 1024)) {
@@ -400,8 +402,32 @@ object MetalGlass3DEngine {
         }
     }
     private val lastReady3d = ConcurrentHashMap<String, Bitmap>()
+    private val lastReadyMaterial = ConcurrentHashMap<String, Material3DType>()
     private val _material3dRevision = MutableStateFlow(0)
     val material3dRevision: StateFlow<Int> = _material3dRevision.asStateFlow()
+
+    private fun genCounterFor(targetKey: String): AtomicLong =
+        renderGenerations.computeIfAbsent(targetKey) { AtomicLong(0L) }
+
+    fun invalidateTarget(targetKey: String) {
+        genCounterFor(targetKey).incrementAndGet()
+        active3dJobs.remove(targetKey)?.cancel()
+        pending3dKeys.remove(targetKey)
+        lastReady3d.remove(targetKey)
+        lastReadyMaterial.remove(targetKey)
+    }
+
+    fun invalidateLayer(layerId: String) {
+        if (layerId.isBlank()) return
+        invalidateTarget("m3d_txt_$layerId")
+        invalidateTarget("m3d_shp_$layerId")
+        invalidateTarget("m3d_img_$layerId")
+        invalidateTarget("m3d_drw_$layerId")
+        invalidateTarget("m3d_bez_$layerId")
+        invalidateTarget("m3d_arr_$layerId")
+        invalidateTarget("m3d_vec_$layerId")
+        _material3dRevision.value = _material3dRevision.value + 1
+    }
 
     private fun downscale3d(bmp: Bitmap, maxDim: Int): Bitmap {
         val maxSide = maxOf(bmp.width, bmp.height)
@@ -450,11 +476,19 @@ object MetalGlass3DEngine {
         val fullKey = "$targetKey|$visualContentKey|$matHash|$hdCap"
         material3dCache.get(fullKey)?.takeIf { !it.isRecycled }?.let {
             lastReady3d[targetKey] = it
+            lastReadyMaterial[targetKey] = cfg.material
             return it
         }
+        val prevMat = lastReadyMaterial[targetKey]
+        if (prevMat != null && prevMat != cfg.material) {
+            lastReady3d.remove(targetKey)
+            lastReadyMaterial.remove(targetKey)
+        }
+        val genCounter = genCounterFor(targetKey)
         if (pending3dKeys[targetKey] != fullKey) {
+            val jobGen = genCounter.incrementAndGet()
             pending3dKeys[targetKey] = fullKey
-            active3dJobs[targetKey]?.cancel()
+            active3dJobs.remove(targetKey)?.cancel()
             val safeCopy = runCatching {
                 val sw = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
                 val scaled = downscale3d(sw, hdCap)
@@ -466,12 +500,13 @@ object MetalGlass3DEngine {
                 active3dJobs[targetKey] = render3dScope.launch(Dispatchers.Default) {
                     try {
                         ensureActive()
-                        if (pending3dKeys[targetKey] != fullKey) return@launch
+                        if (genCounter.get() != jobGen || pending3dKeys[targetKey] != fullKey) return@launch
                         val hdOut = applyMaterial3D(safeCopy, backdropSnapshot, cfg, tintColor, tintOpacity)
                         ensureActive()
-                        if (pending3dKeys[targetKey] == fullKey && !hdOut.isRecycled) {
+                        if (genCounter.get() == jobGen && pending3dKeys[targetKey] == fullKey && !hdOut.isRecycled) {
                             material3dCache.put(fullKey, hdOut)
                             lastReady3d[targetKey] = hdOut
+                            lastReadyMaterial[targetKey] = cfg.material
                             _material3dRevision.value = _material3dRevision.value + 1
                             BitmapUtils.notifyAsyncUpdate()
                         } else if (hdOut !== safeCopy && !hdOut.isRecycled) {
@@ -486,7 +521,27 @@ object MetalGlass3DEngine {
                 pending3dKeys.remove(targetKey, fullKey)
             }
         }
-        return lastReady3d[targetKey]?.takeIf { !it.isRecycled } ?: sourceBitmap
+        lastReady3d[targetKey]?.takeIf { !it.isRecycled && lastReadyMaterial[targetKey] == cfg.material }?.let {
+            return it
+        }
+        // Never flash raw flat black base text while first frame of new preset renders: provide fast cached 200px 3D preview
+        val fastKey = "fast|$fullKey"
+        fast3dCache.get(fastKey)?.takeIf { !it.isRecycled }?.let { return it }
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            val fastBmp = runCatching {
+                val sw = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
+                val small = downscale3d(sw, 220)
+                val out = applyMaterial3D(small, backdropSnapshot, cfg, tintColor, tintOpacity)
+                if (sw !== sourceBitmap && sw !== small && sw !== out && !sw.isRecycled) sw.recycle()
+                if (small !== sourceBitmap && small !== out && !small.isRecycled) small.recycle()
+                out
+            }.getOrNull()
+            if (fastBmp != null && !fastBmp.isRecycled) {
+                fast3dCache.put(fastKey, fastBmp)
+                return fastBmp
+            }
+        }
+        return sourceBitmap
     }
 
     fun applyMaterial3D(

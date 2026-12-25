@@ -836,6 +836,16 @@ object BitmapUtils {
         }
     }
 
+    fun evictProcessedLayersFor(layerId: String) {
+        if (layerId.isBlank()) return
+        val keys = processedLayerCache.snapshot().keys
+        for (k in keys) {
+            if (k.contains(layerId)) {
+                processedLayerCache.remove(k)
+            }
+        }
+    }
+
     fun evictCache(path: String) {
         val prefix = "$path@"
         pinnedProjectProxies.removeByPrefix(prefix)

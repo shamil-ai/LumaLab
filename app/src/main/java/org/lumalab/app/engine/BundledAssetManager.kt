@@ -217,10 +217,7 @@ object BundledAssetManager {
 
     suspend fun loadTypography(context: Context): List<AssetMediaItem> = withContext(assetIoDispatcher) {
         cachedTypography?.let { return@withContext it }
-        val indexed = loadAssetIndex(context)?.get("typography")
-        val list = if (!indexed.isNullOrEmpty()) indexed else scanRecursivePngAssets(context, "typography")
-        cachedTypography = list
-        list
+        emptyList<AssetMediaItem>().also { cachedTypography = it }
     }
 
     suspend fun loadStickers(context: Context): List<AssetMediaItem> = withContext(assetIoDispatcher) {

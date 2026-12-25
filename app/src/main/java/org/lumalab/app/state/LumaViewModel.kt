@@ -361,8 +361,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(showRecoverSessionDialog = false) }
         val ctx = getApplication<Application>()
         if (discardAutosave) {
-            AutoSaveManager.clearRecovery(ctx)
             viewModelScope.launch(Dispatchers.IO) {
+                AutoSaveManager.clearRecovery(ctx)
                 runCatching { File(ctx.filesDir, "autosave.lb").delete(); File(ctx.filesDir, "autosave.lumalab").delete() }
             }
         }
@@ -395,15 +395,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun ensureStickersLoaded() {
         val cur = _ui.value
-        if (cur.typography.isNotEmpty() && cur.stickers.isNotEmpty() && cur.proStickers.isNotEmpty()) return
         val ctx = getApplication<Application>()
+        AssetCacheManager.ensureCatalogLoadedAsync(ctx)
+        if (cur.stickers.isNotEmpty() && cur.proStickers.isNotEmpty()) return
         viewModelScope.launch(BitmapUtils.decodeDispatcher) {
-            val typography = BundledAssetManager.loadTypography(ctx)
             val stickers = BundledAssetManager.loadStickers(ctx)
             val proStickers = BundledAssetManager.loadProStickers(ctx)
             _ui.update {
                 it.copy(
-                    typography = typography,
+                    typography = emptyList(),
                     stickers = stickers,
                     proStickers = proStickers
                 )
@@ -575,6 +575,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         fontScanJob?.cancel()
         fontScanJob = viewModelScope.launch(Dispatchers.IO) {
             val hasAccess = PixelLabStorage.hasAllFilesAccess(ctx)
+            if (silent && _ui.value.userCustomFonts.isNotEmpty() && !FontManager.haveCustomFontDirectoriesChanged(ctx)) {
+                lastFontScanCompletedMs = System.currentTimeMillis()
+                _ui.update { it.copy(hasAllFilesAccessForFonts = hasAccess) }
+                return@launch
+            }
             _ui.update {
                 it.copy(
                     isScanningFonts = true,
@@ -1776,17 +1781,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startDefaultProject() {
+        val ctx = getApplication<Application>()
         BitmapUtils.clearPinnedProxies()
-        commitProjectChange { cur ->
-            cur.copy(
-                projectName = "New Project",
-                canvasWidth = 1080,
-                canvasHeight = 1080,
-                background = CanvasBackground.Image("asset:presets/new_project_cover.webp"),
-                layers = emptyList(),
-                selectedLayerId = null
-            )
-        }
+        pageUndoStacks.clear()
+        pageRedoStacks.clear()
+        autosaveJob?.cancel()
+        hasUserEditedSession = false
+        _project.value = ProjectState(
+            projectName = "New Project",
+            canvasWidth = 1080,
+            canvasHeight = 1080,
+            background = CanvasBackground.Image("asset:presets/new_project_cover.webp"),
+            layers = emptyList(),
+            selectedLayerId = null
+        )
+        syncUndoFlags()
         _ui.update {
             it.copy(
                 activeTool = ToolKey.NONE,
@@ -1794,6 +1803,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 currentProjectSource = null,
                 currentProjectDisplayName = "Untitled"
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { AutoSaveManager.clearRecovery(ctx) }
+            runCatching {
+                File(ctx.filesDir, "autosave.lb").delete()
+                File(ctx.filesDir, "autosave.lumalab").delete()
+            }
         }
     }
 
@@ -2590,8 +2606,36 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSelectedLayer(recordHistory: Boolean = true, updater: (CanvasLayer) -> CanvasLayer) {
         val id = _project.value.selectedLayerId ?: return
+        var shouldInvalidate3d = false
         commitProjectChange(recordHistory = recordHistory) { state ->
-            state.copy(layers = state.layers.map { l -> if (l.id == id) updater(l) else l })
+            state.copy(layers = state.layers.map { l ->
+                if (l.id != id) l else {
+                    val next = updater(l)
+                    val prevPs = when (l) {
+                        is ImageLayer -> l.psFilter
+                        is TextLayer -> l.psFilter
+                        is ShapeLayer -> l.psFilter
+                        else -> null
+                    }
+                    val nextPs = when (next) {
+                        is ImageLayer -> next.psFilter
+                        is TextLayer -> next.psFilter
+                        is ShapeLayer -> next.psFilter
+                        else -> null
+                    }
+                    val prev3d = (l as? TextLayer)?.let { Triple(it.is3dTextEnabled, it.depth3d, it.obliqueAngle3d) }
+                    val next3d = (next as? TextLayer)?.let { Triple(it.is3dTextEnabled, it.depth3d, it.obliqueAngle3d) }
+                    if (prevPs != nextPs || prev3d != next3d) {
+                        shouldInvalidate3d = true
+                    }
+                    next
+                }
+            })
+        }
+        if (shouldInvalidate3d) {
+            MetalGlass3DEngine.invalidateLayer(id)
+            PhotoshopFilterEngine.invalidateLayer(id)
+            BitmapUtils.evictProcessedLayersFor(id)
         }
     }
 

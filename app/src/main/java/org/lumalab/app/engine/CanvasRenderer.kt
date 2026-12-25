@@ -3055,7 +3055,7 @@ object CanvasRenderer {
             return layer.areaHeight.coerceAtLeast(layer.fontSize * 1.25f)
         }
         if (layer.columnCount > 1) {
-            val cols = layer.columnCount.coerceIn(1, 6)
+            val cols = layer.columnCount.coerceIn(1, 20)
             val gap = layer.columnGap.coerceIn(4f, 80f)
             val colW = ((availW - (cols - 1) * gap) / cols).roundToInt().coerceAtLeast(24)
             val colLayout = StaticLayout.Builder.obtain(formatted, 0, formatted.length, paint, colW)
@@ -3306,7 +3306,11 @@ object CanvasRenderer {
         synchronous: Boolean = false
     ) {
         val safeMaxDim = bitmapMaxDim.coerceAtLeast(32)
-        if (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity()) {
+        val isSyncCheck = synchronous || safeMaxDim > BitmapUtils.MAX_PREVIEW_DIM
+        val isLargePlainCached = !isSyncCheck &&
+            (layer.text.length >= 120 || layer.columnCount > 1 || layer.is3dTextEnabled) &&
+            !layer.wrapOutActive && !layer.wrapInEnabled && layer.flowGroupId.isNullOrBlank()
+        if (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity() || isLargePlainCached) {
             val mat3dCfg = layer.psFilter.resolveEffectiveMaterial3D()
             val bgPad = maxOf(
                 abs(layer.paddingLeft.finiteOr(0f)),

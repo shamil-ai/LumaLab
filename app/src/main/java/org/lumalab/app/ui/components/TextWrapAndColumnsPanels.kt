@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import org.lumalab.app.engine.CanvasRenderer
 import org.lumalab.app.engine.TextWrapEngine
 import org.lumalab.app.model.BezierLayer
@@ -407,13 +408,31 @@ fun TextColumnsDrawerContent(
 
         when (subTab) {
             0 -> {
+                var showCustomStepper by remember(layer.id) { mutableStateOf(layer.columnCount > 6) }
+                var pendingColumnTarget by remember(layer.id) { mutableStateOf<Int?>(null) }
+                LaunchedEffect(pendingColumnTarget) {
+                    val cols = pendingColumnTarget ?: return@LaunchedEffect
+                    delay(55L)
+                    onUpdateText(true) { l ->
+                        val nextAreaH = if (cols > 1) 0f else l.areaHeight
+                        val u = l.copy(
+                            columnCount = cols,
+                            areaHeight = nextAreaH,
+                            verticalAlignment = TextVerticalAlign.TOP
+                        )
+                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
+                    }
+                    pendingColumnTarget = null
+                }
+                val displayedCols = pendingColumnTarget ?: layer.columnCount
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     (1..6).forEach { cols ->
-                        val active = layer.columnCount == cols
+                        val active = displayedCols == cols
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -421,15 +440,8 @@ fun TextColumnsDrawerContent(
                                 .background(if (active) Color(0xFF262626) else Color(0xFF141414))
                                 .border(1.dp, if (active) Color.White else Color(0xFF333333), RoundedCornerShape(5.dp))
                                 .clickable {
-                                    onUpdateText(true) { l ->
-                                        val nextAreaH = if (cols > 1) 0f else l.areaHeight
-                                        val u = l.copy(
-                                            columnCount = cols,
-                                            areaHeight = nextAreaH,
-                                            verticalAlignment = TextVerticalAlign.TOP
-                                        )
-                                        u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
-                                    }
+                                    showCustomStepper = false
+                                    pendingColumnTarget = cols
                                 }
                                 .padding(vertical = 5.dp),
                             contentAlignment = Alignment.Center
@@ -437,8 +449,84 @@ fun TextColumnsDrawerContent(
                             Text("$cols", color = Color.White, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
                         }
                     }
+                    val customActive = displayedCols > 6 || showCustomStepper
+                    Box(
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (customActive) Color(0xFF262626) else Color(0xFF141414))
+                            .border(1.dp, if (customActive) Color.White else Color(0xFF333333), RoundedCornerShape(5.dp))
+                            .clickable {
+                                showCustomStepper = !showCustomStepper
+                                if (showCustomStepper && displayedCols <= 6) {
+                                    pendingColumnTarget = 7
+                                }
+                            }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (displayedCols > 6) "$displayedCols +" else "+",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
-                if (layer.columnCount > 1) {
+                if (showCustomStepper || displayedCols > 6) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF141414))
+                            .border(1.dp, Color(0xFF2B2B2B), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Columns (1–20)", color = Color(0xFFCCCCCC), fontSize = 10.5.sp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(Color(0xFF262626))
+                                    .border(1.dp, Color(0xFF404040), RoundedCornerShape(5.dp))
+                                    .clickable {
+                                        val next = (displayedCols - 1).coerceIn(1, 20)
+                                        pendingColumnTarget = next
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("−", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = "$displayedCols",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(Color(0xFF262626))
+                                    .border(1.dp, Color(0xFF404040), RoundedCornerShape(5.dp))
+                                    .clickable {
+                                        val next = (displayedCols + 1).coerceIn(1, 20)
+                                        pendingColumnTarget = next
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("+", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                if (displayedCols > 1) {
                     PixelLabSlider(
                         label = "Gutter",
                         value = layer.columnGap,

@@ -63,6 +63,26 @@ object PhotoshopFilterEngine {
     private val _filterRevision = MutableStateFlow(0)
     val filterRevision: StateFlow<Int> = _filterRevision.asStateFlow()
 
+    fun invalidateTarget(targetKey: String) {
+        activeJobs.remove(targetKey)?.cancel()
+        hdJobs.remove(targetKey)?.cancel()
+        pendingKeys.remove(targetKey)
+        lastReady.remove(targetKey)
+    }
+
+    fun invalidateLayer(layerId: String) {
+        if (layerId.isBlank()) return
+        invalidateTarget("txt_$layerId")
+        invalidateTarget("shp_$layerId")
+        invalidateTarget("img_$layerId")
+        invalidateTarget("drw_$layerId")
+        invalidateTarget("bez_$layerId")
+        invalidateTarget("arr_$layerId")
+        invalidateTarget("vec_$layerId")
+        MetalGlass3DEngine.invalidateLayer(layerId)
+        _filterRevision.value = _filterRevision.value + 1
+    }
+
     private class LiveGlassScratch {
         var capacity: Int = 0
         var bgPx: IntArray = IntArray(0)

@@ -52,6 +52,7 @@ fun PosterBackgroundDialog(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val autoDownloadOn by AssetCacheManager.autoDownloadEnabled.collectAsState()
     var tab by remember { mutableIntStateOf(0) } // 0=Offline Minimal, 1=Search Online
     var searchQuery by remember { mutableStateOf("minimal") }
     var isSearching by remember { mutableStateOf(false) }
@@ -100,12 +101,29 @@ fun PosterBackgroundDialog(
                         Icon(LumaLabIcons.BackgroundTab, null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Text("Poster Backgrounds", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                     }
-                    Text(
-                        "✕",
-                        color = Color(0xFF94A3B8),
-                        fontSize = 16.sp,
-                        modifier = Modifier.clickable(onClick = onDismiss).padding(6.dp)
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (autoDownloadOn) Color(0xFF262626) else Color(0xFF141414))
+                                .border(1.dp, if (autoDownloadOn) Color.White else Color(0xFF333333), RoundedCornerShape(8.dp))
+                                .clickable { AssetCacheManager.setAutoDownloadEnabled(ctx, !autoDownloadOn) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = if (autoDownloadOn) "Auto: ON" else "Auto: OFF",
+                                color = if (autoDownloadOn) Color.White else Color(0xFF94A3B8),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            "✕",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 16.sp,
+                            modifier = Modifier.clickable(onClick = onDismiss).padding(6.dp)
+                        )
+                    }
                 }
                 FlatHDivider()
 
@@ -284,7 +302,10 @@ fun PosterBackgroundDialog(
                                             scope.launch {
                                                 isApplying = true
                                                 statusText = "Downloading background..."
-                                                val path = PosterBackgroundEngine.downloadOnlineImage(ctx, sel.imageUrl)
+                                                val fileName = "bg_${sel.id.hashCode().toUInt().toString(16)}.jpg"
+                                                val path = AssetCacheManager.downloadFullAssetPriority(
+                                                    ctx, "backgrounds", searchQuery.ifBlank { "online" }, fileName, sel.imageUrl
+                                                ) ?: PosterBackgroundEngine.downloadOnlineImage(ctx, sel.imageUrl)
                                                 isApplying = false
                                                 if (path != null) {
                                                     onApplyBackgroundPath(path)
@@ -352,11 +373,7 @@ fun PosterBackgroundDialog(
 private fun OnlineThumbPreview(url: String, modifier: Modifier) {
     val ctx = LocalContext.current
     val bmp by produceState<Bitmap?>(initialValue = null, key1 = url) {
-        value = withContext(Dispatchers.IO) {
-            val p = PosterBackgroundEngine.downloadOnlineImage(ctx, url) ?: return@withContext null
-            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-            BitmapFactory.decodeFile(p, opts)
-        }
+        value = AssetCacheManager.getOrFetchUrlTempThumb(ctx, url, maxDim = 128)
     }
     if (bmp != null && !bmp!!.isRecycled) {
         Image(bmp!!.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)

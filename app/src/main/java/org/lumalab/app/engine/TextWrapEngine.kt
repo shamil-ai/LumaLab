@@ -690,7 +690,7 @@ object TextWrapEngine {
         dryRun: Boolean = false,
         startOffset: Int = 0
     ): MagazineFlowResult {
-        val cols = layer.columnCount.coerceIn(1, 6)
+        val cols = layer.columnCount.coerceIn(1, 20)
         val gap = layer.columnGap.coerceIn(4f, 80f)
         val colW = ((availW - (cols - 1) * gap) / cols).coerceAtLeast(24f)
         val hasExplicitHeight = layer.areaHeight > 0f || layer.wrapInEnabled || !layer.flowGroupId.isNullOrBlank()
@@ -756,7 +756,8 @@ object TextWrapEngine {
                 }
             }
             if (!dryRun && layer.flowGroupId.isNullOrBlank()) {
-                updateOverflowFlag(layer.id, cached.result.overflows)
+                val realFixedOverflow = hasExplicitHeight && cached.result.overflows
+                updateOverflowFlag(layer.id, realFixedOverflow)
             }
             return cached.result
         }
@@ -868,7 +869,8 @@ object TextWrapEngine {
             magazineFlowCache.put(cacheKey, CachedMagazineFlow(res, recordedLines, maxColBottom, cols, colW, gap))
         }
         if (!dryRun && layer.flowGroupId.isNullOrBlank()) {
-            updateOverflowFlag(layer.id, res.overflows)
+            val realFixedOverflow = hasExplicitHeight && res.overflows
+            updateOverflowFlag(layer.id, realFixedOverflow)
         }
         return res
     }
