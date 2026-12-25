@@ -588,17 +588,75 @@ object TextWrapEngine {
         return r.left to r.right
     }
 
+    private data class FlowLineRecord(
+        val offset: Int,
+        val drawEnd: Int,
+        val x: Float,
+        val y: Float,
+        val spanW: Int,
+        val useJustify: Boolean,
+        val isParaEnd: Boolean
+    )
+
+    private data class CachedMagazineFlow(
+        val result: MagazineFlowResult,
+        val lines: List<FlowLineRecord>,
+        val maxColBottom: Float,
+        val cols: Int,
+        val colW: Float,
+        val gap: Float
+    )
+
+    private val magazineFlowCache = LruCache<String, CachedMagazineFlow>(48)
+
+    fun clearFlowCache() {
+        magazineFlowCache.evictAll()
+    }
+
+    private fun buildFlowCacheKey(
+        layer: TextLayer,
+        spannable: SpannableString,
+        availW: Float,
+        effectiveBoxH: Float,
+        lineHeight: Float,
+        effLeading: Float,
+        layoutAlign: Layout.Alignment,
+        obstacles: List<WrapObstacleBox>,
+        targetWrapInLayer: CanvasLayer?,
+        startOffset: Int
+    ): String {
+        var obsHash = 17
+        for (o in obstacles) {
+            obsHash = obsHash * 31 + o.rect.left.roundToInt()
+            obsHash = obsHash * 31 + o.rect.top.roundToInt()
+            obsHash = obsHash * 31 + o.rect.right.roundToInt()
+            obsHash = obsHash * 31 + o.rect.bottom.roundToInt()
+            obsHash = obsHash * 31 + o.mode.ordinal
+            obsHash = obsHash * 31 + o.wrapTo.ordinal
+            obsHash = obsHash * 31 + o.edgePoints.hashCode()
+        }
+        val wrapTargetHash = when (targetWrapInLayer) {
+            is BezierLayer -> targetWrapInLayer.nodes.hashCode()
+            is ShapeLayer -> targetWrapInLayer.shapeType.ordinal
+            else -> 0
+        }
+        return "${spannable.toString().hashCode()}|${spannable.length}|${layer.fontKey}|${layer.fontSize}|${layer.isBold}|${layer.isItalic}|${layer.fontWeight}|" +
+            "${availW.roundToInt()}|${effectiveBoxH.roundToInt()}|${lineHeight.roundToInt()}|$effLeading|${layoutAlign.ordinal}|" +
+            "${layer.columnCount}|${layer.columnGap}|${layer.balanceColumns}|${layer.wrapInEnabled}|${layer.wrapInShape.ordinal}|${layer.wrapInPadding}|" +
+            "${layer.wrapOutSide.ordinal}|${layer.indentFirstLine}|${layer.hangingIndent}|${layer.letterSpacing}|" +
+            "${layer.fontSpans.hashCode()}|$obsHash|$wrapTargetHash|$startOffset"
+    }
+
     private fun snapLineEndWordAndGraphemeSafe(
-        text: CharSequence,
+        str: String,
+        charIter: BreakIterator,
+        wordIter: BreakIterator,
         offset: Int,
         rawEnd: Int,
         nlPos: Int
     ): Int {
         if (rawEnd >= nlPos) return nlPos
         if (rawEnd <= offset) return (offset + 1).coerceAtMost(nlPos)
-        val str = text.toString()
-        val loc = Locale("ml", "IN")
-        val charIter = BreakIterator.getCharacterInstance(loc).apply { setText(str) }
         var end = rawEnd
         // Ensure rawEnd never splits inside a Malayalam conjunct/vowel cluster or emoji
         if (!charIter.isBoundary(end)) {
@@ -607,7 +665,6 @@ object TextWrapEngine {
         }
         // Snap back to a clean word boundary if we ended mid-word
         if (end < nlPos && !Character.isWhitespace(str[end]) && !Character.isWhitespace(str[end - 1])) {
-            val wordIter = BreakIterator.getWordInstance(loc).apply { setText(str) }
             val wb = wordIter.preceding(end)
             if (wb > offset) {
                 end = wb
@@ -646,7 +703,6 @@ object TextWrapEngine {
         val wrapInPath = if (layer.wrapInEnabled) {
             buildWrapInPath(layer.wrapInShape, targetWrapInLayer, availW, effectiveBoxH, layer.wrapInPadding)
         } else null
-        val wrapInFlat = wrapInPath?.let { flattenPath(it) }
 
         if (!dryRun && canvas != null && wrapInPath != null && layer.wrapInShowBorder) {
             val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -656,6 +712,56 @@ object TextWrapEngine {
             }
             canvas.drawPath(wrapInPath, bp)
         }
+
+        val cacheKey = buildFlowCacheKey(
+            layer, spannable, availW, effectiveBoxH, lineHeight, effLeading, layoutAlign, obstacles, targetWrapInLayer, startOffset
+        )
+        val cached = magazineFlowCache.get(cacheKey)
+        if (cached != null) {
+            if (!dryRun && canvas != null) {
+                if (cached.cols > 1 && layer.columnDivider) {
+                    val divP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = 0x66FFFFFF
+                        strokeWidth = 1.4f
+                    }
+                    for (cIdx in 0 until cached.cols - 1) {
+                        val dx = cIdx * (cached.colW + cached.gap) + cached.colW + cached.gap * 0.5f
+                        canvas.drawLine(dx, 0f, dx, cached.maxColBottom, divP)
+                    }
+                }
+                for (rec in cached.lines) {
+                    val drawLayoutBuilder = { p: TextPaint ->
+                        StaticLayout.Builder.obtain(spannable, rec.offset, rec.drawEnd, p, rec.spanW)
+                            .setAlignment(layoutAlign)
+                            .setLineSpacing(0f, effLeading)
+                            .setTextDirection(dirHeuristic)
+                            .setIncludePad(false)
+                            .apply {
+                                if (rec.useJustify && !rec.isParaEnd) {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+                                    } else {
+                                        @Suppress("WrongConstant")
+                                        setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                                    }
+                                }
+                            }
+                            .build()
+                    }
+                    canvas.save()
+                    canvas.translate(rec.x, rec.y)
+                    strokePaint?.let { sp -> drawLayoutBuilder(sp).draw(canvas) }
+                    drawLayoutBuilder(fillPaint).draw(canvas)
+                    canvas.restore()
+                }
+            }
+            if (!dryRun && layer.flowGroupId.isNullOrBlank()) {
+                updateOverflowFlag(layer.id, cached.result.overflows)
+            }
+            return cached.result
+        }
+
+        val wrapInFlat = wrapInPath?.let { flattenPath(it) }
 
         // Balance columns when enabled & multi-column
         val maxColBottom = if (cols > 1 && layer.balanceColumns && !dryRun) {
@@ -736,6 +842,7 @@ object TextWrapEngine {
             }
         }
 
+        val recordedLines = ArrayList<FlowLineRecord>(32)
         val res = runColumnPass(
             canvas = if (dryRun) null else canvas,
             layer = layer,
@@ -754,8 +861,12 @@ object TextWrapEngine {
             dirHeuristic = dirHeuristic,
             obstacles = obstacles,
             wrapInFlat = wrapInFlat,
-            startOffset = startOffset
+            startOffset = startOffset,
+            recordedLinesOut = recordedLines
         )
+        if (!dryRun || !hasExplicitHeight) {
+            magazineFlowCache.put(cacheKey, CachedMagazineFlow(res, recordedLines, maxColBottom, cols, colW, gap))
+        }
         if (!dryRun && layer.flowGroupId.isNullOrBlank()) {
             updateOverflowFlag(layer.id, res.overflows)
         }
@@ -780,12 +891,17 @@ object TextWrapEngine {
         dirHeuristic: TextDirectionHeuristic,
         obstacles: List<WrapObstacleBox>,
         wrapInFlat: FloatArray?,
-        startOffset: Int = 0
+        startOffset: Int = 0,
+        recordedLinesOut: MutableList<FlowLineRecord>? = null
     ): MagazineFlowResult {
         val totalLen = spannable.length
         if (startOffset >= totalLen || totalLen == 0) {
             return MagazineFlowResult(false, lineHeight, totalLen)
         }
+        val rawStr = spannable.toString()
+        val mlLoc = Locale("ml", "IN")
+        val charIter = BreakIterator.getCharacterInstance(mlLoc).apply { setText(rawStr) }
+        val wordIter = BreakIterator.getWordInstance(mlLoc).apply { setText(rawStr) }
 
         var offset = startOffset.coerceIn(0, totalLen)
         var maxUsedY = 0f
@@ -923,11 +1039,23 @@ object TextWrapEngine {
 
                     if (probeLayout.lineCount <= 0) break
                     val rawEnd = probeLayout.getLineEnd(0).coerceIn(offset + 1, nlPos)
-                    val lineEnd = snapLineEndWordAndGraphemeSafe(spannable, offset, rawEnd, nlPos)
+                    val lineEnd = snapLineEndWordAndGraphemeSafe(rawStr, charIter, wordIter, offset, rawEnd, nlPos)
                     val isParaEnd = lineEnd >= nlPos
                     var drawEnd = lineEnd
                     while (drawEnd > offset && spannable[drawEnd - 1] == ' ') drawEnd--
                     if (drawEnd <= offset) drawEnd = lineEnd
+
+                    recordedLinesOut?.add(
+                        FlowLineRecord(
+                            offset = offset,
+                            drawEnd = drawEnd,
+                            x = sL,
+                            y = cursorY,
+                            spanW = spanW,
+                            useJustify = useJustify,
+                            isParaEnd = isParaEnd
+                        )
+                    )
 
                     if (canvas != null) {
                         val drawLayoutBuilder = { p: TextPaint ->

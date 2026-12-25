@@ -51,6 +51,8 @@ object FontManager {
 
     // Generous LRU cache of 256 Typefaces so scrolling 2,000+ fonts stays 60 FPS with zero OOM
     private val typefaceLru = LruCache<String, Typeface>(256)
+    @Volatile private var cachedBundledFontsList: List<FontEntry>? = null
+    @Volatile private var cachedCustomFontsList: List<FontEntry>? = null
     private val _fontRevision = MutableStateFlow(0)
     val fontRevision: StateFlow<Int> = _fontRevision.asStateFlow()
 
@@ -77,6 +79,7 @@ object FontManager {
     }
 
     fun listBundledFonts(context: Context): List<FontEntry> {
+        cachedBundledFontsList?.let { return it }
         val versionTag = "${CACHE_VERSION_BUNDLED}|${getAppVersionTag(context)}"
         val cacheFile = File(context.filesDir, BUNDLED_INDEX_TSV)
         val cached = runCatching {
@@ -109,7 +112,7 @@ object FontManager {
                     { it.isCustom },
                     { it.displayName.lowercase() }
                 )
-            )
+            ).also { cachedBundledFontsList = it }
     }
 
     private fun scanAssetFontDir(context: Context, dirPath: String, out: MutableList<FontEntry>) {
@@ -238,9 +241,13 @@ object FontManager {
     }
 
     fun loadCachedCustomFontsIndex(context: Context): List<FontEntry> {
+        cachedCustomFontsList?.let { return it }
         val tsvFile = File(context.filesDir, CUSTOM_INDEX_TSV)
         val tsvList = loadFontIndexTsv(tsvFile, expectedHeader = CACHE_VERSION_CUSTOM, isCustom = true)
-        if (tsvList.isNotEmpty()) return tsvList
+        if (tsvList.isNotEmpty()) {
+            cachedCustomFontsList = tsvList
+            return tsvList
+        }
 
         // Fallback migration from legacy JSON cache without slow File.exists() syscalls
         return try {
@@ -270,6 +277,7 @@ object FontManager {
                     )
                 )
             }
+            if (list.isNotEmpty()) cachedCustomFontsList = list
             list
         } catch (_: Throwable) {
             emptyList()
@@ -277,6 +285,7 @@ object FontManager {
     }
 
     private fun saveCachedCustomFontsIndex(context: Context, fonts: List<FontEntry>) {
+        cachedCustomFontsList = fonts
         saveFontIndexTsv(File(context.filesDir, CUSTOM_INDEX_TSV), CACHE_VERSION_CUSTOM, fonts)
     }
 

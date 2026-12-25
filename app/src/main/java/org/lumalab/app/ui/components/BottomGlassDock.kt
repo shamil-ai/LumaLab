@@ -2893,6 +2893,8 @@ private fun ToolParameterContent(
                         }
                     }
                 },
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
                 onUpdateConfig = { next ->
                     onUpdateLayer(false) { l -> UniversalLayerToolHelper.setFilter(l, next) }
                 }
@@ -6757,6 +6759,8 @@ private fun PhotoshopFilterDrawerContent(
     onUpdateBrush: (Float?, Boolean?) -> Unit = { _, _ -> },
     onClearBrush: () -> Unit = {},
     onApplySmartMask: (LrMaskType, Boolean) -> Unit = { _, _ -> },
+    onBeginGesture: () -> Unit = {},
+    onEndGesture: () -> Unit = {},
     onUpdateConfig: (PhotoshopFilterConfig) -> Unit
 ) {
     var showFilterMaskMenu by remember { mutableStateOf(false) }
@@ -6989,8 +6993,12 @@ private fun PhotoshopFilterDrawerContent(
                 isImageLayer = isImageLayer,
                 onSelectMaterial = { mat ->
                     LumaAnalytics.trackEvent("use_3d_material", mat?.label ?: "none")
+                    onBeginGesture()
                     onUpdateConfig(config.withMaterial3D(mat))
+                    onEndGesture()
                 },
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
                 onUpdateMaterialConfig = { nextMat -> onUpdateConfig(config.copy(material3d = nextMat)) }
             )
         } else {
@@ -7332,6 +7340,10 @@ private fun Material3DSwatchCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val swatchRev by MetalGlass3DEngine.swatchRevision.collectAsState()
+    val cachedThumb = remember(material, swatchRev) {
+        MetalGlass3DEngine.getOrRequestSwatchThumb(material)
+    }
     val (textBrush, shadowCol) = MaterialSwatchGradients[material] ?: DefaultMaterialSwatch
     Column(
         modifier = modifier
@@ -7355,19 +7367,28 @@ private fun Material3DSwatchCard(
                 .background(Color(0xFF0E1015)),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = "Aa",
-                style = TextStyle(
-                    brush = textBrush,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    shadow = androidx.compose.ui.graphics.Shadow(
-                        color = shadowCol,
-                        offset = Offset(2f, 3f),
-                        blurRadius = 3f
+            if (cachedThumb != null) {
+                Image(
+                    bitmap = cachedThumb,
+                    contentDescription = material.label,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(3.dp)
+                )
+            } else {
+                Text(
+                    text = "Aa",
+                    style = TextStyle(
+                        brush = textBrush,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            color = shadowCol,
+                            offset = Offset(2f, 3f),
+                            blurRadius = 3f
+                        )
                     )
                 )
-            )
+            }
         }
         Text(
             text = material.label,
@@ -7515,6 +7536,8 @@ private fun Material3DStudioSection(
     matConfig: Material3DConfig,
     isImageLayer: Boolean,
     onSelectMaterial: (Material3DType?) -> Unit,
+    onBeginGesture: () -> Unit = {},
+    onEndGesture: () -> Unit = {},
     onUpdateMaterialConfig: (Material3DConfig) -> Unit
 ) {
     var selectedCat by remember { mutableStateOf<Material3DCategory?>(if (matConfig.enabled) matConfig.material.category else null) }
@@ -7608,30 +7631,30 @@ private fun Material3DStudioSection(
 
         // Unbounded Parameter Sliders for active 3D material
         if (matConfig.enabled) {
-            PixelLabSlider("Bevel Depth", matConfig.bevelDepth, 0f..100f, "${matConfig.bevelDepth.roundToInt()}%", resetValue = matConfig.material.defaultBevel) { v ->
-                onUpdateMaterialConfig(matConfig.copy(bevelDepth = v))
+            PixelLabSlider("Bevel Depth", matConfig.bevelDepth, 0f..100f, "${matConfig.bevelDepth.roundToInt()}%", resetValue = matConfig.material.defaultBevel, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateMaterialConfig(matConfig.copy(bevelDepth = v))
             }
-            PixelLabSlider("3D Extrusion", matConfig.extrusionDepth, 0f..100f, "${matConfig.extrusionDepth.roundToInt()}%", resetValue = matConfig.material.defaultExtrusion) { v ->
-                onUpdateMaterialConfig(matConfig.copy(extrusionDepth = v))
+            PixelLabSlider("3D Extrusion", matConfig.extrusionDepth, 0f..100f, "${matConfig.extrusionDepth.roundToInt()}%", resetValue = matConfig.material.defaultExtrusion, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateMaterialConfig(matConfig.copy(extrusionDepth = v))
             }
-            PixelLabSlider("Gloss Shine", matConfig.glossShine, 0f..100f, "${matConfig.glossShine.roundToInt()}%", resetValue = matConfig.material.defaultGloss) { v ->
-                onUpdateMaterialConfig(matConfig.copy(glossShine = v))
+            PixelLabSlider("Gloss Shine", matConfig.glossShine, 0f..100f, "${matConfig.glossShine.roundToInt()}%", resetValue = matConfig.material.defaultGloss, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateMaterialConfig(matConfig.copy(glossShine = v))
             }
-            PixelLabSlider("Texture Scale", matConfig.textureScale, 10f..300f, "${matConfig.textureScale.roundToInt()}%", nudgeStep = 5f, resetValue = matConfig.material.defaultScale) { v ->
-                onUpdateMaterialConfig(matConfig.copy(textureScale = v))
+            PixelLabSlider("Texture Scale", matConfig.textureScale, 10f..300f, "${matConfig.textureScale.roundToInt()}%", nudgeStep = 5f, resetValue = matConfig.material.defaultScale, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateMaterialConfig(matConfig.copy(textureScale = v))
             }
-            PixelLabSlider("Roughness", matConfig.surfaceRoughness, 0f..100f, "${matConfig.surfaceRoughness.roundToInt()}%", resetValue = matConfig.material.defaultRoughness) { v ->
-                onUpdateMaterialConfig(matConfig.copy(surfaceRoughness = v))
+            PixelLabSlider("Roughness", matConfig.surfaceRoughness, 0f..100f, "${matConfig.surfaceRoughness.roundToInt()}%", resetValue = matConfig.material.defaultRoughness, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateMaterialConfig(matConfig.copy(surfaceRoughness = v))
             }
-            PixelLabSlider("Light Angle", matConfig.lightAngle, 0f..360f, "${matConfig.lightAngle.roundToInt()}°", nudgeStep = 5f, resetValue = 45f) { v ->
-                onUpdateMaterialConfig(matConfig.copy(lightAngle = v))
+            PixelLabSlider("Light Angle", matConfig.lightAngle, 0f..360f, "${matConfig.lightAngle.roundToInt()}°", nudgeStep = 5f, resetValue = 45f, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateMaterialConfig(matConfig.copy(lightAngle = v))
             }
-            PixelLabSlider("Hue / Tint Shift", matConfig.tintHueShift, -180f..180f, "${matConfig.tintHueShift.roundToInt()}°", nudgeStep = 5f, resetValue = 0f) { v ->
-                onUpdateMaterialConfig(matConfig.copy(tintHueShift = v))
+            PixelLabSlider("Hue / Tint Shift", matConfig.tintHueShift, -180f..180f, "${matConfig.tintHueShift.roundToInt()}°", nudgeStep = 5f, resetValue = 0f, onValueChangeFinished = onEndGesture) { v ->
+                onBeginGesture(); onUpdateMaterialConfig(matConfig.copy(tintHueShift = v))
             }
             if (isImageLayer) {
-                PixelLabSlider("Image Detail", matConfig.preserveImageDetail, 0f..100f, "${matConfig.preserveImageDetail.roundToInt()}%", resetValue = 35f) { v ->
-                    onUpdateMaterialConfig(matConfig.copy(preserveImageDetail = v))
+                PixelLabSlider("Image Detail", matConfig.preserveImageDetail, 0f..100f, "${matConfig.preserveImageDetail.roundToInt()}%", resetValue = 35f, onValueChangeFinished = onEndGesture) { v ->
+                    onBeginGesture(); onUpdateMaterialConfig(matConfig.copy(preserveImageDetail = v))
                 }
             }
         }

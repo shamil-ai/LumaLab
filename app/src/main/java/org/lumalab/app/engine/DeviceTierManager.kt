@@ -30,7 +30,9 @@ data class DeviceTierProfile(
     val bitmapLruCapKb: Int,
     val workerConcurrency: Int,
     val maxEffectBitmapEdgePx: Int,
-    val maxViewportTileEdgePx: Int
+    val maxViewportTileEdgePx: Int,
+    val max3dBakeEdgePx: Int,
+    val maxWorkingProxyEdgePx: Int
 )
 
 /**
@@ -57,6 +59,8 @@ object DeviceTierManager {
     val tier: DevicePerformanceTier get() = profile.tier
     val maxEffectEdgePx: Int get() = profile.maxEffectBitmapEdgePx
     val maxTileEdgePx: Int get() = profile.maxViewportTileEdgePx
+    val max3dBakeEdgePx: Int get() = profile.max3dBakeEdgePx
+    val maxWorkingProxyEdgePx: Int get() = profile.maxWorkingProxyEdgePx
     val workerConcurrency: Int get() = profile.workerConcurrency
     val bitmapLruCapKb: Int get() = profile.bitmapLruCapKb
     val effectCacheCapKb: Int get() = (profile.bitmapLruCapKb / 2).coerceIn(12 * 1024, 56 * 1024)
@@ -117,7 +121,9 @@ object DeviceTierManager {
                 bitmapLruCapKb = 32 * 1024, // 32 MB
                 workerConcurrency = 1,
                 maxEffectBitmapEdgePx = 1280.coerceAtMost(maxGlTex),
-                maxViewportTileEdgePx = 1024.coerceAtMost(maxGlTex)
+                maxViewportTileEdgePx = 1024.coerceAtMost(maxGlTex),
+                max3dBakeEdgePx = 768.coerceAtMost(maxGlTex),
+                maxWorkingProxyEdgePx = 1024.coerceAtMost(maxGlTex)
             )
             DevicePerformanceTier.MID -> DeviceTierProfile(
                 tier = tier,
@@ -129,7 +135,9 @@ object DeviceTierManager {
                 bitmapLruCapKb = 64 * 1024, // 64 MB
                 workerConcurrency = 2,
                 maxEffectBitmapEdgePx = 2048.coerceAtMost(maxGlTex),
-                maxViewportTileEdgePx = 1536.coerceAtMost(maxGlTex)
+                maxViewportTileEdgePx = 1536.coerceAtMost(maxGlTex),
+                max3dBakeEdgePx = 1100.coerceAtMost(maxGlTex),
+                maxWorkingProxyEdgePx = 1440.coerceAtMost(maxGlTex)
             )
             DevicePerformanceTier.HIGH -> DeviceTierProfile(
                 tier = tier,
@@ -141,7 +149,9 @@ object DeviceTierManager {
                 bitmapLruCapKb = 112 * 1024, // 112 MB
                 workerConcurrency = 2,
                 maxEffectBitmapEdgePx = 2560.coerceAtMost(maxGlTex),
-                maxViewportTileEdgePx = 2048.coerceAtMost(maxGlTex)
+                maxViewportTileEdgePx = 2048.coerceAtMost(maxGlTex),
+                max3dBakeEdgePx = 1500.coerceAtMost(maxGlTex),
+                maxWorkingProxyEdgePx = 2048.coerceAtMost(maxGlTex)
             )
         }
     }

@@ -91,23 +91,23 @@ object MetalGlass3DEngine {
             stop(1.00f, 0xF0B2A8)
         ),
         Material3DType.ANTIQUE_BRASS to listOf(
-            stop(0.00f, 0x241B0B), stop(0.22f, 0x6B5627), stop(0.42f, 0xB89A50),
-            stop(0.54f, 0xE6D399), stop(0.66f, 0xB4954B), stop(0.82f, 0x5B471D),
-            stop(1.00f, 0xC6A75B)
+            stop(0.00f, 0x20190B), stop(0.25f, 0x685426), stop(0.48f, 0xB6974D),
+            stop(0.60f, 0xE8D496), stop(0.78f, 0x826A30), stop(0.92f, 0x3E3112),
+            stop(1.00f, 0xC2A358)
         ),
         Material3DType.CHROME_MIRROR to listOf(
-            stop(0.00f, 0x161E2B), stop(0.18f, 0x4E617A), stop(0.34f, 0xB8CBE0),
-            stop(0.45f, 0xFFFFFF), stop(0.54f, 0x8A9DB4), stop(0.62f, 0x2B3647),
-            stop(0.74f, 0x7A8FA8), stop(0.88f, 0xDFEAF6), stop(1.00f, 0x5C6D82)
+            stop(0.00f, 0x131A26), stop(0.20f, 0x4B5C73), stop(0.38f, 0xB6C8DC),
+            stop(0.48f, 0xFFFFFF), stop(0.53f, 0x1B2230), stop(0.66f, 0x9FB2C7),
+            stop(0.85f, 0xDCE8F4), stop(1.00f, 0x566478)
         ),
         Material3DType.SILVER_BRUSHED to listOf(
             stop(0.00f, 0x2D333B), stop(0.26f, 0x7A838E), stop(0.50f, 0xD2D8DF),
             stop(0.62f, 0xF4F7FA), stop(0.80f, 0x929AA4), stop(1.00f, 0x4C545E)
         ),
         Material3DType.LIQUID_MERCURY to listOf(
-            stop(0.00f, 0x12161E), stop(0.18f, 0x5C697C), stop(0.34f, 0xF8FBFF),
-            stop(0.46f, 0x7C8A9E), stop(0.56f, 0x2E3744), stop(0.72f, 0xDCE6F2),
-            stop(0.86f, 0x566274), stop(1.00f, 0xEDF3FA)
+            stop(0.00f, 0x0B0E14), stop(0.18f, 0x5A6678), stop(0.36f, 0xFFFFFF),
+            stop(0.48f, 0x2A323E), stop(0.64f, 0xDCE5F0), stop(0.82f, 0x141820),
+            stop(1.00f, 0xEDF3FA)
         ),
         Material3DType.DARK_TITANIUM to listOf(
             stop(0.00f, 0x111317), stop(0.24f, 0x363C46), stop(0.48f, 0x747E8C),
@@ -317,7 +317,21 @@ object MetalGlass3DEngine {
     }
 
     private fun profileOf(type: Material3DType): ProfileKind = when (type) {
+        Material3DType.GOLD_24K,
+        Material3DType.GOLD_GLITTER,
         Material3DType.GOLD_ROYAL_BEVEL,
+        Material3DType.ROSE_GOLD,
+        Material3DType.ANTIQUE_BRASS,
+        Material3DType.CHROME_MIRROR,
+        Material3DType.SILVER_BRUSHED,
+        Material3DType.DARK_TITANIUM,
+        Material3DType.ENGRAVED_SILVER,
+        Material3DType.PIANO_BLACK_3D,
+        Material3DType.COPPER_BRONZE,
+        Material3DType.NEON_CHROME_PINK_CYAN,
+        Material3DType.HOLOGRAPHIC_FOIL,
+        Material3DType.MARBLE_BLACK_GOLD,
+        Material3DType.GOLD_VEIN_ROCK,
         Material3DType.STONE_GRANITE,
         Material3DType.STONE_CLIFF_CARVED,
         Material3DType.ANCIENT_SANDSTONE,
@@ -369,24 +383,12 @@ object MetalGlass3DEngine {
         else -> ProfileKind.SMOOTH_SCULPT
     }
 
-    private data class Render3DRequest(
-        val targetKey: String,
-        val fullKey: String,
-        val sourceBitmap: Bitmap,
-        val backdropSnapshot: Bitmap?,
-        val cfg: Material3DConfig,
-        val tintColor: Int,
-        val tintOpacity: Float,
-        val seqId: Long
-    )
-
-    private val render3dScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val render3dRequestFlow = MutableStateFlow<Render3DRequest?>(null)
-    private val requestSeq = java.util.concurrent.atomic.AtomicLong(0L)
-    private val queued3dRequests = ConcurrentHashMap<String, Render3DRequest>()
+    private val render3dScope = CoroutineScope(SupervisorJob() + DeviceTierManager.effectWorkerDispatcher)
+    private val pending3dKeys = ConcurrentHashMap<String, String>()
+    private val active3dJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     private val material3dCache: LruCache<String, Bitmap> by lazy {
-        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 2).coerceIn(6 * 1024, 24 * 1024)) {
+        object : LruCache<String, Bitmap>((DeviceTierManager.effectCacheCapKb / 2).coerceIn(6 * 1024, 28 * 1024)) {
             override fun sizeOf(key: String, bitmap: Bitmap): Int =
                 (bitmap.allocationByteCount / 1024).coerceAtLeast(1)
         }
@@ -401,63 +403,6 @@ object MetalGlass3DEngine {
     private val _material3dRevision = MutableStateFlow(0)
     val material3dRevision: StateFlow<Int> = _material3dRevision.asStateFlow()
 
-    init {
-        render3dScope.launch {
-            render3dRequestFlow.collectLatest { req ->
-                if (req == null) return@collectLatest
-                val src = req.sourceBitmap
-                if (src.isRecycled || src.width < 2 || src.height < 2) {
-                    queued3dRequests.remove(req.targetKey)
-                    return@collectLatest
-                }
-                val hdCap = if (DeviceTierManager.tier == DevicePerformanceTier.HIGH) 1400 else 1024
-                val safeCopy = runCatching {
-                    val sw = BitmapUtils.ensureSoftwareArgb8888(src)
-                    val scaled = downscale3d(sw, hdCap)
-                    val copy = if (scaled === src) scaled.copy(Bitmap.Config.ARGB_8888, false) else scaled
-                    if (sw !== src && sw !== scaled && sw !== copy && !sw.isRecycled) sw.recycle()
-                    copy
-                }.getOrNull() ?: return@collectLatest
-
-                try {
-                    // Stage 1: <25ms 360px preview
-                    if (fast3dCache.get(req.fullKey)?.takeIf { !it.isRecycled } == null) {
-                        ensureActive()
-                        val fastSrc = downscale3d(safeCopy, 360)
-                        val fastOut = applyMaterial3D(fastSrc, req.backdropSnapshot, req.cfg, req.tintColor, req.tintOpacity)
-                        if (fastSrc !== safeCopy && !fastSrc.isRecycled) fastSrc.recycle()
-                        ensureActive()
-                        if (!fastOut.isRecycled) {
-                            fast3dCache.put(req.fullKey, fastOut)
-                            lastReady3d[req.targetKey] = fastOut
-                            _material3dRevision.value = _material3dRevision.value + 1
-                            BitmapUtils.notifyAsyncUpdate()
-                        }
-                    }
-
-                    // Stage 2: 250ms debounced HD render (<=1024px LOW/MID, <=1400px HIGH)
-                    delay(250L)
-                    ensureActive()
-                    val hdOut = applyMaterial3D(safeCopy, req.backdropSnapshot, req.cfg, req.tintColor, req.tintOpacity)
-                    ensureActive()
-                    if (!hdOut.isRecycled) {
-                        material3dCache.put(req.fullKey, hdOut)
-                        lastReady3d[req.targetKey] = hdOut
-                        _material3dRevision.value = _material3dRevision.value + 1
-                        BitmapUtils.notifyAsyncUpdate()
-                    }
-                } finally {
-                    if (safeCopy !== src && !safeCopy.isRecycled) safeCopy.recycle()
-                    queued3dRequests.remove(req.targetKey)
-                    val nextPending = queued3dRequests.values.firstOrNull()
-                    if (nextPending != null && nextPending.fullKey != req.fullKey) {
-                        render3dRequestFlow.value = nextPending
-                    }
-                }
-            }
-        }
-    }
-
     private fun downscale3d(bmp: Bitmap, maxDim: Int): Bitmap {
         val maxSide = maxOf(bmp.width, bmp.height)
         if (maxSide <= maxDim) return bmp
@@ -471,8 +416,10 @@ object MetalGlass3DEngine {
     }
 
     /**
-     * Keyed ONLY by visual content (text/font/size/color/materialType/bevel/extrusion),
+     * Keyed ONLY by visual content (text/font/size/color/materialType/bevel/extrusion/gloss/roughness/lightAngle/tint),
      * NEVER by x, y, rotation, scale, or selection state.
+     * Renders on Dispatchers.Default at DeviceTierManager.max3dBakeEdgePx (768 LOW / 1100 MID / 1500 HIGH)
+     * in <15ms using linear-time Felzenszwalb Euclidean Distance Transform.
      */
     fun getOrRequestMaterial3DPreview(
         targetKey: String,
@@ -486,7 +433,7 @@ object MetalGlass3DEngine {
         if (!cfg.enabled || sourceBitmap.isRecycled || sourceBitmap.width < 2 || sourceBitmap.height < 2) {
             return sourceBitmap
         }
-        val hdCap = if (DeviceTierManager.tier == DevicePerformanceTier.HIGH) 1400 else 1024
+        val hdCap = DeviceTierManager.max3dBakeEdgePx
         val matHash = (
             cfg.material.ordinal * 31 +
                 cfg.bevelDepth.roundToInt() * 17 +
@@ -505,28 +452,41 @@ object MetalGlass3DEngine {
             lastReady3d[targetKey] = it
             return it
         }
-        val fastHit = fast3dCache.get(fullKey)?.takeIf { !it.isRecycled }
-        if (fastHit != null) {
-            lastReady3d[targetKey] = fastHit
+        if (pending3dKeys[targetKey] != fullKey) {
+            pending3dKeys[targetKey] = fullKey
+            active3dJobs[targetKey]?.cancel()
+            val safeCopy = runCatching {
+                val sw = BitmapUtils.ensureSoftwareArgb8888(sourceBitmap)
+                val scaled = downscale3d(sw, hdCap)
+                val copy = if (scaled === sourceBitmap) scaled.copy(Bitmap.Config.ARGB_8888, false) else scaled
+                if (sw !== sourceBitmap && sw !== scaled && sw !== copy && !sw.isRecycled) sw.recycle()
+                copy
+            }.getOrNull()
+            if (safeCopy != null) {
+                active3dJobs[targetKey] = render3dScope.launch(Dispatchers.Default) {
+                    try {
+                        ensureActive()
+                        if (pending3dKeys[targetKey] != fullKey) return@launch
+                        val hdOut = applyMaterial3D(safeCopy, backdropSnapshot, cfg, tintColor, tintOpacity)
+                        ensureActive()
+                        if (pending3dKeys[targetKey] == fullKey && !hdOut.isRecycled) {
+                            material3dCache.put(fullKey, hdOut)
+                            lastReady3d[targetKey] = hdOut
+                            _material3dRevision.value = _material3dRevision.value + 1
+                            BitmapUtils.notifyAsyncUpdate()
+                        } else if (hdOut !== safeCopy && !hdOut.isRecycled) {
+                            hdOut.recycle()
+                        }
+                    } finally {
+                        if (!safeCopy.isRecycled) safeCopy.recycle()
+                        pending3dKeys.remove(targetKey, fullKey)
+                    }
+                }
+            } else {
+                pending3dKeys.remove(targetKey, fullKey)
+            }
         }
-        val curReq = render3dRequestFlow.value
-        if (curReq?.fullKey != fullKey) {
-            val req = Render3DRequest(
-                targetKey = targetKey,
-                fullKey = fullKey,
-                sourceBitmap = sourceBitmap,
-                backdropSnapshot = backdropSnapshot,
-                cfg = cfg,
-                tintColor = tintColor,
-                tintOpacity = tintOpacity,
-                seqId = requestSeq.incrementAndGet()
-            )
-            queued3dRequests[targetKey] = req
-            render3dRequestFlow.value = req
-        }
-        return fastHit
-            ?: lastReady3d[targetKey]?.takeIf { !it.isRecycled }
-            ?: sourceBitmap
+        return lastReady3d[targetKey]?.takeIf { !it.isRecycled } ?: sourceBitmap
     }
 
     fun applyMaterial3D(
@@ -655,42 +615,53 @@ object MetalGlass3DEngine {
             System.arraycopy(erodedOrPuffed, 0, alpha, 0, n)
         }
 
-        // 1. 2-Pass Chamfer Distance Transform inside tight bounding box (fast, zero staircase edge leak)
-        val dist = FloatArray(n)
-        val inf = 1e6f
-        for (y in by0..by1) {
-            val row = y * w
+        // 1. Exact O(N) 2-Pass Felzenszwalb Euclidean Distance Transform inside tight bounding box
+        val bwBox = (bx1 - bx0 + 1).coerceAtLeast(1)
+        val bhBox = (by1 - by0 + 1).coerceAtLeast(1)
+        val boxN = bwBox * bhBox
+        val dtGrid = FloatArray(boxN)
+        val dtInf = 1e9f
+        for (by in 0 until bhBox) {
+            val y = by0 + by
+            val srcRow = y * w
+            val dstRow = by * bwBox
             val onEdgeY = !hasTransparentEdge && (y == 0 || y == h - 1)
-            for (x in bx0..bx1) {
-                val i = row + x
-                dist[i] = if (alpha[i] > 0.18f && !(onEdgeY || (!hasTransparentEdge && (x == 0 || x == w - 1)))) inf else 0f
+            for (bx in 0 until bwBox) {
+                val x = bx0 + bx
+                val a = alpha[srcRow + x]
+                val isBorder = onEdgeY || (!hasTransparentEdge && (x == 0 || x == w - 1))
+                dtGrid[dstRow + bx] = if (a > 0.48f && !isBorder) dtInf else 0f
             }
         }
-        val dDiag = 1.4142f
-        for (y in by0..by1) {
-            val row = y * w
-            for (x in bx0..bx1) {
-                val i = row + x
-                var d = dist[i]
-                if (d == 0f) continue
-                if (x > 0) d = minOf(d, dist[i - 1] + 1f)
-                if (y > 0) d = minOf(d, dist[i - w] + 1f)
-                if (x > 0 && y > 0) d = minOf(d, dist[i - w - 1] + dDiag)
-                if (x < w - 1 && y > 0) d = minOf(d, dist[i - w + 1] + dDiag)
-                dist[i] = d
-            }
+        val maxLine = maxOf(bwBox, bhBox)
+        val dtF = FloatArray(maxLine)
+        val dtD = FloatArray(maxLine)
+        val dtV = IntArray(maxLine)
+        val dtZ = FloatArray(maxLine + 1)
+
+        // Column pass
+        for (bx in 0 until bwBox) {
+            for (by in 0 until bhBox) dtF[by] = dtGrid[by * bwBox + bx]
+            edt1d(dtF, dtD, dtV, dtZ, bhBox)
+            for (by in 0 until bhBox) dtGrid[by * bwBox + bx] = dtD[by]
         }
-        for (y in by1 downTo by0) {
-            val row = y * w
-            for (x in bx1 downTo bx0) {
-                val i = row + x
-                var d = dist[i]
-                if (d == 0f) continue
-                if (x < w - 1) d = minOf(d, dist[i + 1] + 1f)
-                if (y < h - 1) d = minOf(d, dist[i + w] + 1f)
-                if (x < w - 1 && y < h - 1) d = minOf(d, dist[i + w + 1] + dDiag)
-                if (x > 0 && y < h - 1) d = minOf(d, dist[i + w - 1] + dDiag)
+        // Row pass + sub-pixel edge refinement
+        val dist = FloatArray(n)
+        var maxInteriorDist = 1f
+        for (by in 0 until bhBox) {
+            val dstRow = by * bwBox
+            System.arraycopy(dtGrid, dstRow, dtF, 0, bwBox)
+            edt1d(dtF, dtD, dtV, dtZ, bwBox)
+            val row = (by0 + by) * w
+            for (bx in 0 until bwBox) {
+                val i = row + (bx0 + bx)
+                val a = alpha[i]
+                var d = sqrt(dtD[bx].coerceAtLeast(0f))
+                if (a > 0.02f && a < 0.98f && d > 0f && d < 2f) {
+                    d = (d - (1f - a) * 0.7f).coerceAtLeast(0f)
+                }
                 dist[i] = d
+                if (a > 0.48f && d > maxInteriorDist) maxInteriorDist = d
             }
         }
 
@@ -698,6 +669,12 @@ object MetalGlass3DEngine {
         val profile = profileOf(mat)
         val baseSpan = minOf(w, h).toFloat()
         val maxBevelPx = when (profile) {
+            ProfileKind.CHISEL -> {
+                // Scale chisel ridge cleanly to actual glyph stroke half-width so medial ridges meet crisply
+                val fullRidgeSpan = maxInteriorDist.coerceAtLeast(3f)
+                val userFactor = (0.35f + bevelFrac * 0.65f).coerceIn(0.25f, 1.35f)
+                (fullRidgeSpan / userFactor).coerceIn(3f, maxOf(fullRidgeSpan * 1.4f, baseSpan * 0.12f))
+            }
             ProfileKind.INFLATED_DOME -> (baseSpan * 0.095f * (0.35f + bevelFrac * 1.15f)).coerceIn(4f, 180f)
             ProfileKind.FACETED_CRYSTAL -> (baseSpan * 0.075f * (0.35f + bevelFrac * 1.15f)).coerceIn(4f, 150f)
             else -> (baseSpan * 0.052f * (0.35f + bevelFrac * 1.15f)).coerceIn(3f, 130f)
@@ -736,34 +713,26 @@ object MetalGlass3DEngine {
             }
         }
 
-        // Dual 3x3 smooth pass inside bounding box to eliminate Chamfer octagonal/staircase banding
-        val smoothTmp = FloatArray(n)
-        for (y in by0..by1) {
-            val ym = (y - 1).coerceAtLeast(0)
-            val yp = (y + 1).coerceAtMost(h - 1)
-            val rM = ym * w; val rC = y * w; val rP = yp * w
-            for (x in bx0..bx1) {
-                val xm = (x - 1).coerceAtLeast(0)
-                val xp = (x + 1).coerceAtMost(w - 1)
-                val sum = height[rM + xm] + height[rM + x] + height[rM + xp] +
-                    height[rC + xm] + height[rC + x] * 2f + height[rC + xp] +
-                    height[rP + xm] + height[rP + x] + height[rP + xp]
-                smoothTmp[rC + x] = sum * 0.1f
+        // Keep CHISEL & FACETED_CRYSTAL razor-sharp along medial ridges (zero blur flattening!);
+        // apply single light 3x3 smooth only to organic/inflated/molten profiles.
+        val smoothH = if (profile == ProfileKind.CHISEL || profile == ProfileKind.FACETED_CRYSTAL) {
+            height
+        } else {
+            val outSmooth = FloatArray(n)
+            for (y in by0..by1) {
+                val ym = (y - 1).coerceAtLeast(0)
+                val yp = (y + 1).coerceAtMost(h - 1)
+                val rM = ym * w; val rC = y * w; val rP = yp * w
+                for (x in bx0..bx1) {
+                    val xm = (x - 1).coerceAtLeast(0)
+                    val xp = (x + 1).coerceAtMost(w - 1)
+                    val sum = height[rM + xm] + height[rM + x] + height[rM + xp] +
+                        height[rC + xm] + height[rC + x] * 2f + height[rC + xp] +
+                        height[rP + xm] + height[rP + x] + height[rP + xp]
+                    outSmooth[rC + x] = sum * 0.1f
+                }
             }
-        }
-        val smoothH = FloatArray(n)
-        for (y in by0..by1) {
-            val ym = (y - 1).coerceAtLeast(0)
-            val yp = (y + 1).coerceAtMost(h - 1)
-            val rM = ym * w; val rC = y * w; val rP = yp * w
-            for (x in bx0..bx1) {
-                val xm = (x - 1).coerceAtLeast(0)
-                val xp = (x + 1).coerceAtMost(w - 1)
-                val sum = smoothTmp[rM + xm] + smoothTmp[rM + x] + smoothTmp[rM + xp] +
-                    smoothTmp[rC + xm] + smoothTmp[rC + x] * 2f + smoothTmp[rC + xp] +
-                    smoothTmp[rP + xm] + smoothTmp[rP + x] + smoothTmp[rP + xp]
-                smoothH[rC + x] = sum * 0.1f
-            }
+            outSmooth
         }
 
         // 3. Shade Front Surface
@@ -806,35 +775,60 @@ object MetalGlass3DEngine {
         val ey1 = (by1 + maxExtDy).coerceAtMost(h - 1)
 
         if (extDepthPx > 0) {
+            // Single-pass O(N) directional extrusion sweep along (extDirX, extDirY)
             val invExtDepth = 1f / extDepthPx.coerceAtLeast(1)
+            val stepPerRow = 1f / extDirY
+            val backDx = extDirX / extDirY
+            val extDist = FloatArray(n) { -1f }
+            val extAlpha = FloatArray(n)
             for (y in ey0..ey1) {
                 val row = y * w
                 for (x in ex0..ex1) {
                     val dstI = row + x
+                    val aHere = alpha[dstI]
+                    if (aHere > 0.25f) {
+                        extDist[dstI] = 0f
+                        extAlpha[dstI] = aHere
+                    } else if (y > ey0) {
+                        val sx = x - backDx
+                        val x0 = floor(sx).toInt()
+                        if (x0 in ex0 until ex1) {
+                            val prevRow = (y - 1) * w
+                            val d0 = extDist[prevRow + x0]
+                            val d1 = extDist[prevRow + x0 + 1]
+                            val bestPrev = when {
+                                d0 >= 0f && d1 >= 0f -> minOf(d0, d1)
+                                d0 >= 0f -> d0
+                                d1 >= 0f -> d1
+                                else -> -1f
+                            }
+                            if (bestPrev >= 0f) {
+                                val nextD = bestPrev + stepPerRow
+                                if (nextD <= extDepthPx) {
+                                    extDist[dstI] = nextD
+                                    extAlpha[dstI] = if (d0 >= 0f && d1 >= 0f) {
+                                        val fx = sx - x0
+                                        extAlpha[prevRow + x0] * (1f - fx) + extAlpha[prevRow + x0 + 1] * fx
+                                    } else if (d0 >= 0f) {
+                                        extAlpha[prevRow + x0]
+                                    } else {
+                                        extAlpha[prevRow + x0 + 1]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val hitStep = extDist[dstI]
+                    if (hitStep <= 0f) continue
                     val fg = outPx[dstI]
                     val fgA = (fg ushr 24) and 0xFF
                     if (fgA >= 254) continue
-                    var hitStep = 0
-                    var hitA = 0f
-                    for (step in 1..extDepthPx) {
-                        val sx = x - (extDirX * step).roundToInt()
-                        if (sx !in bx0..bx1) continue
-                        val sy = y - (extDirY * step).roundToInt()
-                        if (sy !in by0..by1) continue
-                        val aSrc = alpha[sy * w + sx]
-                        if (aSrc > 0.25f) {
-                            hitStep = step
-                            hitA = aSrc
-                            break
-                        }
-                    }
-                    if (hitStep == 0) continue
-                    val frac = hitStep * invExtDepth
+                    val frac = (hitStep * invExtDepth).coerceIn(0f, 1f)
                     val shade = (1f - frac * 0.52f).coerceIn(0.28f, 1f)
                     val rStep = (sideR * shade).roundToInt().coerceIn(0, 255)
                     val gStep = (sideG * shade).roundToInt().coerceIn(0, 255)
                     val bStep = (sideB * shade).roundToInt().coerceIn(0, 255)
-                    val bgAInt = (hitA * 255f).roundToInt().coerceIn(0, 255)
+                    val bgAInt = (extAlpha[dstI] * 255f).roundToInt().coerceIn(0, 255)
                     if (fgA == 0) {
                         outPx[dstI] = (bgAInt shl 24) or (rStep shl 16) or (gStep shl 8) or bStep
                     } else {
@@ -896,6 +890,39 @@ object MetalGlass3DEngine {
         val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         outBmp.setPixels(outPx, 0, w, 0, 0, w, h)
         return outBmp
+    }
+
+    /**
+     * Exact linear-time O(N) 1D Squared Euclidean Distance Transform (Felzenszwalb & Huttenlocher).
+     * Zero heap allocations inside loops.
+     */
+    private fun edt1d(f: FloatArray, d: FloatArray, v: IntArray, z: FloatArray, n: Int) {
+        if (n <= 0) return
+        var k = 0
+        v[0] = 0
+        z[0] = -1e20f
+        z[1] = 1e20f
+        for (q in 1 until n) {
+            val fq = f[q]
+            val q2 = q * q.toFloat()
+            var r = v[k]
+            var s = ((fq + q2) - (f[r] + r * r.toFloat())) / (2f * (q - r))
+            while (s <= z[k]) {
+                k--
+                r = v[k]
+                s = ((fq + q2) - (f[r] + r * r.toFloat())) / (2f * (q - r))
+            }
+            k++
+            v[k] = q
+            z[k] = s
+            z[k + 1] = 1e20f
+        }
+        k = 0
+        for (q in 0 until n) {
+            while (z[k + 1] < q) k++
+            val dx = (q - v[k]).toFloat()
+            d[q] = f[v[k]] + dx * dx
+        }
     }
 
     private fun sideWallColorFor(mat: Material3DType, shift: Boolean, cosH: Float, sinH: Float): Int {
@@ -978,7 +1005,8 @@ object MetalGlass3DEngine {
         tintOpacityOverride: Float,
         outPx: IntArray
     ) {
-        val normalStrength = 3.2f + bevelFrac * 4.5f
+        val isChisel = profileOf(mat) == ProfileKind.CHISEL
+        val normalStrength = if (isChisel) 4.2f + bevelFrac * 5.6f else 3.2f + bevelFrac * 4.5f
         val hx = nlx; val hy = nly; val hz = nlz + 1f
         val hLen = sqrt(hx * hx + hy * hy + hz * hz).coerceAtLeast(1e-4f)
         val nhx = hx / hLen; val nhy = hy / hLen; val nhz = hz / hLen
@@ -1741,7 +1769,7 @@ object MetalGlass3DEngine {
             material3dCache.evictAll()
             fast3dCache.evictAll()
             lastReady3d.clear()
-            queued3dRequests.clear()
+            pending3dKeys.clear()
             swatchCache.evictAll()
             vectorTileCache.values.forEach { if (!it.isRecycled) it.recycle() }
             vectorTileCache.clear()

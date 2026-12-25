@@ -300,6 +300,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var hasUserEditedSession: Boolean = false
+    @Volatile
+    private var deferredWarmupsTriggered: Boolean = false
+    @Volatile
+    private var pendingImportOriginalPath: String? = null
 
     init {
         viewModelScope.launch {
@@ -309,6 +313,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private fun triggerPostSplashWarmups() {
+        if (deferredWarmupsTriggered) return
+        deferredWarmupsTriggered = true
+        runCatching { org.lumalab.app.LumaLabApplication.instance.startDeferredWarmups() }
         viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.yield()
             val recents = runCatching { FontManager.getRecentFontKeys(getApplication()) }.getOrDefault(emptyList())
@@ -318,7 +328,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             refreshLibraries()
             preloadBundledAssets()
             checkForRecoverableAutosave()
-            LumaLayerClipboard.initializeAsync(getApplication())
         }
     }
 
@@ -345,6 +354,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markSplashFinished() {
         _ui.update { if (it.isSplashFinished) it else it.copy(isSplashFinished = true) }
+        triggerPostSplashWarmups()
     }
 
     fun dismissRecoverSessionDialog(discardAutosave: Boolean = false) {
@@ -2001,12 +2011,29 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         _ui.update { it.copy(isBusy = true) }
         viewModelScope.launch {
-            val fullResCap = DeviceTierManager.computeTierScaledCap(GpuTextureLimits.maxTextureSize, isTile = false)
-            val decoded = BitmapUtils.decodeUriSafe(ctx, uri, fullResCap)
-            if (decoded == null) {
+            val origPath = BitmapUtils.importUriOriginalToFile(ctx, uri)
+            if (origPath == null) {
                 _ui.update { it.copy(isBusy = false, snackbarMessage = "Could not decode selected image") }
                 return@launch
             }
+            val proxyCap = DeviceTierManager.maxWorkingProxyEdgePx
+            val decoded = withContext(Dispatchers.IO) {
+                BitmapUtils.decodeFileSafe(
+                    path = origPath,
+                    maxDim = proxyCap,
+                    preferRgb565 = (target == ImportTarget.BACKGROUND)
+                )
+            }
+            if (decoded == null) {
+                File(origPath).delete()
+                _ui.update { it.copy(isBusy = false, snackbarMessage = "Could not decode selected image") }
+                return@launch
+            }
+            val prevOrig = pendingImportOriginalPath
+            if (prevOrig != null && prevOrig != origPath) {
+                File(prevOrig).delete()
+            }
+            pendingImportOriginalPath = origPath
             val prevPending = _ui.value.pendingImportCropBitmap
             if (prevPending != null && prevPending !== decoded && !prevPending.isRecycled) {
                 prevPending.recycle()
@@ -2024,6 +2051,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelPendingImportCrop() {
         val pending = _ui.value.pendingImportCropBitmap
+        val origPath = pendingImportOriginalPath
+        pendingImportOriginalPath = null
         _ui.update {
             it.copy(
                 pendingImportCropBitmap = null,
@@ -2032,6 +2061,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (pending != null && !pending.isRecycled) {
             pending.recycle()
+        }
+        if (origPath != null) {
+            viewModelScope.launch(Dispatchers.IO) { runCatching { File(origPath).delete() } }
         }
     }
 
@@ -2065,17 +2097,39 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun confirmPendingImportCrop(croppedBitmap: Bitmap) {
+    fun confirmPendingImportCrop(croppedBitmap: Bitmap, cropRect: NormalizedRect = NormalizedRect()) {
         val ctx = getApplication<Application>()
         val target = _ui.value.pendingImportTarget
         val replaceLayerId = _ui.value.pendingImportReplaceLayerId
         val origPending = _ui.value.pendingImportCropBitmap
+        val origFilePath = pendingImportOriginalPath
+        pendingImportOriginalPath = null
         _ui.update { it.copy(isBusy = true, pendingImportCropBitmap = null, pendingImportReplaceLayerId = null) }
         viewModelScope.launch {
-            val safeCrop = BitmapUtils.ensureSoftwareArgb8888(croppedBitmap)
-            val assetPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, safeCrop)
-            if (safeCrop !== croppedBitmap && !safeCrop.isRecycled) {
-                safeCrop.recycle()
+            val isFullUnchanged = origFilePath != null &&
+                origPending != null &&
+                !origPending.isRecycled &&
+                croppedBitmap.width == origPending.width &&
+                croppedBitmap.height == origPending.height &&
+                cropRect.left <= 0.005f && cropRect.top <= 0.005f &&
+                cropRect.right >= 0.995f && cropRect.bottom >= 0.995f
+
+            val assetPath = if (isFullUnchanged && origFilePath != null) {
+                // Keep original full-res file path on disk for Export; store only bounded working proxy in RAM
+                val proxyCap = DeviceTierManager.maxWorkingProxyEdgePx
+                BitmapUtils.putCachedBitmap(origFilePath, croppedBitmap, proxyCap)
+                BitmapUtils.putCachedAlphaTightBounds(origFilePath, BitmapUtils.computeAlphaTightBoundsSync(croppedBitmap))
+                origFilePath
+            } else {
+                if (origFilePath != null) {
+                    withContext(Dispatchers.IO) { runCatching { File(origFilePath).delete() } }
+                }
+                val safeCrop = BitmapUtils.ensureSoftwareArgb8888(croppedBitmap)
+                val saved = BitmapUtils.saveBitmapAsProjectAsset(ctx, safeCrop)
+                if (safeCrop !== croppedBitmap && !safeCrop.isRecycled) {
+                    safeCrop.recycle()
+                }
+                saved
             }
             if (origPending != null && origPending !== croppedBitmap && !origPending.isRecycled) {
                 origPending.recycle()

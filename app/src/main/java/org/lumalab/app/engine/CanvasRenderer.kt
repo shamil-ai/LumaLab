@@ -929,7 +929,7 @@ object CanvasRenderer {
         return state.layers.none { l ->
             if (!l.isVisible) return@none false
             val ps = psFilterOf(l)
-            val hasBlockingFilter = ps != null && ps.isActive() && !(l is TextLayer && ps.isPureVectorMaterial3D())
+            val hasBlockingFilter = ps != null && ps.isActive()
             hasBlockingFilter ||
                 embossOf(l)?.enabled == true ||
                 adjustmentsOf(l)?.isIdentity() == false ||
@@ -1812,6 +1812,7 @@ object CanvasRenderer {
         }
     }
 
+    private val whitespaceRegex = Regex("\\s+")
     private val textHeightCache = LruCache<String, Float>(512)
     private val textTightBoundsCache = LruCache<String, RectF>(512)
     private val textLayoutCache = LruCache<String, StaticLayout>(128)
@@ -2393,7 +2394,13 @@ object CanvasRenderer {
                 canvas.drawRect(0f, 0f, w, h, p)
             }
             is CanvasBackground.Image -> {
-                val bmp = BitmapUtils.getCachedBitmap(bg.imagePath, bitmapMaxDim, allowSyncDecode = synchronous)
+                val bgDim = if (synchronous) bitmapMaxDim else minOf(bitmapMaxDim, DeviceTierManager.maxWorkingProxyEdgePx)
+                val bmp = BitmapUtils.getCachedBitmap(
+                    path = bg.imagePath,
+                    maxDim = bgDim,
+                    allowSyncDecode = synchronous,
+                    preferRgb565 = !synchronous
+                )
                 if (bmp != null && !bmp.isRecycled) {
                     val srcW = bmp.width.toFloat()
                     val srcH = bmp.height.toFloat()
@@ -2776,9 +2783,14 @@ object CanvasRenderer {
             code == 0x0DCA    // Sinhala
     }
 
+    private val visualClusterCache = LruCache<String, List<String>>(64)
+
     /** Splits text into visual grapheme/akshara clusters so Malayalam conjuncts (ക്ക, ക്ഷ, ന്റ), matras (കാ), and emojis never split. */
     fun splitVisualClusters(text: String): List<String> {
         if (text.isEmpty()) return emptyList()
+        if (text.length <= 2000) {
+            visualClusterCache.get(text)?.let { return it }
+        }
         val bi = java.text.BreakIterator.getCharacterInstance()
         bi.setText(text)
         val raw = ArrayList<String>()
@@ -2805,6 +2817,9 @@ object CanvasRenderer {
             }
             merged.add(sb.toString())
             i++
+        }
+        if (text.length <= 2000) {
+            visualClusterCache.put(text, merged)
         }
         return merged
     }
@@ -3291,8 +3306,8 @@ object CanvasRenderer {
         synchronous: Boolean = false
     ) {
         val safeMaxDim = bitmapMaxDim.coerceAtLeast(32)
-        val isPureVector3D = layer.psFilter.isPureVectorMaterial3D() && !layer.emboss.enabled && layer.adjustments.isIdentity()
-        if (!isPureVector3D && (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity())) {
+        if (layer.psFilter.isActive() || layer.emboss.enabled || !layer.adjustments.isIdentity()) {
+            val mat3dCfg = layer.psFilter.resolveEffectiveMaterial3D()
             val bgPad = maxOf(
                 abs(layer.paddingLeft.finiteOr(0f)),
                 abs(layer.paddingRight.finiteOr(0f)),
@@ -3300,52 +3315,64 @@ object CanvasRenderer {
                 abs(layer.paddingBottom.finiteOr(0f)),
                 0f
             )
-            val extPad = if (layer.psFilter.material3d.enabled || layer.is3dTextEnabled) {
+            val extPad = if (mat3dCfg != null || layer.is3dTextEnabled) {
                 maxOf(
-                    layer.psFilter.material3d.extrusionDepth * 0.75f + layer.psFilter.material3d.bevelDepth * 0.35f,
+                    (mat3dCfg?.extrusionDepth ?: 0f) * 0.75f + (mat3dCfg?.bevelDepth ?: 0f) * 0.35f,
                     layer.depth3d * 0.75f,
-                    layer.fontSize * 0.42f,
-                    48f
+                    layer.fontSize * 0.38f,
+                    28f
                 )
             } else 0f
-            val glyphPad = maxOf(layer.fontSize * 0.35f, 32f)
+            val glyphPad = maxOf(layer.fontSize * 0.25f, 18f)
             val pad = maxOf(
-                64f,
-                layer.shadow.blurRadius.finiteOr(0f) * 2.2f + maxOf(abs(layer.shadow.offsetX.finiteOr(0f)), abs(layer.shadow.offsetY.finiteOr(0f))) +
-                    layer.stroke.width.finiteOr(0f) * 2.2f + bgPad + extPad + glyphPad
-            ).coerceAtMost(520f)
-            val baseW = layer.width.finiteOr(200f).coerceAtLeast(64f)
+                24f,
+                layer.shadow.blurRadius.finiteOr(0f) * 2.0f + maxOf(abs(layer.shadow.offsetX.finiteOr(0f)), abs(layer.shadow.offsetY.finiteOr(0f))) +
+                    layer.stroke.width.finiteOr(0f) * 2.0f + bgPad + extPad + glyphPad
+            ).coerceAtMost(280f)
+
+            // Tight Glyph Bounding Box ONLY (never allocate a giant full-canvas or empty text-box bitmap)
+            val tight = computeLocalTightBounds(layer)
             val measuredH = maxOf(layer.height.finiteOr(64f), measureTextLayerHeight(layer)).coerceAtLeast(48f)
             val extraRefH = if (layer.reflectionEnabled) measuredH * 0.75f + abs(layer.reflectionOffsetY.finiteOr(0f)) + 32f else 0f
-            val baseH = measuredH + extraRefH * 2f
+            val tightCx = (tight.left + tight.right) * 0.5f
+            val tightCy = (tight.top + tight.bottom) * 0.5f
+            val baseW = tight.width().finiteOr(120f).coerceAtLeast(24f)
+            val baseH = (tight.height().finiteOr(48f) + extraRefH * 2f).coerceAtLeast(24f)
             val totalW = baseW + pad * 2f
             val totalH = baseH + pad * 2f
             val maxSide = maxOf(totalW, totalH).coerceAtLeast(1f)
-            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1.5f, 3.5f)
+            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(2.0f, 3.0f)
             // Decouple cache key & render scale from x, y, rotation, scaleX/Y, and zoom so dragging/selecting never re-bakes 3D/effects
-            val desiredScale = dispDensity.coerceIn(2.0f, 3.5f)
+            val desiredScale = dispDensity.coerceIn(2.0f, 3.0f)
             val isSync = synchronous || safeMaxDim > BitmapUtils.MAX_PREVIEW_DIM
-            val tierCap = if (isSync) maxOf(safeMaxDim, DeviceTierManager.maxEffectEdgePx) else DeviceTierManager.maxEffectEdgePx
+            val tierCap = if (isSync) {
+                maxOf(safeMaxDim, DeviceTierManager.maxEffectEdgePx)
+            } else if (mat3dCfg != null) {
+                DeviceTierManager.max3dBakeEdgePx
+            } else {
+                DeviceTierManager.maxEffectEdgePx
+            }
             val capDim = tierCap.coerceAtMost(GpuTextureLimits.maxTextureSize)
             val scale = minOf(desiredScale, capDim.toFloat() / maxSide).coerceAtLeast(0.25f)
             val bw = (totalW * scale).roundToInt().coerceIn(32, capDim)
             val bh = (totalH * scale).roundToInt().coerceIn(32, capDim)
 
-            val baseKey = textVisualKey(layer, capDim, (scale * 20f).roundToInt())
+            val suppressShadowFor3D = mat3dCfg != null
+            val baseKey = textVisualKey(layer, capDim, (scale * 20f).roundToInt()) + if (suppressShadowFor3D) "|noSh" else ""
             val offBmp = if (!isSync) {
                 BitmapUtils.getProcessedLayer(baseKey) ?: BitmapUtils.safeCreateBitmap(bw, bh).also { created ->
                     val offCanvas = Canvas(created)
-                    offCanvas.translate(bw / 2f, bh / 2f)
+                    offCanvas.translate(bw / 2f - tightCx * scale, bh / 2f - tightCy * scale)
                     offCanvas.scale(scale, scale)
-                    drawTextLayerDirect(offCanvas, layer)
+                    drawTextLayerDirect(offCanvas, layer, suppressDropShadow = suppressShadowFor3D)
                     BitmapUtils.putProcessedLayer(baseKey, created)
                 }
             } else {
                 BitmapUtils.safeCreateBitmap(bw, bh).also { created ->
                     val offCanvas = Canvas(created)
-                    offCanvas.translate(bw / 2f, bh / 2f)
+                    offCanvas.translate(bw / 2f - tightCx * scale, bh / 2f - tightCy * scale)
                     offCanvas.scale(scale, scale)
-                    drawTextLayerDirect(offCanvas, layer)
+                    drawTextLayerDirect(offCanvas, layer, suppressDropShadow = suppressShadowFor3D)
                 }
             }
 
@@ -3365,16 +3392,19 @@ object CanvasRenderer {
                 }
             }
             if (layer.psFilter.isActive()) {
-                val isPureMat3d = layer.psFilter.material3d.enabled && layer.psFilter.resolvedStack().isEmpty()
+                val isPureMat3d = mat3dCfg != null && (
+                    (layer.psFilter.material3d.enabled && layer.psFilter.resolvedStack().isEmpty()) ||
+                        layer.psFilter.isPureVectorMaterial3D()
+                    )
                 val fil = if (isSync) {
                     PhotoshopFilterEngine.applyFilter(processed, layer.psFilter, capDim)
-                } else if (isPureMat3d) {
+                } else if (isPureMat3d && mat3dCfg != null) {
                     MetalGlass3DEngine.getOrRequestMaterial3DPreview(
                         targetKey = "m3d_txt_${layer.id}",
                         visualContentKey = "${baseKey}_${layer.emboss.hashCode()}",
                         sourceBitmap = processed,
                         backdropSnapshot = null,
-                        cfg = layer.psFilter.material3d,
+                        cfg = mat3dCfg,
                         tintColor = layer.psFilter.tintColor,
                         tintOpacity = layer.psFilter.tintOpacity
                     )
@@ -3396,8 +3426,6 @@ object CanvasRenderer {
                     locallyCreated?.takeIf { !it.isRecycled }?.recycle()
                     locallyCreated = if (isSync || finalBmp !== fil) finalBmp else null
                     processed = finalBmp
-                } else if (layer.psFilter.brushMaskEnabled) {
-                    // Wait for preview without applying uniformly
                 }
             }
             if (!layer.adjustments.isIdentity() && !processed.isRecycled) {
@@ -3414,7 +3442,9 @@ object CanvasRenderer {
                 }
             }
             val scratch = scratchDraw.get() ?: ScratchDrawObjects()
-            val dst = scratch.rectF.apply { set(-totalW / 2f, -totalH / 2f, totalW / 2f, totalH / 2f) }
+            val dst = scratch.rectF.apply {
+                set(tightCx - totalW / 2f, tightCy - totalH / 2f, tightCx + totalW / 2f, tightCy + totalH / 2f)
+            }
             val p = scratch.paint.apply {
                 reset()
                 flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
@@ -3482,7 +3512,7 @@ object CanvasRenderer {
             val effAvailW = (availW - lineIndent).coerceAtLeast(16f)
 
             if (!shouldStretch) {
-                val words = trimmed.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val words = trimmed.trim().split(whitespaceRegex).filter { it.isNotEmpty() }
                 if (hasComplexWordSpacing && words.size > 1) {
                     val wordWidths = words.map { paint.measureText(it) }
                     val gap = (baseSpaceW + extraComplexWordSpacing).coerceAtLeast(baseSpaceW * 0.35f)
@@ -3507,7 +3537,7 @@ object CanvasRenderer {
                     canvas.drawText(trimmed, physicalAlignedX(lineW, lineIndent), baseline, paint)
                 }
             } else {
-                val words = trimmed.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val words = trimmed.trim().split(whitespaceRegex).filter { it.isNotEmpty() }
                 if (words.size > 1) {
                     val wordWidths = words.map { paint.measureText(it) }
                     val sumWords = wordWidths.sum()
@@ -3534,7 +3564,7 @@ object CanvasRenderer {
         }
     }
 
-    private fun drawTextLayerDirect(canvas: Canvas, layer: TextLayer) {
+    private fun drawTextLayerDirect(canvas: Canvas, layer: TextLayer, suppressDropShadow: Boolean = false) {
         val scratch = scratchDraw.get() ?: ScratchDrawObjects()
         val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
         val formatted = buildFormattedText(layer)
@@ -3569,20 +3599,16 @@ object CanvasRenderer {
         applyPhysicalParagraphAlignSpans(formatted, layer.alignment, layer.textDirection)
         val layoutAlign = resolveStaticLayoutAlignment(formatted, layer.alignment, layer.textDirection)
 
-        val mat3dCfg = if (!layer.emboss.enabled && layer.adjustments.isIdentity() && layer.psFilter.isPureVectorMaterial3D()) {
-            layer.psFilter.resolveEffectiveMaterial3D()
-        } else null
+        val mat3dCfg: Material3DConfig? = null
 
         if (abs(layer.curveAngle) > 0.5f) {
             val lines = rawText.split('\n')
             val bounds = computeCurvedTextBounds(layer, lines, fillPaint, lineHeight)
-            val texShader = if (mat3dCfg == null) {
-                buildTextureShader(layer.texturePath, layer.textureScale, bounds.width().coerceAtLeast(64f), bounds.height().coerceAtLeast(64f), layer.textureMaintainRatio)
-            } else null
-            if (texShader != null) fillPaint.shader = texShader else if (mat3dCfg == null) layer.gradient?.let {
+            val texShader = buildTextureShader(layer.texturePath, layer.textureScale, bounds.width().coerceAtLeast(64f), bounds.height().coerceAtLeast(64f), layer.textureMaintainRatio)
+            if (texShader != null) fillPaint.shader = texShader else layer.gradient?.let {
                 fillPaint.shader = buildGradientShader(it, bounds.left, bounds.top, bounds.right, bounds.bottom)
             }
-            if (mat3dCfg == null && layer.shadow.enabled) {
+            if (!suppressDropShadow && layer.shadow.enabled) {
                 fillPaint.setShadowLayer(layer.shadow.blurRadius.coerceAtLeast(0.5f), layer.shadow.offsetX, layer.shadow.offsetY, layer.shadow.color)
             }
             val strokePaint = if (layer.stroke.enabled && layer.stroke.width > 0f) {
@@ -3597,28 +3623,7 @@ object CanvasRenderer {
                     color = layer.stroke.color
                 }
             } else null
-            if (mat3dCfg != null) {
-                MetalGlass3DEngine.drawVectorMaterial3DText(
-                    canvas = canvas,
-                    basePaint = fillPaint,
-                    strokePaint = strokePaint,
-                    cfg = mat3dCfg,
-                    boundsL = bounds.left,
-                    boundsT = bounds.top,
-                    boundsR = bounds.right,
-                    boundsB = bounds.bottom,
-                    textLength = rawText.length,
-                    hasShadow = layer.shadow.enabled,
-                    shadowBlur = layer.shadow.blurRadius,
-                    shadowDx = layer.shadow.offsetX,
-                    shadowDy = layer.shadow.offsetY,
-                    shadowColor = layer.shadow.color
-                ) { passPaint, _ ->
-                    drawCurvedText(canvas, layer, formatted, lines, passPaint, null, lineHeight)
-                }
-            } else {
-                drawCurvedText(canvas, layer, formatted, lines, fillPaint, strokePaint, lineHeight)
-            }
+            drawCurvedText(canvas, layer, formatted, lines, fillPaint, strokePaint, lineHeight)
             return
         }
 
@@ -3835,7 +3840,7 @@ object CanvasRenderer {
                     }
                 }
             }
-            if (layer.shadow.enabled) {
+            if (!suppressDropShadow && layer.shadow.enabled) {
                 fillPaint.setShadowLayer(
                     layer.shadow.blurRadius.coerceAtLeast(0.5f),
                     layer.shadow.offsetX,
@@ -3855,7 +3860,7 @@ object CanvasRenderer {
                 strokeJoin = Paint.Join.ROUND
                 strokeCap = Paint.Cap.ROUND
                 color = layer.stroke.color
-                if (mat3dCfg == null && layer.shadow.enabled) {
+                if (!suppressDropShadow && mat3dCfg == null && layer.shadow.enabled) {
                     setShadowLayer(
                         layer.shadow.blurRadius.coerceAtLeast(0.5f),
                         layer.shadow.offsetX,
@@ -4135,7 +4140,13 @@ object CanvasRenderer {
             } else {
                 val extraComplexWs = if (isComplexUnicodeScript(rawText)) layer.letterSpacing * fillPaint.textSize * 0.85f else 0f
                 if (strokePaint != null) {
-                    val strokeLayout = buildStatic(strokePaint, spannable)
+                    val strokeLayoutKey = "$layoutCacheKey|st=${layer.stroke.width}"
+                    val strokeLayout = textLayoutCache.get(strokeLayoutKey) ?: run {
+                        buildStatic(AndroidTextPaint(strokePaint), spannable).also {
+                            textLayoutCache.put(strokeLayoutKey, it)
+                        }
+                    }
+                    strokeLayout.paint.set(strokePaint)
                     drawStaticLayoutWithJustify(
                         canvas, strokeLayout, spannable, strokePaint, availW.toFloat(), layer.alignment,
                         extraComplexWs, layer.textDirection, layer.indentFirstLine, layer.hangingIndent
@@ -5427,10 +5438,17 @@ object CanvasRenderer {
             val totalW = layer.width.finiteOr(100f).coerceAtLeast(32f) + pad * 2f
             val totalH = layer.height.finiteOr(100f).coerceAtLeast(32f) + pad * 2f
             val maxSide = maxOf(totalW, totalH).coerceAtLeast(1f)
-            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(1.5f, 3.5f)
-            val desiredScale = dispDensity.coerceIn(2.0f, 3.5f)
+            val dispDensity = (activeDisplayDensity.get() ?: 2.5f).coerceIn(2.0f, 3.0f)
+            val desiredScale = dispDensity.coerceIn(2.0f, 3.0f)
             val isSync = synchronous || safeMaxDim > BitmapUtils.MAX_PREVIEW_DIM
-            val tierCap = if (isSync) maxOf(safeMaxDim, DeviceTierManager.maxEffectEdgePx) else DeviceTierManager.maxEffectEdgePx
+            val mat3dShapeCfg = layer.psFilter.resolveEffectiveMaterial3D()
+            val tierCap = if (isSync) {
+                maxOf(safeMaxDim, DeviceTierManager.maxEffectEdgePx)
+            } else if (mat3dShapeCfg != null) {
+                DeviceTierManager.max3dBakeEdgePx
+            } else {
+                DeviceTierManager.maxEffectEdgePx
+            }
             val capDim = tierCap.coerceAtMost(GpuTextureLimits.maxTextureSize)
             val scale = minOf(desiredScale, capDim.toFloat() / maxSide).coerceAtLeast(0.25f)
             val bw = (totalW * scale).roundToInt().coerceIn(32, capDim)

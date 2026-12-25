@@ -16,12 +16,16 @@ class LumaLabApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
-        // Keep DeviceTierManager.init synchronous (<2ms, zero disk I/O) so CanvasRenderer,
-        // BitmapUtils, and LumaViewModel never hit an uninitialized tier profile.
+        // Keep onCreate ultra-light (<2ms): ONLY DeviceTierManager.init + crash handler.
+        // Heavy warmups (OpenCV, MyProjects, Clipboard) are deferred until splash finishes
+        // so 100% of CPU/GPU goes to launching the logo video on Frame 1.
         runCatching { org.lumalab.app.engine.DeviceTierManager.init(this) }
         installCrashHandler()
-        // Defer heavy native OpenCV loading and repository prewarming off the Main Thread
-        // so MainActivity + SplashIntroOverlay mount on frame 1 with zero black-screen delay.
+    }
+
+    fun startDeferredWarmups() {
+        if (!warmupsStarted.compareAndSet(false, true)) return
+        val appCtx = applicationContext ?: this
         Thread({
             isOpenCvReady = try {
                 OpenCVLoader.initLocal().also { loaded ->
@@ -33,8 +37,8 @@ class LumaLabApplication : Application() {
                 Log.e(TAG, "Failed to initialize OpenCV locally", t)
                 false
             }
-            runCatching { org.lumalab.app.engine.MyProjectsRepository.prewarmAsync(this) }
-            runCatching { org.lumalab.app.engine.LumaLayerClipboard.initializeAsync(this) }
+            runCatching { org.lumalab.app.engine.MyProjectsRepository.prewarmAsync(appCtx) }
+            runCatching { org.lumalab.app.engine.LumaLayerClipboard.initializeAsync(appCtx) }
         }, "lumalab-app-init").start()
     }
 
@@ -129,6 +133,7 @@ class LumaLabApplication : Application() {
 
     companion object {
         private const val TAG = "LumaLabApp"
+        private val warmupsStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
         lateinit var instance: LumaLabApplication
             private set

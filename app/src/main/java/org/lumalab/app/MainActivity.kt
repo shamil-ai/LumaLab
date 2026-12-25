@@ -69,6 +69,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.lumalab.app.engine.AutoSaveManager
@@ -181,9 +183,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             LumaLabTheme {
                 val vm: LumaViewModel = viewModel()
-                val ui by vm.ui.collectAsState()
+                val isSplashFinished by remember(vm) {
+                    vm.ui.map { it.isSplashFinished }.distinctUntilChanged()
+                }.collectAsState(initial = vm.ui.value.isSplashFinished)
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                    if (!ui.isSplashFinished) {
+                    if (!isSplashFinished) {
                         SplashIntroOverlay(
                             onFinished = { vm.markSplashFinished() }
                         )
@@ -197,7 +201,8 @@ class MainActivity : ComponentActivity() {
                             vm = vm
                         )
                     }
-                    LaunchedEffect(Unit) {
+                    LaunchedEffect(isSplashFinished) {
+                        if (!isSplashFinished) return@LaunchedEffect
                         val appCtx = this@MainActivity.applicationContext
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             runCatching {
@@ -233,7 +238,7 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
     var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
     var isVideoRenderingStarted by remember { mutableStateOf(false) }
     var showFallbackLogo by remember { mutableStateOf(false) }
-    var adaptiveWatchdogMs by remember { mutableLongStateOf(4000L) }
+    var adaptiveWatchdogMs by remember { mutableLongStateOf(3500L) }
     val splashStartUptimeMs = remember { android.os.SystemClock.uptimeMillis() }
     val fallbackAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
 
@@ -289,21 +294,9 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
                     }
                     val durMs = runCatching { player.duration }.getOrDefault(0)
                     if (durMs > 0) {
-                        adaptiveWatchdogMs = ((durMs / 1.5f) + 700f).roundToInt().toLong().coerceIn(1800L, 4000L)
+                        adaptiveWatchdogMs = (durMs + 450L).coerceIn(1000L, 3500L)
                     }
-                    var appliedSpeed15 = false
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                        appliedSpeed15 = runCatching {
-                            player.playbackParams = player.playbackParams.setSpeed(1.5f)
-                            true
-                        }.getOrElse {
-                            runCatching { player.playbackParams = player.playbackParams.setSpeed(1.0f) }
-                            false
-                        }
-                    }
-                    if (!appliedSpeed15 && durMs > 0) {
-                        adaptiveWatchdogMs = (durMs + 700L).coerceIn(1800L, 4000L)
-                    }
+                    // logo_animation.mp4 is pre-compressed with 1.5x speed baked in; play natively at 1.0f
                     runCatching { player.start() }.onFailure { triggerCodecFallback() }
                 }
                 setOnCompletionListener { finishSplash() }
@@ -332,7 +325,7 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
         }
     }
 
-    // Adaptive watchdog: (duration / 1.5f + 700ms) coerced to 1800..4000ms
+    // 3.5s safety watchdog so splash never hangs on OEM devices
     LaunchedEffect(adaptiveWatchdogMs, showFallbackLogo) {
         if (showFallbackLogo) return@LaunchedEffect
         val elapsed = (android.os.SystemClock.uptimeMillis() - splashStartUptimeMs).coerceAtLeast(0L)
@@ -1714,9 +1707,9 @@ private fun LumaLabExportAndErrorDialogs(
             initialCrop = NormalizedRect(),
             alwaysReturnCroppedBitmap = true,
             onDismiss = { vm.cancelPendingImportCrop() },
-            onConfirmResult = { _, croppedBmp ->
+            onConfirmResult = { crop, croppedBmp ->
                 if (croppedBmp != null) {
-                    vm.confirmPendingImportCrop(croppedBmp)
+                    vm.confirmPendingImportCrop(croppedBmp, crop)
                 } else {
                     vm.cancelPendingImportCrop()
                 }
@@ -2235,15 +2228,48 @@ private fun LumaCanvasWorkspaceHost(
         isFilterBrushInteractive ||
         isLiquifyActive
 
+    val onExitZoomModeCb = remember(vm) { { if (vm.ui.value.isZoomMode) vm.toggleZoomMode() } }
+    val onSelectRulerUnitCb = remember(vm) { { u: RulerUnit -> vm.setRulerUnit(u) } }
+    val onSelectBezierNodeCb = remember(vm) { { i: Int? -> vm.selectBezierNode(i) } }
+    val onUpdateBezierLayerCb = remember(vm) { { fn: (BezierLayer) -> BezierLayer -> vm.updateSelectedBezier(false, fn) } }
+    val onPaintRasterMaskCb = remember(vm) { { x0: Float, y0: Float, x1: Float, y1: Float, p: Boolean -> vm.paintRasterMaskStroke(x0, y0, x1, y1, p) } }
+    val onAddLiquifyOpCb = remember(vm) { { op: LiquifyWarpOp -> vm.addLiquifyOp(op) } }
+    val onUpdatePerspectiveCb = remember(vm) { { pCfg: PerspectiveConfig -> vm.updateSelectedLayer(false) { l -> l.withCommon(perspective = pCfg) } } }
+    val onSelectGuideCb = remember(vm) { { g: SelectedGuide? -> vm.selectGuide(g) } }
+    val onMoveGuideCb = remember(vm) { { g: SelectedGuide, p: Float -> vm.moveGuide(g, p) } }
+    val onAddRulerGuideCb = remember(vm) { { isH: Boolean, p: Float -> vm.addRulerGuide(isH, p) } }
+    val onMoveRulerGuideCb = remember(vm) { { isH: Boolean, idx: Int, p: Float -> vm.moveRulerGuide(isH, idx, p) } }
+    val onSelectRulerGuideCb = remember(vm) { { g: SelectedRulerGuide? -> vm.selectRulerGuide(g) } }
+    val onRemoveRulerGuideCb = remember(vm) { { isH: Boolean, idx: Int -> vm.removeRulerGuide(isH, idx) } }
+    val onRemoveSelectedRulerGuideCb = remember(vm) { { vm.removeSelectedRulerGuide() } }
+    val onClearAllRulerGuidesCb = remember(vm) { { vm.clearAllRulerGuides() } }
+    val onToggleMagnetSnapCb = remember(vm) { { vm.toggleMagnetSnap() } }
+    val onZoomPercentChangedCb = remember(vm) { { p: Int -> vm.updateZoomPercent(p) } }
+    val onSelectLayerCb = remember(vm) { { id: String? -> vm.selectLayer(id) } }
+    val onEditTextLayerCb = remember(vm) { { id: String -> vm.openTextEditor(id) } }
+    val onEditShapeOrVectorAsPenToolCb = remember(vm) { { id: String -> vm.convertLayerToBezierPenTool(id) } }
+    val onBeginGestureCb = remember(vm) { { vm.beginGestureBatch() } }
+    val onEndGestureCb = remember(vm) { { vm.endGestureBatch() } }
+    val onTransformLayerCb = remember(vm) { { x: Float?, y: Float?, sx: Float?, sy: Float?, rot: Float? -> vm.updateSelectedLayerTransform(x, y, sx, sy, rot, recordHistory = false) } }
+    val onUpdateShapeGeometryCb = remember(vm) { { x: Float, y: Float, w: Float, h: Float, cr: Float, crPct: Float? -> vm.updateSelectedShapeGeometry(x, y, w, h, cr, crPct, recordHistory = false) } }
+    val onUpdateBezierGeometryCb = remember(vm) { { x: Float, y: Float, w: Float, h: Float, sx: Float, sy: Float -> vm.updateSelectedBezierGeometry(x, y, w, h, sx, sy, recordHistory = false) } }
+    val onUpdateTextBoxCb = remember(vm) { { w: Float?, fs: Float?, ah: Float? -> vm.updateSelectedTextBox(w, fs, ah, recordHistory = false) } }
+    val onCommitTextCornerResizeCb = remember(vm) { { x: Float, y: Float, r: Float, a: Int -> vm.commitTextCornerResize(x, y, r, a) } }
+    val onCommitDrawStrokeCb = remember(vm) { { s: DrawStroke -> vm.commitDrawStroke(s) } }
+    val onCancelEraseLoupeCb = remember(vm) { { vm.closeEraseColorLoupe() } }
+    val onTwoFingerUndoCb = remember(vm) { { vm.undo() } }
+    val onClickOverflowBadgeCb = remember(vm) { { _: String -> vm.addLinkedTextFrameFromSelected() } }
+    val onUpdateWrapEdgePointsCb = remember(vm) { { lid: String, pts: List<StrokePoint>, rec: Boolean -> vm.updateWrapEdgePoints(lid, pts, rec) } }
+
     CanvasWorkspace(
         project = project,
         isZoomMode = ui.isZoomMode,
         activeTool = ui.activeTool,
-        onExitZoomMode = { if (ui.isZoomMode) vm.toggleZoomMode() },
+        onExitZoomMode = onExitZoomModeCb,
         isToolActive = isAnyToolActive,
         isRulerEnabled = ui.isRulerEnabled,
         rulerUnit = ui.rulerUnit,
-        onSelectRulerUnit = { vm.setRulerUnit(it) },
+        onSelectRulerUnit = onSelectRulerUnitCb,
         isGridEnabled = ui.isGridEnabled,
         isGridEditMode = ui.isGridEditMode,
         isPreviewMode = ui.isPreviewMode,
@@ -2264,15 +2290,13 @@ private fun LumaCanvasWorkspaceHost(
         isBezierLayerEditMode = (ui.activeTool == ToolKey.BEZIER_EDITOR && project.selectedLayer is BezierLayer && !ui.bezierTextMode),
         bezierEditMode = ui.bezierEditMode,
         selectedBezierNodeIdx = ui.selectedBezierNodeIdx,
-        onSelectBezierNode = { vm.selectBezierNode(it) },
-        onUpdateBezierLayer = { fn -> vm.updateSelectedBezier(false, fn) },
+        onSelectBezierNode = onSelectBezierNodeCb,
+        onUpdateBezierLayer = onUpdateBezierLayerCb,
         isMaskEditMode = ui.isMaskEditMode,
         maskEditTabIsBezier = ui.maskEditTabIsBezier,
         maskEditMode = ui.maskEditMode,
         maskBrushSize = ui.maskBrushSize,
-        onPaintRasterMaskStroke = { x0, y0, x1, y1, persist ->
-            vm.paintRasterMaskStroke(x0, y0, x1, y1, persist)
-        },
+        onPaintRasterMaskStroke = onPaintRasterMaskCb,
         selectedBezierIndex = selectedBezierIndex,
         onSelectBezierIndex = onSelectBezierIndex,
         onUpdateShapeMask = onUpdateShapeMask,
@@ -2288,45 +2312,39 @@ private fun LumaCanvasWorkspaceHost(
         liquifyMode = liqModeInt,
         liquifyBrushNorm = ((activePsFilter?.param1 ?: 45f) / 100f * 0.30f).coerceIn(0.05f, 0.36f),
         liquifyStrength = ((activePsFilter?.param2 ?: 65f) / 100f).coerceIn(0.1f, 1f),
-        onAddLiquifyOp = { op -> vm.addLiquifyOp(op) },
+        onAddLiquifyOp = onAddLiquifyOpCb,
         isPerspectiveEditMode = (ui.activeTool == ToolKey.LAYER_PERSPECTIVE || ui.activeTool == ToolKey.TEXT_PERSPECTIVE),
-        onUpdatePerspective = { pCfg -> vm.updateSelectedLayer(false) { l -> l.withCommon(perspective = pCfg) } },
+        onUpdatePerspective = onUpdatePerspectiveCb,
         vectorizePreview = ui.vectorizePreview,
-        onSelectGuide = { vm.selectGuide(it) },
-        onMoveGuide = { guide, pos -> vm.moveGuide(guide, pos) },
-        onAddRulerGuide = { isH, pos -> vm.addRulerGuide(isH, pos) },
-        onMoveRulerGuide = { isH, idx, pos -> vm.moveRulerGuide(isH, idx, pos) },
-        onSelectRulerGuide = { vm.selectRulerGuide(it) },
-        onRemoveRulerGuide = { isH, idx -> vm.removeRulerGuide(isH, idx) },
-        onRemoveSelectedRulerGuide = { vm.removeSelectedRulerGuide() },
-        onClearAllRulerGuides = { vm.clearAllRulerGuides() },
-        onToggleMagnetSnap = { vm.toggleMagnetSnap() },
-        onZoomPercentChanged = { vm.updateZoomPercent(it) },
+        onSelectGuide = onSelectGuideCb,
+        onMoveGuide = onMoveGuideCb,
+        onAddRulerGuide = onAddRulerGuideCb,
+        onMoveRulerGuide = onMoveRulerGuideCb,
+        onSelectRulerGuide = onSelectRulerGuideCb,
+        onRemoveRulerGuide = onRemoveRulerGuideCb,
+        onRemoveSelectedRulerGuide = onRemoveSelectedRulerGuideCb,
+        onClearAllRulerGuides = onClearAllRulerGuidesCb,
+        onToggleMagnetSnap = onToggleMagnetSnapCb,
+        onZoomPercentChanged = onZoomPercentChangedCb,
         resetZoomTrigger = ui.resetZoomTrigger,
-        onSelectLayer = { vm.selectLayer(it) },
-        onEditTextLayer = { vm.openTextEditor(it) },
-        onEditShapeOrVectorAsPenTool = { vm.convertLayerToBezierPenTool(it) },
-        onBeginGesture = { vm.beginGestureBatch() },
-        onEndGesture = { vm.endGestureBatch() },
-        onTransformLayer = { x, y, sx, sy, rot ->
-            vm.updateSelectedLayerTransform(x, y, sx, sy, rot, recordHistory = false)
-        },
-        onUpdateShapeGeometry = { x, y, w, h, cr, crPct ->
-            vm.updateSelectedShapeGeometry(x, y, w, h, cr, crPct, recordHistory = false)
-        },
-        onUpdateBezierGeometry = { x, y, w, h, sx, sy ->
-            vm.updateSelectedBezierGeometry(x, y, w, h, sx, sy, recordHistory = false)
-        },
-        onUpdateTextBox = { w, fs, ah -> vm.updateSelectedTextBox(w, fs, ah, recordHistory = false) },
-        onCommitTextCornerResize = { x, y, ratio, anchorIdx -> vm.commitTextCornerResize(x, y, ratio, anchorIdx) },
-        onCommitDrawStroke = { vm.commitDrawStroke(it) },
+        onSelectLayer = onSelectLayerCb,
+        onEditTextLayer = onEditTextLayerCb,
+        onEditShapeOrVectorAsPenTool = onEditShapeOrVectorAsPenToolCb,
+        onBeginGesture = onBeginGestureCb,
+        onEndGesture = onEndGestureCb,
+        onTransformLayer = onTransformLayerCb,
+        onUpdateShapeGeometry = onUpdateShapeGeometryCb,
+        onUpdateBezierGeometry = onUpdateBezierGeometryCb,
+        onUpdateTextBox = onUpdateTextBoxCb,
+        onCommitTextCornerResize = onCommitTextCornerResizeCb,
+        onCommitDrawStroke = onCommitDrawStrokeCb,
         isEraseLoupeActive = ui.isEraseLoupeActive,
         onConfirmEraseLoupe = { picked -> vm.applyEraseLoupeColor(ui.eraseLoupeRuleIndex, picked) },
-        onCancelEraseLoupe = { vm.closeEraseColorLoupe() },
+        onCancelEraseLoupe = onCancelEraseLoupeCb,
         liveTransformFlow = vm.liveTransform,
-        onTwoFingerUndo = { vm.undo() },
-        onClickOverflowBadge = { _ -> vm.addLinkedTextFrameFromSelected() },
-        onUpdateWrapEdgePoints = { lid, pts, rec -> vm.updateWrapEdgePoints(lid, pts, rec) },
+        onTwoFingerUndo = onTwoFingerUndoCb,
+        onClickOverflowBadge = onClickOverflowBadgeCb,
+        onUpdateWrapEdgePoints = onUpdateWrapEdgePointsCb,
         modifier = Modifier.fillMaxSize()
     )
 }

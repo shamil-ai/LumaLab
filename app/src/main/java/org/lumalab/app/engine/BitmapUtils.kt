@@ -637,8 +637,9 @@ object BitmapUtils {
     fun computeLayerProxyDim(layer: ImageLayer, zoomScale: Float = 1f): Int {
         val safeZoom = if (zoomScale.isFinite()) zoomScale.coerceIn(1f, 8f) else 1f
         val raw = maxOf(layer.width * abs(layer.scaleX), layer.height * abs(layer.scaleY)) * safeZoom
-        val srcCap = getSourceDimensions(layer.imagePath)?.let { (sw, sh) -> maxOf(sw, sh) } ?: MAX_PREVIEW_DIM
-        val hardCap = minOf(GpuTextureLimits.maxTextureSize.coerceAtMost(4096), srcCap.coerceAtLeast(128))
+        val srcCap = getSourceDimensions(layer.imagePath)?.let { (sw, sh) -> maxOf(sw, sh) } ?: DeviceTierManager.maxWorkingProxyEdgePx
+        val workingCap = DeviceTierManager.maxWorkingProxyEdgePx.coerceAtMost(GpuTextureLimits.maxTextureSize.coerceAtMost(4096))
+        val hardCap = minOf(workingCap, srcCap.coerceAtLeast(128))
         val target = if (raw.isFinite() && raw > 1f) raw.roundToInt().coerceIn(128, hardCap) else 512
         return quantizeProxyDim(target)
     }
@@ -665,13 +666,15 @@ object BitmapUtils {
 
     fun getCachedBitmap(
         path: String,
-        maxDim: Int = MAX_DISPLAY_PROXY_DIM,
+        maxDim: Int = DeviceTierManager.maxWorkingProxyEdgePx,
         allowSyncDecode: Boolean = true,
-        pinForProject: Boolean = maxDim <= MAX_DISPLAY_PROXY_DIM
+        pinForProject: Boolean = maxDim <= DeviceTierManager.maxWorkingProxyEdgePx,
+        preferRgb565: Boolean = false
     ): Bitmap? {
         if (path.isBlank()) return null
         val effectiveMax = quantizeProxyDim(maxDim.coerceAtLeast(64))
-        val cacheKey = "$path@$effectiveMax"
+        val cfgTag = if (preferRgb565) ":565" else ""
+        val cacheKey = "$path@$effectiveMax$cfgTag"
 
         pinnedProjectProxies.getPinned(cacheKey)?.let { pinned ->
             if (!pinned.isRecycled && pinned.width > 0 && pinned.height > 0) return pinned
@@ -691,9 +694,9 @@ object BitmapUtils {
                 pendingDecodes[cacheKey] = decodeScope.launch(decodeDispatcher) {
                     try {
                         val decoded = if (path.startsWith(ASSET_PREFIX)) {
-                            decodeAssetSafe(path.removePrefix(ASSET_PREFIX), effectiveMax)
+                            decodeAssetSafe(path.removePrefix(ASSET_PREFIX), effectiveMax, preferRgb565)
                         } else {
-                            decodeFileSafe(path, effectiveMax)
+                            decodeFileSafe(path, effectiveMax, preferRgb565)
                         }
                         if (decoded != null && !decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
                             lastValidByPath[path] = decoded
@@ -713,9 +716,9 @@ object BitmapUtils {
         }
 
         val decoded = if (path.startsWith(ASSET_PREFIX)) {
-            decodeAssetSafe(path.removePrefix(ASSET_PREFIX), effectiveMax)
+            decodeAssetSafe(path.removePrefix(ASSET_PREFIX), effectiveMax, preferRgb565)
         } else {
-            decodeFileSafe(path, effectiveMax)
+            decodeFileSafe(path, effectiveMax, preferRgb565)
         } ?: return null
         if (!decoded.isRecycled && decoded.width > 0 && decoded.height > 0) {
             lastValidByPath[path] = decoded
@@ -800,11 +803,12 @@ object BitmapUtils {
         }
     }
 
-    fun putCachedBitmap(path: String, bitmap: Bitmap, maxDim: Int = MAX_PREVIEW_DIM) {
-        if (!bitmap.isRecycled && bitmap.config == Bitmap.Config.ARGB_8888) {
+    fun putCachedBitmap(path: String, bitmap: Bitmap, maxDim: Int = DeviceTierManager.maxWorkingProxyEdgePx) {
+        if (!bitmap.isRecycled && (bitmap.config == Bitmap.Config.ARGB_8888 || bitmap.config == Bitmap.Config.RGB_565)) {
             val effectiveMax = quantizeProxyDim(maxDim.coerceAtLeast(64))
-            val key = "$path@$effectiveMax"
-            if (effectiveMax <= MAX_PREVIEW_DIM) {
+            val cfgTag = if (bitmap.config == Bitmap.Config.RGB_565) ":565" else ""
+            val key = "$path@$effectiveMax$cfgTag"
+            if (effectiveMax <= DeviceTierManager.maxWorkingProxyEdgePx) {
                 pinnedProjectProxies.putPinned(key, bitmap)
             } else {
                 memoryCache.put(key, bitmap)
@@ -962,23 +966,23 @@ object BitmapUtils {
         )
     }
 
-    suspend fun importUriToProjectAsset(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+    /**
+     * Copies the full-resolution source stream to disk (zero full-res Bitmap held in RAM)
+     * so final Export reads 100% original resolution while editing uses only a tier-capped proxy.
+     */
+    suspend fun importUriOriginalToFile(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         val imagesDir = File(context.filesDir, "images").apply { mkdirs() }
         val outFile = File(imagesDir, "img_${UUID.randomUUID()}.img")
-        val effectiveMax = DeviceTierManager.computeTierScaledCap(MAX_PREVIEW_DIM, isTile = false)
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(outFile).use { output ->
                     input.copyTo(output)
                 }
             } ?: return@withContext null
-            val bmp = decodeFileSafe(outFile.absolutePath, effectiveMax)
-            if (bmp == null) {
+            if (!outFile.exists() || outFile.length() <= 0L) {
                 outFile.delete()
                 return@withContext null
             }
-            putCachedBitmap(outFile.absolutePath, bmp, effectiveMax)
-            putCachedAlphaTightBounds(outFile.absolutePath, computeAlphaTightBoundsSync(bmp))
             outFile.absolutePath
         } catch (_: Throwable) {
             outFile.delete()
@@ -986,12 +990,25 @@ object BitmapUtils {
         }
     }
 
+    suspend fun importUriToProjectAsset(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        val outPath = importUriOriginalToFile(context, uri) ?: return@withContext null
+        val proxyCap = DeviceTierManager.maxWorkingProxyEdgePx
+        val bmp = decodeFileSafe(outPath, proxyCap)
+        if (bmp == null) {
+            File(outPath).delete()
+            return@withContext null
+        }
+        putCachedBitmap(outPath, bmp, proxyCap)
+        putCachedAlphaTightBounds(outPath, computeAlphaTightBoundsSync(bmp))
+        outPath
+    }
+
     /**
      * Tier-bounded URI decoder using power-of-2 inSampleSize capped by DeviceTierManager.
      * Prevents OOM crashes on 2GB-4GB RAM devices across gallery/camera/background/sticker imports.
      */
-    fun decodeBoundedUri(context: Context, uri: Uri, maxDim: Int = DeviceTierManager.maxEffectEdgePx): Bitmap? {
-        val effectiveMax = DeviceTierManager.computeTierScaledCap(maxDim, isTile = false)
+    fun decodeBoundedUri(context: Context, uri: Uri, maxDim: Int = DeviceTierManager.maxWorkingProxyEdgePx): Bitmap? {
+        val effectiveMax = maxDim.coerceIn(128, DeviceTierManager.maxWorkingProxyEdgePx)
         val tmpFile = runCatching { File.createTempFile("luma_import_", ".img", context.cacheDir) }.getOrNull()
             ?: return null
         return try {
@@ -1008,7 +1025,7 @@ object BitmapUtils {
         }
     }
 
-    suspend fun decodeUriSafe(context: Context, uri: Uri, maxDim: Int = DeviceTierManager.maxEffectEdgePx): Bitmap? =
+    suspend fun decodeUriSafe(context: Context, uri: Uri, maxDim: Int = DeviceTierManager.maxWorkingProxyEdgePx): Bitmap? =
         withContext(Dispatchers.IO) {
             decodeBoundedUri(context, uri, maxDim)
         }
@@ -1021,8 +1038,13 @@ object BitmapUtils {
             FileOutputStream(outFile).use { out ->
                 safe.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            putCachedBitmap(outFile.absolutePath, safe, MAX_PREVIEW_DIM)
-            putCachedAlphaTightBounds(outFile.absolutePath, computeAlphaTightBoundsSync(safe))
+            val proxyCap = DeviceTierManager.maxWorkingProxyEdgePx
+            val proxy = if (maxOf(safe.width, safe.height) > proxyCap) {
+                downscaleIfNeeded(safe, proxyCap)
+            } else safe
+            putCachedBitmap(outFile.absolutePath, proxy, proxyCap)
+            putCachedAlphaTightBounds(outFile.absolutePath, computeAlphaTightBoundsSync(proxy))
+            if (safe !== bitmap && safe !== proxy && !safe.isRecycled) safe.recycle()
             outFile.absolutePath
         } catch (_: Throwable) {
             outFile.delete()
@@ -1052,7 +1074,7 @@ object BitmapUtils {
         return null
     }
 
-    fun decodeAssetSafe(assetRelPath: String, maxDim: Int = MAX_PREVIEW_DIM): Bitmap? {
+    fun decodeAssetSafe(assetRelPath: String, maxDim: Int = DeviceTierManager.maxWorkingProxyEdgePx, preferRgb565: Boolean = false): Bitmap? {
         val assets = runCatching { LumaLabApplication.instance.assets }.getOrNull() ?: return null
         val resolvedRel = resolveAssetCandidatePath(assets, assetRelPath) ?: return null
         if (resolvedRel.endsWith(".svg", ignoreCase = true)) {
@@ -1065,9 +1087,10 @@ object BitmapUtils {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
             val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            val use565 = preferRgb565 && (bounds.outMimeType == "image/jpeg" || !resolvedRel.endsWith(".png", true))
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = if (use565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
                 inPremultiplied = true
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
@@ -1078,13 +1101,13 @@ object BitmapUtils {
                 BitmapFactory.decodeStream(it, null, opts)
             } ?: return null
             val capped = downscaleIfNeeded(raw, maxDim)
-            ensureSoftwareArgb8888(capped)
+            if (use565 && capped.config == Bitmap.Config.RGB_565) capped else ensureSoftwareArgb8888(capped)
         } catch (_: Throwable) {
             null
         }
     }
 
-    fun decodeFileSafe(path: String, maxDim: Int = MAX_PREVIEW_DIM): Bitmap? {
+    fun decodeFileSafe(path: String, maxDim: Int = DeviceTierManager.maxWorkingProxyEdgePx, preferRgb565: Boolean = false): Bitmap? {
         val file = File(path)
         if (!file.exists() || !file.isFile) return null
         if (path.endsWith(".svg", ignoreCase = true)) {
@@ -1097,9 +1120,10 @@ object BitmapUtils {
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
             val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            val use565 = preferRgb565 && (bounds.outMimeType == "image/jpeg" || !path.endsWith(".png", true))
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = if (use565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
                 inPremultiplied = true
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
@@ -1123,7 +1147,7 @@ object BitmapUtils {
 
             val oriented = applyExifOrientation(raw, orientation)
             val capped = downscaleIfNeeded(oriented, maxDim)
-            ensureSoftwareArgb8888(capped)
+            if (use565 && capped.config == Bitmap.Config.RGB_565) capped else ensureSoftwareArgb8888(capped)
         } catch (_: Throwable) {
             null
         }
