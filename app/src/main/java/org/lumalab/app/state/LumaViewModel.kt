@@ -139,6 +139,7 @@ data class LumaUiState(
     val pendingImportReplaceLayerId: String? = null,
     val showCustomBgSizeDialog: Boolean = false,
     val showSaveProjectDialog: Boolean = false,
+    val showSaveLlpDialog: Boolean = false,
     val showGridSettingsDialog: Boolean = false,
     val showFontDialog: Boolean = false,
     val showBezierFontDialog: Boolean = false,
@@ -543,17 +544,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             null, null, null
                         )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
                     }.getOrNull()
-                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Shared_${System.currentTimeMillis() % 10000}.plp"
-                val dispName = if (resolvedName.contains('.')) resolvedName else "$resolvedName.plp"
+                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Shared_Project"
 
-                val parsed = ProjectSerializer.parseProjectFromUri(ctx, uri, dispName)
+                val impRes = UniversalDocumentImporter.importResultFromUri(ctx, uri, resolvedName)
+                val parsed = impRes.state
                 if (parsed == null) {
-                    val diag = PsdAiImporter.lastImportDiagnostic ?: "Could not open shared file ($dispName)."
+                    val diag = impRes.errorMessage ?: UniversalDocumentImporter.lastImportDiagnostic ?: PsdAiImporter.lastImportDiagnostic ?: "Could not open shared file ($resolvedName)."
                     _ui.update {
                         it.copy(
                             isBusy = false,
                             fileErrorReport = FileErrorReport(
-                                title = "Import Failed ($dispName)",
+                                title = "Import Failed ($resolvedName)",
                                 message = diag.lineSequence().firstOrNull() ?: "Could not open shared file.",
                                 diagnosticLog = diag
                             )
@@ -561,7 +562,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return@launch
                 }
-                val cleanName = parsed.projectName.ifBlank { dispName.substringBeforeLast('.').ifBlank { "PixelLab_${System.currentTimeMillis() % 10000}" } }
+                val cleanName = parsed.projectName.ifBlank { resolvedName.substringBeforeLast('.').ifBlank { "LumaLab_${System.currentTimeMillis() % 10000}" } }
                 val namedState = parsed.copy(projectName = cleanName)
                 val savedKey = ProjectSerializer.saveProject(ctx, namedState, cleanName)
                 refreshLibraries(force = true)
@@ -576,7 +577,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         isDrawMode = false,
                         currentProjectSource = savedKey,
                         currentProjectDisplayName = cleanName,
-                        snackbarMessage = "Imported '$cleanName' into LumaLab/presets"
+                        snackbarMessage = impRes.noticeMessage ?: "Imported '$cleanName' into LumaLab/presets"
                     )
                 }
             } catch (t: Throwable) {
@@ -5170,12 +5171,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                val parsed = when (pending) {
-                    is PendingImportProject.LocalFile -> ProjectSerializer.parseProjectFromFile(ctx, pending.file)
-                    is PendingImportProject.ContentUri -> ProjectSerializer.parseProjectFromUri(ctx, pending.uri, pending.displayName)
+                val impRes = when (pending) {
+                    is PendingImportProject.LocalFile -> UniversalDocumentImporter.importResultFromFile(ctx, pending.file, pending.displayName)
+                    is PendingImportProject.ContentUri -> UniversalDocumentImporter.importResultFromUri(ctx, pending.uri, pending.displayName)
                 }
+                val parsed = impRes.state
                 if (parsed == null) {
-                    val diag = PsdAiImporter.lastImportDiagnostic ?: "Could not parse ${pending.displayName}."
+                    val diag = impRes.errorMessage ?: UniversalDocumentImporter.lastImportDiagnostic ?: PsdAiImporter.lastImportDiagnostic ?: "Could not parse ${pending.displayName}."
                     _ui.update {
                         it.copy(
                             isBusy = false,
@@ -5216,7 +5218,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         showProjectBrowserDialog = false,
                         currentProjectSource = savedKey,
                         currentProjectDisplayName = cleanName,
-                        snackbarMessage = if (savedKey != null) "Opened & added '$cleanName' to My Projects" else "Opened '$cleanName'"
+                        snackbarMessage = impRes.noticeMessage ?: if (savedKey != null) "Opened & added '$cleanName' to My Projects" else "Opened '$cleanName'"
                     )
                 }
             } catch (t: Throwable) {
@@ -5323,6 +5325,51 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(fileErrorReport = null) }
     }
 
+    fun saveProjectAsLlp(projectName: String) {
+        val ctx = getApplication<Application>()
+        commitLiveTransform()
+        val synced = _project.value.withSyncedActivePage()
+        _ui.update { it.copy(isBusy = true, showSaveLlpDialog = false) }
+        viewModelScope.launch {
+            val res = ExportManager.saveLlpToDownloads(ctx, synced, projectName)
+            if (res.success) refreshLibraries(force = true)
+            _ui.update {
+                it.copy(
+                    isBusy = false,
+                    snackbarMessage = if (res.success) "Saved .llp: ${res.displayLocation}" else (res.errorMessage ?: "Failed saving .llp")
+                )
+            }
+        }
+    }
+
+    fun saveProjectAsLlpToUri(uri: Uri, projectName: String) {
+        val ctx = getApplication<Application>()
+        commitLiveTransform()
+        val synced = _project.value.withSyncedActivePage()
+        _ui.update { it.copy(isBusy = true, showSaveLlpDialog = false) }
+        viewModelScope.launch {
+            val res = ExportManager.saveLlpToUri(ctx, synced, uri, projectName)
+            _ui.update {
+                it.copy(
+                    isBusy = false,
+                    snackbarMessage = if (res.success) "Saved ${res.displayLocation}" else (res.errorMessage ?: "Failed saving .llp")
+                )
+            }
+        }
+    }
+
+    fun shareProjectAsLlp(projectName: String, onShareIntentReady: (android.content.Intent?) -> Unit) {
+        val ctx = getApplication<Application>()
+        commitLiveTransform()
+        val synced = _project.value.withSyncedActivePage()
+        _ui.update { it.copy(isBusy = true, showSaveLlpDialog = false) }
+        viewModelScope.launch {
+            val intent = ExportManager.shareProjectAsLlp(ctx, synced, projectName)
+            _ui.update { it.copy(isBusy = false) }
+            onShareIntentReady(intent)
+        }
+    }
+
     fun exportProject(
         format: ExportFormat,
         width: Int,
@@ -5334,7 +5381,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         dpi: Int = 300,
         colorMode: String = "RGB",
         targetPdfBytes: Long? = null,
-        showBleedCropMarks: Boolean = false
+        showBleedCropMarks: Boolean = false,
+        quality: Int = 95,
+        transparentBg: Boolean = false
     ) {
         val ctx = getApplication<Application>()
         activeIoJob?.cancel()
@@ -5360,7 +5409,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         outlineText = outlineText,
                         colorMode = colorMode,
                         targetPdfBytes = targetPdfBytes,
-                        showBleedCropMarks = showBleedCropMarks
+                        showBleedCropMarks = showBleedCropMarks,
+                        quality = quality,
+                        transparentBg = transparentBg
                     ),
                     onProgress = { step, frac ->
                         _ui.update { cur ->
@@ -5407,6 +5458,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         cropIsForBackground: Boolean? = null,
         showCustomBgSizeDialog: Boolean? = null,
         showSaveProjectDialog: Boolean? = null,
+        showSaveLlpDialog: Boolean? = null,
         showGridSettingsDialog: Boolean? = null,
         showFontDialog: Boolean? = null,
         showBezierFontDialog: Boolean? = null,
@@ -5436,6 +5488,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 cropIsForBackground = cropIsForBackground ?: it.cropIsForBackground,
                 showCustomBgSizeDialog = showCustomBgSizeDialog ?: it.showCustomBgSizeDialog,
                 showSaveProjectDialog = showSaveProjectDialog ?: it.showSaveProjectDialog,
+                showSaveLlpDialog = showSaveLlpDialog ?: it.showSaveLlpDialog,
                 showGridSettingsDialog = showGridSettingsDialog ?: it.showGridSettingsDialog,
                 showFontDialog = showFontDialog ?: it.showFontDialog,
                 showBezierFontDialog = showBezierFontDialog ?: it.showBezierFontDialog,

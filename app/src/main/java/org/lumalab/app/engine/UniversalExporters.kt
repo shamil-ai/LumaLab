@@ -29,6 +29,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
 /**
@@ -930,6 +931,589 @@ object UniversalExporters {
             zos.putNextEntry(ZipEntry("manifest.json"))
             zos.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
             zos.closeEntry()
+        }
+        return baos.toByteArray()
+    }
+
+    // =========================================================================
+    // 4. OPENXML OFFICE EXPORTERS (.PPTX, .DOCX) VIA PURE-KOTLIN ZIPOUTPUTSTREAM
+    // =========================================================================
+
+    private fun xmlEscape(raw: String): String {
+        val sb = StringBuilder(raw.length + 16)
+        for (ch in raw) {
+            when (ch) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                '\'' -> sb.append("&apos;")
+                '\t', '\n', '\r' -> sb.append(ch)
+                else -> if (ch.code >= 0x20) sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun hexRgb6(color: Int): String =
+        String.format(Locale.US, "%02X%02X%02X", (color ushr 16) and 0xFF, (color ushr 8) and 0xFF, color and 0xFF)
+
+    private fun pptxShapePreset(type: ShapeType): String = when (type) {
+        ShapeType.ROUNDED_RECT -> "roundRect"
+        ShapeType.CIRCLE -> "ellipse"
+        ShapeType.TRIANGLE -> "triangle"
+        ShapeType.RIGHT_TRIANGLE -> "rtTriangle"
+        ShapeType.DIAMOND -> "diamond"
+        ShapeType.PENTAGON -> "pentagon"
+        ShapeType.HEXAGON -> "hexagon"
+        ShapeType.OCTAGON -> "octagon"
+        ShapeType.TRAPEZOID -> "trapezoid"
+        ShapeType.PARALLELOGRAM -> "parallelogram"
+        ShapeType.STAR -> "star5"
+        ShapeType.STAR_6 -> "star6"
+        ShapeType.STARBURST -> "star12"
+        ShapeType.HEART -> "heart"
+        ShapeType.CROSS -> "plus"
+        ShapeType.ARROW -> "rightArrow"
+        ShapeType.DOUBLE_ARROW -> "leftRightArrow"
+        ShapeType.SPEECH_BUBBLE -> "wedgeRoundRectCallout"
+        ShapeType.CRESCENT -> "moon"
+        ShapeType.ARCH -> "blockArc"
+        else -> "rect"
+    }
+
+    private fun renderLayerToPngBytes(pageState: ProjectState, layer: CanvasLayer, maxEdge: Int = 1600): Triple<ByteArray, Int, Int>? {
+        val cw = pageState.canvasWidth.coerceAtLeast(1)
+        val ch = pageState.canvasHeight.coerceAtLeast(1)
+        val scale = minOf(1f, maxEdge.toFloat() / maxOf(cw, ch).toFloat())
+        val bw = (cw * scale).roundToInt().coerceAtLeast(16)
+        val bh = (ch * scale).roundToInt().coerceAtLeast(16)
+        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        return try {
+            val c = Canvas(bmp)
+            c.scale(bw.toFloat() / cw.toFloat(), bh.toFloat() / ch.toFloat())
+            val single = pageState.copy(
+                background = CanvasBackground.Transparent,
+                layers = listOf(layer),
+                globalEffects = GlobalEffects()
+            )
+            CanvasRenderer.renderProject(c, single, maxOf(bw, bh), synchronous = true)
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+            Triple(baos.toByteArray(), bw, bh)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
+    fun exportProjectToPptx(
+        state: ProjectState,
+        outW: Int = state.canvasWidth,
+        outH: Int = state.canvasHeight,
+        pageIndices: List<Int>? = null
+    ): ByteArray {
+        val allPages = state.resolvedPages()
+        val indices = (pageIndices?.takeIf { it.isNotEmpty() } ?: allPages.indices.toList())
+            .filter { it in allPages.indices }
+            .ifEmpty { listOf(0) }
+
+        val firstPage = state.pageProjectState(indices.first())
+        val cw = firstPage.canvasWidth.coerceAtLeast(1)
+        val ch = firstPage.canvasHeight.coerceAtLeast(1)
+        val slideCxEmu = cw.toLong() * 9525L
+        val slideCyEmu = ch.toLong() * 9525L
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            fun putTextEntry(path: String, content: String) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+
+            fun putBytesEntry(path: String, bytes: ByteArray) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+
+            val slideOverrides = StringBuilder()
+            val presRelEntries = StringBuilder()
+            val presSlideIds = StringBuilder()
+            var mediaCounter = 0
+
+            indices.forEachIndexed { seqIdx, pageIdx ->
+                val slideNum = seqIdx + 1
+                val pState = state.pageProjectState(pageIdx)
+                val pCw = pState.canvasWidth.coerceAtLeast(1)
+                val pCh = pState.canvasHeight.coerceAtLeast(1)
+                val sxEmu = slideCxEmu.toDouble() / pCw.toDouble()
+                val syEmu = slideCyEmu.toDouble() / pCh.toDouble()
+
+                slideOverrides.append("  <Override PartName=\"/ppt/slides/slide$slideNum.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>\n")
+                presRelEntries.append("  <Relationship Id=\"rIdSlide$slideNum\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide$slideNum.xml\"/>\n")
+                presSlideIds.append("    <p:sldId id=\"${256 + seqIdx}\" r:id=\"rIdSlide$slideNum\"/>\n")
+
+                val slideRels = StringBuilder()
+                slideRels.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+                slideRels.append("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n")
+                slideRels.append("  <Relationship Id=\"rIdLayout\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>\n")
+
+                var nextRelId = 1
+                var shapeId = 2
+                val bgXml = StringBuilder()
+                when (val bg = pState.background) {
+                    is CanvasBackground.SolidColor -> {
+                        bgXml.append("    <p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"${hexRgb6(bg.color)}\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>\n")
+                    }
+                    is CanvasBackground.Gradient -> {
+                        val stops = bg.config.resolvedStops()
+                        bgXml.append("    <p:bg><p:bgPr><a:gradFill><a:gsLst>")
+                        stops.forEach { st ->
+                            val pos = (st.position.coerceIn(0f, 1f) * 100000f).roundToInt()
+                            bgXml.append("<a:gs pos=\"$pos\"><a:srgbClr val=\"${hexRgb6(st.color)}\"/></a:gs>")
+                        }
+                        val ang = (bg.config.angleDegrees * 60000f).roundToInt()
+                        bgXml.append("</a:gsLst><a:lin ang=\"$ang\" scaled=\"1\"/></a:gradFill><a:effectLst/></p:bgPr></p:bg>\n")
+                    }
+                    is CanvasBackground.Image -> {
+                        val bgBmp = BitmapUtils.getCachedBitmap(bg.imagePath, 1920, allowSyncDecode = true)
+                        if (bgBmp != null && !bgBmp.isRecycled) {
+                            val imgBaos = ByteArrayOutputStream()
+                            bgBmp.compress(Bitmap.CompressFormat.PNG, 100, imgBaos)
+                            val mName = "media_bg_${++mediaCounter}.png"
+                            putBytesEntry("ppt/media/$mName", imgBaos.toByteArray())
+                            val rId = "rId${nextRelId++}"
+                            slideRels.append("  <Relationship Id=\"$rId\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/$mName\"/>\n")
+                            bgXml.append("    <p:bg><p:bgPr><a:blipFill><a:blip r:embed=\"$rId\"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>\n")
+                        }
+                    }
+                    CanvasBackground.Transparent -> Unit
+                }
+
+                val spTreeBody = StringBuilder()
+                val byId = pState.layers.associateBy { it.id }
+                for (layer in pState.layers) {
+                    if (layer is GroupLayer || !LayerGroupUtils.isEffectivelyVisible(layer, byId)) continue
+                    val idNow = shapeId++
+                    val effOpacity = LayerGroupUtils.effectiveOpacity(layer, byId)
+
+                    when (layer) {
+                        is TextLayer -> {
+                            val effH = maxOf(layer.height, CanvasRenderer.measureTextLayerHeight(layer))
+                            val lw = (layer.width * abs(layer.scaleX)).coerceAtLeast(32f)
+                            val lh = (effH * abs(layer.scaleY)).coerceAtLeast(24f)
+                            val xEmu = ((layer.x - lw / 2f) * sxEmu).roundToLong()
+                            val yEmu = ((layer.y - lh / 2f) * syEmu).roundToLong()
+                            val wEmu = (lw * sxEmu).roundToLong().coerceAtLeast(9525L)
+                            val hEmu = (lh * syEmu).roundToLong().coerceAtLeast(9525L)
+                            val rotEmu = (layer.rotation * 60000f).roundToLong()
+                            val szHundredths = (layer.fontSize * 0.75f * abs(layer.scaleY) * 100f).roundToInt().coerceIn(600, 40000)
+                            val algn = when (layer.alignment) {
+                                TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> "ctr"
+                                TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> "r"
+                                TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL -> "just"
+                                TextAlignMode.LEFT -> "l"
+                            }
+                            val fontName = FontManager.resolveFontDisplayName(layer.fontKey).ifBlank { "Sans" }
+                            val bFlag = if (layer.isBold) "1" else "0"
+                            val iFlag = if (layer.isItalic) "1" else "0"
+                            val uAttr = if (layer.isUnderline) " u=\"sng\"" else ""
+                            val alphaPct = (effOpacity * 100000f).roundToInt().coerceIn(0, 100000)
+
+                            spTreeBody.append("      <p:sp>\n")
+                            spTreeBody.append("        <p:nvSpPr><p:cNvPr id=\"$idNow\" name=\"${xmlEscape(layer.name)}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>\n")
+                            spTreeBody.append("        <p:spPr><a:xfrm rot=\"$rotEmu\"><a:off x=\"$xEmu\" y=\"$yEmu\"/><a:ext cx=\"$wEmu\" cy=\"$hEmu\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>\n")
+                            spTreeBody.append("        <p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"/><a:lstStyle/>\n")
+                            val lines = layer.text.split('\n')
+                            for (line in lines) {
+                                spTreeBody.append("          <a:p><a:pPr algn=\"$algn\"/>")
+                                if (line.isNotEmpty()) {
+                                    spTreeBody.append("<a:r><a:rPr lang=\"en-US\" sz=\"$szHundredths\" b=\"$bFlag\" i=\"$iFlag\"$uAttr dirty=\"0\"><a:solidFill><a:srgbClr val=\"${hexRgb6(layer.color)}\"><a:alpha val=\"$alphaPct\"/></a:srgbClr></a:solidFill><a:latin typeface=\"${xmlEscape(fontName)}\"/></a:rPr><a:t>${xmlEscape(line)}</a:t></a:r>")
+                                } else {
+                                    spTreeBody.append("<a:endParaRPr lang=\"en-US\" sz=\"$szHundredths\"/>")
+                                }
+                                spTreeBody.append("</a:p>\n")
+                            }
+                            spTreeBody.append("        </p:txBody>\n")
+                            spTreeBody.append("      </p:sp>\n")
+                        }
+                        is ShapeLayer -> {
+                            val lw = (layer.width * abs(layer.scaleX)).coerceAtLeast(8f)
+                            val lh = (layer.height * abs(layer.scaleY)).coerceAtLeast(8f)
+                            val xEmu = ((layer.x - lw / 2f) * sxEmu).roundToLong()
+                            val yEmu = ((layer.y - lh / 2f) * syEmu).roundToLong()
+                            val wEmu = (lw * sxEmu).roundToLong().coerceAtLeast(9525L)
+                            val hEmu = (lh * syEmu).roundToLong().coerceAtLeast(9525L)
+                            val rotEmu = (layer.rotation * 60000f).roundToLong()
+                            val prst = pptxShapePreset(layer.shapeType)
+                            val alphaPct = (effOpacity * layer.fillOpacity * 100000f).roundToInt().coerceIn(0, 100000)
+
+                            spTreeBody.append("      <p:sp>\n")
+                            spTreeBody.append("        <p:nvSpPr><p:cNvPr id=\"$idNow\" name=\"${xmlEscape(layer.name)}\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>\n")
+                            spTreeBody.append("        <p:spPr><a:xfrm rot=\"$rotEmu\"><a:off x=\"$xEmu\" y=\"$yEmu\"/><a:ext cx=\"$wEmu\" cy=\"$hEmu\"/></a:xfrm><a:prstGeom prst=\"$prst\"><a:avLst/></a:prstGeom>")
+                            spTreeBody.append("<a:solidFill><a:srgbClr val=\"${hexRgb6(layer.fillColor)}\"><a:alpha val=\"$alphaPct\"/></a:srgbClr></a:solidFill>")
+                            if (layer.stroke.enabled && layer.stroke.width > 0f) {
+                                val lnW = (layer.stroke.width * 12700f).roundToLong().coerceAtLeast(6350L)
+                                spTreeBody.append("<a:ln w=\"$lnW\"><a:solidFill><a:srgbClr val=\"${hexRgb6(layer.stroke.color)}\"/></a:solidFill></a:ln>")
+                            } else {
+                                spTreeBody.append("<a:ln><a:noFill/></a:ln>")
+                            }
+                            spTreeBody.append("</p:spPr>\n")
+                            spTreeBody.append("      </p:sp>\n")
+                        }
+                        is ImageLayer -> {
+                            val bmp = BitmapUtils.getCachedBitmap(layer.imagePath, 1600, allowSyncDecode = true)
+                            if (bmp != null && !bmp.isRecycled) {
+                                val imgBaos = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.PNG, 100, imgBaos)
+                                val mName = "media_img_${++mediaCounter}.png"
+                                putBytesEntry("ppt/media/$mName", imgBaos.toByteArray())
+                                val rId = "rId${nextRelId++}"
+                                slideRels.append("  <Relationship Id=\"$rId\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/$mName\"/>\n")
+
+                                val lw = (layer.width * abs(layer.scaleX)).coerceAtLeast(8f)
+                                val lh = (layer.height * abs(layer.scaleY)).coerceAtLeast(8f)
+                                val xEmu = ((layer.x - lw / 2f) * sxEmu).roundToLong()
+                                val yEmu = ((layer.y - lh / 2f) * syEmu).roundToLong()
+                                val wEmu = (lw * sxEmu).roundToLong().coerceAtLeast(9525L)
+                                val hEmu = (lh * syEmu).roundToLong().coerceAtLeast(9525L)
+                                val rotEmu = (layer.rotation * 60000f).roundToLong()
+
+                                spTreeBody.append("      <p:pic>\n")
+                                spTreeBody.append("        <p:nvPicPr><p:cNvPr id=\"$idNow\" name=\"${xmlEscape(layer.name)}\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\n")
+                                spTreeBody.append("        <p:blipFill><a:blip r:embed=\"$rId\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>\n")
+                                spTreeBody.append("        <p:spPr><a:xfrm rot=\"$rotEmu\"><a:off x=\"$xEmu\" y=\"$yEmu\"/><a:ext cx=\"$wEmu\" cy=\"$hEmu\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>\n")
+                                spTreeBody.append("      </p:pic>\n")
+                            }
+                        }
+                        else -> {
+                            val rendered = renderLayerToPngBytes(pState, layer, 1400)
+                            if (rendered != null) {
+                                val mName = "media_layer_${++mediaCounter}.png"
+                                putBytesEntry("ppt/media/$mName", rendered.first)
+                                val rId = "rId${nextRelId++}"
+                                slideRels.append("  <Relationship Id=\"$rId\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/$mName\"/>\n")
+                                spTreeBody.append("      <p:pic>\n")
+                                spTreeBody.append("        <p:nvPicPr><p:cNvPr id=\"$idNow\" name=\"${xmlEscape(layer.name)}\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>\n")
+                                spTreeBody.append("        <p:blipFill><a:blip r:embed=\"$rId\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>\n")
+                                spTreeBody.append("        <p:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$slideCxEmu\" cy=\"$slideCyEmu\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr>\n")
+                                spTreeBody.append("      </p:pic>\n")
+                            }
+                        }
+                    }
+                }
+
+                slideRels.append("</Relationships>\n")
+                putTextEntry("ppt/slides/_rels/slide$slideNum.xml.rels", slideRels.toString())
+
+                val slideXml = buildString {
+                    append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+                    append("<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">\n")
+                    append("  <p:cSld>\n")
+                    append(bgXml)
+                    append("    <p:spTree>\n")
+                    append("      <p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>\n")
+                    append("      <p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>\n")
+                    append(spTreeBody)
+                    append("    </p:spTree>\n")
+                    append("  </p:cSld>\n")
+                    append("  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>\n")
+                    append("</p:sld>\n")
+                }
+                putTextEntry("ppt/slides/slide$slideNum.xml", slideXml)
+            }
+
+            putTextEntry(
+                "[Content_Types].xml",
+                buildString {
+                    append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+                    append("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n")
+                    append("  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n")
+                    append("  <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n")
+                    append("  <Default Extension=\"png\" ContentType=\"image/png\"/>\n")
+                    append("  <Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>\n")
+                    append("  <Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/>\n")
+                    append("  <Override PartName=\"/ppt/slideMasters/slideMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml\"/>\n")
+                    append("  <Override PartName=\"/ppt/slideLayouts/slideLayout1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\"/>\n")
+                    append("  <Override PartName=\"/ppt/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>\n")
+                    append(slideOverrides)
+                    append("</Types>\n")
+                }
+            )
+
+            putTextEntry(
+                "_rels/.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>
+"""
+            )
+
+            putTextEntry(
+                "ppt/_rels/presentation.xml.rels",
+                buildString {
+                    append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+                    append("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n")
+                    append("  <Relationship Id=\"rIdMaster1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>\n")
+                    append("  <Relationship Id=\"rIdTheme1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"theme/theme1.xml\"/>\n")
+                    append(presRelEntries)
+                    append("</Relationships>\n")
+                }
+            )
+
+            putTextEntry(
+                "ppt/presentation.xml",
+                buildString {
+                    append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+                    append("<p:presentation xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">\n")
+                    append("  <p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rIdMaster1\"/></p:sldMasterIdLst>\n")
+                    append("  <p:sldIdLst>\n")
+                    append(presSlideIds)
+                    append("  </p:sldIdLst>\n")
+                    append("  <p:sldSz cx=\"$slideCxEmu\" cy=\"$slideCyEmu\"/>\n")
+                    append("  <p:notesSz cx=\"6858000\" cy=\"9144000\"/>\n")
+                    append("</p:presentation>\n")
+                }
+            )
+
+            putTextEntry(
+                "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>
+</Relationships>
+"""
+            )
+
+            putTextEntry(
+                "ppt/slideMasters/slideMaster1.xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld>
+  <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+  <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
+</p:sldMaster>
+"""
+            )
+
+            putTextEntry(
+                "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+</Relationships>
+"""
+            )
+
+            putTextEntry(
+                "ppt/slideLayouts/slideLayout1.xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+</p:sldLayout>
+"""
+            )
+
+            putTextEntry(
+                "ppt/theme/theme1.xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="LumaLab Theme">
+  <a:themeElements>
+    <a:clrScheme name="LumaLab">
+      <a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="262626"/></a:dk2><a:lt2><a:srgbClr val="F4F4F5"/></a:lt2>
+      <a:accent1><a:srgbClr val="2680EB"/></a:accent1><a:accent2><a:srgbClr val="10B981"/></a:accent2>
+      <a:accent3><a:srgbClr val="F59E0B"/></a:accent3><a:accent4><a:srgbClr val="EF4444"/></a:accent4>
+      <a:accent5><a:srgbClr val="8B5CF6"/></a:accent5><a:accent6><a:srgbClr val="06B6D4"/></a:accent6>
+      <a:hlink><a:srgbClr val="2680EB"/></a:hlink><a:folHlink><a:srgbClr val="6366F1"/></a:folHlink>
+    </a:clrScheme>
+    <a:fontScheme name="LumaLab"><a:majorFont><a:latin typeface="Calibri"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>
+    <a:fmtScheme name="LumaLab"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>
+  </a:themeElements>
+</a:theme>
+"""
+            )
+        }
+        return baos.toByteArray()
+    }
+
+    fun exportProjectToDocx(
+        state: ProjectState,
+        outW: Int = state.canvasWidth,
+        outH: Int = state.canvasHeight,
+        pageIndices: List<Int>? = null
+    ): ByteArray {
+        val allPages = state.resolvedPages()
+        val indices = (pageIndices?.takeIf { it.isNotEmpty() } ?: allPages.indices.toList())
+            .filter { it in allPages.indices }
+            .ifEmpty { listOf(0) }
+
+        val firstPage = state.pageProjectState(indices.first())
+        val aspect = firstPage.canvasWidth.coerceAtLeast(1).toFloat() / firstPage.canvasHeight.coerceAtLeast(1).toFloat()
+        val pgWTwips: Int
+        val pgHTwips: Int
+        if (aspect >= 1.15f) {
+            // Landscape A4
+            pgWTwips = 16838
+            pgHTwips = (16838f / aspect).roundToInt().coerceIn(5760, 22680)
+        } else {
+            // Portrait A4
+            pgWTwips = 11906
+            pgHTwips = (11906f / aspect).roundToInt().coerceIn(5760, 22680)
+        }
+        val marTwips = 720 // 0.5 inch margin
+        val contentWidthEmu = ((pgWTwips - marTwips * 2).coerceAtLeast(1440) * 635L)
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            fun putTextEntry(path: String, content: String) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+
+            fun putBytesEntry(path: String, bytes: ByteArray) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+
+            val docRels = StringBuilder()
+            docRels.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+            docRels.append("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n")
+
+            val bodyXml = StringBuilder()
+            var imgCounter = 0
+            var docPrId = 1
+
+            fun appendImageParagraph(pngBytes: ByteArray, bmpW: Int, bmpH: Int, name: String) {
+                val imgNum = ++imgCounter
+                val rId = "rIdImg$imgNum"
+                val mName = "media/img_$imgNum.png"
+                putBytesEntry("word/$mName", pngBytes)
+                docRels.append("  <Relationship Id=\"$rId\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"$mName\"/>\n")
+
+                val cxEmu = contentWidthEmu.coerceAtMost(bmpW.toLong() * 9525L)
+                val cyEmu = ((cxEmu.toDouble() * bmpH.coerceAtLeast(1)) / bmpW.coerceAtLeast(1)).roundToLong().coerceAtLeast(9525L)
+                val pid = docPrId++
+                bodyXml.append("    <w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><wp:extent cx=\"$cxEmu\" cy=\"$cyEmu\"/><wp:docPr id=\"$pid\" name=\"${xmlEscape(name)}\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"$pid\" name=\"${xmlEscape(name)}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"$rId\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$cxEmu\" cy=\"$cyEmu\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>\n")
+            }
+
+            indices.forEachIndexed { seqIdx, pageIdx ->
+                if (seqIdx > 0) {
+                    bodyXml.append("    <w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\n")
+                }
+                val pState = state.pageProjectState(pageIdx)
+                val byId = pState.layers.associateBy { it.id }
+                val sortedLayers = pState.layers
+                    .filter { it !is GroupLayer && LayerGroupUtils.isEffectivelyVisible(it, byId) }
+                    .sortedBy { it.y }
+
+                // If page has a non-plain background or non-text layers, include a crisp page preview or individual image layers + editable text
+                val hasComplexVisualBg = pState.background is CanvasBackground.Image || pState.background is CanvasBackground.Gradient
+                if (hasComplexVisualBg && sortedLayers.none { it is ImageLayer }) {
+                    val (cwSafe, chSafe) = clampProportional(pState.canvasWidth.toFloat(), pState.canvasHeight.toFloat(), 1400)
+                    val bgBmp = Bitmap.createBitmap(cwSafe, chSafe, Bitmap.Config.ARGB_8888)
+                    try {
+                        val c = Canvas(bgBmp)
+                        c.scale(cwSafe.toFloat() / pState.canvasWidth.coerceAtLeast(1), chSafe.toFloat() / pState.canvasHeight.coerceAtLeast(1))
+                        CanvasRenderer.renderBackgroundWithEffects(c, pState, maxOf(cwSafe, chSafe), synchronous = true)
+                        val imgBaos = ByteArrayOutputStream()
+                        bgBmp.compress(Bitmap.CompressFormat.PNG, 100, imgBaos)
+                        appendImageParagraph(imgBaos.toByteArray(), cwSafe, chSafe, "Background")
+                    } finally {
+                        if (!bgBmp.isRecycled) bgBmp.recycle()
+                    }
+                }
+
+                for (layer in sortedLayers) {
+                    when (layer) {
+                        is TextLayer -> {
+                            val jc = when (layer.alignment) {
+                                TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> "center"
+                                TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> "right"
+                                TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL -> "both"
+                                TextAlignMode.LEFT -> "left"
+                            }
+                            val halfPts = (layer.fontSize * 0.75f * abs(layer.scaleY) * 2f).roundToInt().coerceIn(16, 160)
+                            val colorHex = hexRgb6(layer.color).let { hex ->
+                                if (hex == "FFFFFF" && pState.background is CanvasBackground.SolidColor && pState.background.color == Color.WHITE) "111111" else hex
+                            }
+                            val fontName = FontManager.resolveFontDisplayName(layer.fontKey).ifBlank { "Calibri" }
+                            for (line in layer.text.split('\n')) {
+                                bodyXml.append("    <w:p><w:pPr><w:jc w:val=\"$jc\"/><w:spacing w:after=\"120\"/></w:pPr>")
+                                if (line.isNotEmpty()) {
+                                    bodyXml.append("<w:r><w:rPr><w:rFonts w:ascii=\"${xmlEscape(fontName)}\" w:hAnsi=\"${xmlEscape(fontName)}\"/>")
+                                    if (layer.isBold) bodyXml.append("<w:b/>")
+                                    if (layer.isItalic) bodyXml.append("<w:i/>")
+                                    if (layer.isUnderline) bodyXml.append("<w:u w:val=\"single\"/>")
+                                    bodyXml.append("<w:color w:val=\"$colorHex\"/><w:sz w:val=\"$halfPts\"/><w:szCs w:val=\"$halfPts\"/></w:rPr>")
+                                    bodyXml.append("<w:t xml:space=\"preserve\">${xmlEscape(line)}</w:t></w:r>")
+                                }
+                                bodyXml.append("</w:p>\n")
+                            }
+                        }
+                        is ImageLayer -> {
+                            val bmp = BitmapUtils.getCachedBitmap(layer.imagePath, 1400, allowSyncDecode = true)
+                            if (bmp != null && !bmp.isRecycled) {
+                                val imgBaos = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.PNG, 100, imgBaos)
+                                appendImageParagraph(imgBaos.toByteArray(), bmp.width, bmp.height, layer.name)
+                            }
+                        }
+                        else -> {
+                            val rendered = renderLayerToPngBytes(pState, layer, 1200)
+                            if (rendered != null) {
+                                appendImageParagraph(rendered.first, rendered.second, rendered.third, layer.name)
+                            }
+                        }
+                    }
+                }
+            }
+
+            docRels.append("</Relationships>\n")
+            putTextEntry("word/_rels/document.xml.rels", docRels.toString())
+
+            putTextEntry(
+                "[Content_Types].xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="jpg" ContentType="image/jpeg"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>
+"""
+            )
+
+            putTextEntry(
+                "_rels/.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>
+"""
+            )
+
+            putTextEntry(
+                "word/document.xml",
+                buildString {
+                    append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+                    append("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\n")
+                    append("  <w:body>\n")
+                    append(bodyXml)
+                    append("    <w:sectPr><w:pgSz w:w=\"$pgWTwips\" w:h=\"$pgHTwips\"/><w:pgMar w:top=\"$marTwips\" w:right=\"$marTwips\" w:bottom=\"$marTwips\" w:left=\"$marTwips\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>\n")
+                    append("  </w:body>\n")
+                    append("</w:document>\n")
+                }
+            )
         }
         return baos.toByteArray()
     }

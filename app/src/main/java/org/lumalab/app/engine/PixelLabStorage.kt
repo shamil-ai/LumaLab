@@ -63,6 +63,15 @@ object PixelLabStorage {
     val LUMALAB_ZIP_DIR: File
         get() = File(LUMALAB_EXPORTS_DIR, "ZIP")
 
+    val LUMALAB_PPTX_DIR: File
+        get() = File(LUMALAB_EXPORTS_DIR, "PPTX")
+
+    val LUMALAB_DOCX_DIR: File
+        get() = File(LUMALAB_EXPORTS_DIR, "DOCX")
+
+    val DOWNLOADS_LUMALAB_DIR: File
+        get() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "LumaLab")
+
     val LUMALAB_FONTS_DIR: File
         get() = File(LUMALAB_ROOT_DIR, "fonts")
 
@@ -91,6 +100,8 @@ object PixelLabStorage {
     val CACHE_DIR: File get() = LUMALAB_CACHE_DIR
 
     fun exportDirForFormat(format: ExportFormat): File = when (format) {
+        ExportFormat.LLP -> DOWNLOADS_LUMALAB_DIR
+        ExportFormat.LUMA -> DOWNLOADS_LUMALAB_DIR
         ExportFormat.PLP -> LUMALAB_PLP_DIR
         ExportFormat.PST -> LUMALAB_TEXT_STYLES_DIR
         ExportFormat.PNG -> File(LUMALAB_EXPORTS_DIR, "PNG")
@@ -102,6 +113,8 @@ object PixelLabStorage {
         ExportFormat.SVG -> LUMALAB_SVG_DIR
         ExportFormat.PDF, ExportFormat.CMYK_PDF -> LUMALAB_PDF_DIR
         ExportFormat.EPS -> LUMALAB_EPS_DIR
+        ExportFormat.PPTX -> LUMALAB_PPTX_DIR
+        ExportFormat.DOCX -> LUMALAB_DOCX_DIR
         ExportFormat.ZIP -> LUMALAB_ZIP_DIR
         else -> File(LUMALAB_EXPORTS_DIR, format.extension.uppercase())
     }

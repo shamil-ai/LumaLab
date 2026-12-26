@@ -66,10 +66,11 @@ fun TopGlassBar(
     onAddShape: () -> Unit,
     onAddImage: () -> Unit,
     onAddDraw: () -> Unit,
+    onImportFile: () -> Unit = {},
     currentProjectName: String? = null,
     onSaveCurrentProject: () -> Unit = {},
     onSaveProject: () -> Unit,
-    onSaveAsPsd: () -> Unit = {},
+    onSaveAsLlp: () -> Unit = {},
     onExportImage: () -> Unit,
     onShare: () -> Unit,
     onOpenQuotes: () -> Unit,
@@ -155,6 +156,17 @@ fun TopGlassBar(
                     FlatMenuRow("From Gallery", R.drawable.pl_controls_gallery) { showAddMenu = false; onAddImage() }
                     FlatMenuRow("Draw", R.drawable.pl_controls_draw) { showAddMenu = false; onAddDraw() }
                     FlatHDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Import File", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(".llp, .plp, .pptx, .docx, .pdf, .psd, .svg...", color = Color(0xFFA1A1AA), fontSize = 10.sp)
+                            }
+                        },
+                        leadingIcon = { Icon(LumaLabIcons.FolderIcon, null, tint = Color.White, modifier = Modifier.size(17.dp)) },
+                        onClick = { showAddMenu = false; onImportFile() }
+                    )
+                    FlatHDivider()
                     FlatMenuRow("Quotes", R.drawable.pl_controls_quote) { showAddMenu = false; onOpenQuotes() }
                 }
             }
@@ -191,7 +203,19 @@ fun TopGlassBar(
                     FlatHDivider()
                     FlatMenuRow("Save as project", R.drawable.pl_action_save) { showSaveMenu = false; onSaveProject() }
                     FlatMenuRow("Save as image", R.drawable.pl_controls_gallery) { showSaveMenu = false; onExportImage() }
-                    FlatMenuRow("Save as PSD", R.drawable.pl_actions_layers) { showSaveMenu = false; onSaveAsPsd() }
+                    FlatHDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Save as .llp", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Save & share LumaLab project (.llp)", color = Color(0xFFA1A1AA), fontSize = 11.sp, maxLines = 1)
+                            }
+                        },
+                        leadingIcon = {
+                            PixelLabIcon(R.drawable.pl_ic_share, "Save as .llp", Color.White, Modifier.size(18.dp))
+                        },
+                        onClick = { showSaveMenu = false; onSaveAsLlp() }
+                    )
                 }
             }
 
@@ -341,7 +365,7 @@ fun TopGlassBar(
                         showMoreMenu = false; onRecoverAutosave()
                     }
                     FlatHDivider()
-                    CompactOverflowRow("Open Project (.plp / .psd / .ai / .svg)", vectorIcon = LumaLabIcons.FolderIcon) {
+                    CompactOverflowRow("Open / Import File", vectorIcon = LumaLabIcons.FolderIcon) {
                         showMoreMenu = false; onOpenStorageImporter()
                     }
                     FlatHDivider()

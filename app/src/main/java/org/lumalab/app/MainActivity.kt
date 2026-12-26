@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -494,6 +495,15 @@ fun LumaLabScreen(
         }
     }
 
+    var pendingSafLlpName by remember { mutableStateOf("LumaLab_Project") }
+    val llpSafLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            vm.saveProjectAsLlpToUri(uri, pendingSafLlpName)
+        }
+    }
+
     LaunchedEffect(hasFirstCanvasRendered) {
         if (!hasFirstCanvasRendered) return@LaunchedEffect
         if (PixelLabStorage.hasAllFilesAccess(context)) {
@@ -836,6 +846,7 @@ fun LumaLabScreen(
                             replaceLayerId = null
                             galleryLayerPicker.launch("image/*")
                         },
+                        onImportFile = { plpImportPicker.launch(arrayOf("*/*")) },
                         onShare = { triggerShare() },
                         onUseGalleryBg = { bgGalleryPicker.launch("image/*") },
                         onUseCameraBg = {
@@ -1104,6 +1115,19 @@ fun LumaLabScreen(
         val fontKeyNow = selText?.fontKey ?: selInShape?.fontKey ?: "system:sans-bold"
         val fontSpansNow = selText?.fontSpans ?: selInShape?.fontSpans ?: emptyList()
         val sampleTextNow = selText?.text ?: selInShape?.text ?: "Sample Text"
+        val alignModeNow = selText?.alignment ?: selInShape?.alignment ?: TextAlignMode.LEFT
+        val dirModeNow = selText?.textDirection ?: selInShape?.textDirection ?: TextDirectionMode.AUTO
+        val previewAlignNow = when (alignModeNow) {
+            TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> TextAlign.Center
+            TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> TextAlign.Right
+            TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL -> TextAlign.Justify
+            TextAlignMode.LEFT -> TextAlign.Left
+        }
+        val previewDirNow = when (dirModeNow) {
+            TextDirectionMode.LTR -> TextDirection.Ltr
+            TextDirectionMode.RTL -> TextDirection.Rtl
+            TextDirectionMode.AUTO -> TextDirection.Content
+        }
         FontPickerDialog(
             bundledFonts = ui.bundledFonts,
             userCustomFonts = ui.userCustomFonts,
@@ -1111,6 +1135,8 @@ fun LumaLabScreen(
             selectedFontKey = fontKeyNow,
             initialFontSpans = fontSpansNow,
             sampleText = sampleTextNow,
+            previewTextAlign = previewAlignNow,
+            previewTextDirection = previewDirNow,
             isScanningFonts = ui.isScanningFonts,
             scannedFontCount = ui.scannedFontCount,
             hasAllFilesAccess = ui.hasAllFilesAccessForFonts,
@@ -1260,7 +1286,7 @@ fun LumaLabScreen(
                     }
                 }
             },
-            onImportExternal = { vm.setDialogFlags(showStorageImportDialog = true) },
+            onImportExternal = { plpImportPicker.launch(arrayOf("*/*")) },
             onDismiss = { if (!ui.isOpeningProject) vm.setDialogFlags(showProjectBrowserDialog = false) }
         )
     }
@@ -1347,6 +1373,14 @@ fun LumaLabScreen(
         project = project,
         activeProSuiteDialog = activeProSuiteDialog,
         onDismissProSuite = { activeProSuiteDialog = ProSuiteDialogType.NONE },
+        onLaunchSaveLlpSaf = { rawName ->
+            val safe = rawName.trim().ifBlank { project.projectName.ifBlank { "LumaLab_Project" } }
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .removeSuffix(".llp")
+                .ifBlank { "LumaLab_Project" }
+            pendingSafLlpName = safe
+            llpSafLauncher.launch("$safe.llp")
+        },
         crashMessage = crashMessage,
         onDismissCrash = onDismissCrash
     )
@@ -1493,6 +1527,7 @@ private fun LumaLabExportAndErrorDialogs(
     project: ProjectState,
     activeProSuiteDialog: ProSuiteDialogType,
     onDismissProSuite: () -> Unit,
+    onLaunchSaveLlpSaf: (String) -> Unit,
     crashMessage: String?,
     onDismissCrash: () -> Unit
 ) {
@@ -1504,6 +1539,35 @@ private fun LumaLabExportAndErrorDialogs(
             initialName = project.projectName,
             onDismiss = { vm.setDialogFlags(showSaveProjectDialog = false) },
             onConfirm = { vm.saveProject(it) }
+        )
+    }
+
+    if (ui.showSaveLlpDialog) {
+        SaveLlpDialog(
+            initialName = project.projectName,
+            onDismiss = { vm.setDialogFlags(showSaveLlpDialog = false) },
+            onSaveToDownloads = { rawName ->
+                LumaAnalytics.trackEvent("export_llp", "downloads")
+                vm.saveProjectAsLlp(rawName)
+            },
+            onSaveViaSaf = { rawName ->
+                vm.setDialogFlags(showSaveLlpDialog = false)
+                onLaunchSaveLlpSaf(rawName)
+            },
+            onShareLlp = { rawName ->
+                LumaAnalytics.trackEvent("share_llp", "share")
+                vm.shareProjectAsLlp(rawName) { intent ->
+                    if (intent != null) {
+                        val chooser = Intent.createChooser(intent, "Share LumaLab Project (.llp)").apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching { context.startActivity(chooser) }
+                            .onFailure { vm.showMessage("No app available to share .llp") }
+                    } else {
+                        vm.showMessage("Could not package .llp bundle")
+                    }
+                }
+            }
         )
     }
 
@@ -1565,7 +1629,7 @@ private fun LumaLabExportAndErrorDialogs(
             pageCount = project.resolvedPages().size,
             isBusy = ui.isBusy,
             onDismiss = { vm.setDialogFlags(showExportSheet = false) },
-            onShare = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode, targetPdfBytes, bleedMarks ->
+            onShare = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode, targetPdfBytes, bleedMarks, quality, transparentBg ->
                 vm.setDialogFlags(showExportSheet = false)
                 scope.launch {
                     val intent = ExportManager.shareExportedProject(
@@ -1582,7 +1646,9 @@ private fun LumaLabExportAndErrorDialogs(
                             outlineText = outlineText,
                             colorMode = colorMode,
                             targetPdfBytes = targetPdfBytes,
-                            showBleedCropMarks = bleedMarks
+                            showBleedCropMarks = bleedMarks,
+                            quality = quality,
+                            transparentBg = transparentBg
                         )
                     )
                     if (intent != null) {
@@ -1592,7 +1658,7 @@ private fun LumaLabExportAndErrorDialogs(
                     }
                 }
             },
-            onExport = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode, targetPdfBytes, bleedMarks ->
+            onExport = { fmt, w, h, name, scopeMode, range, outlineText, dpi, colorMode, targetPdfBytes, bleedMarks, quality, transparentBg ->
                 LumaAnalytics.trackEvent("export_image", "${fmt.label} ${w}x${h} ($scopeMode)")
                 vm.exportProject(
                     fmt, w, h, name, scopeMode, range,
@@ -1600,7 +1666,9 @@ private fun LumaLabExportAndErrorDialogs(
                     dpi = dpi,
                     colorMode = colorMode,
                     targetPdfBytes = targetPdfBytes,
-                    showBleedCropMarks = bleedMarks
+                    showBleedCropMarks = bleedMarks,
+                    quality = quality,
+                    transparentBg = transparentBg
                 )
             }
         )
@@ -1902,6 +1970,7 @@ private fun LumaTopBarHost(
     updateCheckInFlight: Boolean,
     updateCheckStatusText: String,
     onAddImage: () -> Unit,
+    onImportFile: () -> Unit,
     onShare: () -> Unit,
     onUseGalleryBg: () -> Unit,
     onUseCameraBg: () -> Unit,
@@ -1944,10 +2013,11 @@ private fun LumaTopBarHost(
         },
         onAddImage = onAddImage,
         onAddDraw = { vm.enterDrawMode() },
+        onImportFile = onImportFile,
         currentProjectName = ui.currentProjectDisplayName,
         onSaveCurrentProject = { vm.saveCurrentProjectInPlace() },
         onSaveProject = { vm.setDialogFlags(showSaveProjectDialog = true) },
-        onSaveAsPsd = { vm.saveCurrentProjectAsPsd() },
+        onSaveAsLlp = { vm.setDialogFlags(showSaveLlpDialog = true) },
         onExportImage = { vm.setDialogFlags(showExportSheet = true) },
         onShare = onShare,
         onOpenQuotes = { vm.setDialogFlags(showQuoteDialog = true) },

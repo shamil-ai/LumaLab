@@ -48,12 +48,14 @@ fun ExportBottomSheet(
     pageCount: Int = 1,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onShare: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean) -> Unit,
-    onExport: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean) -> Unit
+    onShare: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean, Int, Boolean) -> Unit,
+    onExport: (ExportFormat, Int, Int, String, ExportPageScope, String, Boolean, Int, String, Long?, Boolean, Int, Boolean) -> Unit
 ) {
     var selectedCategory by remember { mutableStateOf(ExportCategory.IMAGE) }
     var selectedFormat by remember { mutableStateOf(ExportFormat.PNG) }
     var selectedQuality by remember { mutableStateOf(ExportQuality.HIGH) }
+    var compressionQuality by remember { mutableIntStateOf(95) }
+    var transparentBg by remember { mutableStateOf(false) }
     var outlineText by remember { mutableStateOf(true) }
     var dpi by remember { mutableIntStateOf(300) }
     var colorMode by remember { mutableStateOf("RGB") }
@@ -226,12 +228,76 @@ fun ExportBottomSheet(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = ".${fmt.label}",
+                                        text = if (fmt == ExportFormat.PNG) ".PNG (Transparent)" else ".${fmt.label}",
                                         color = Color.White,
                                         fontSize = 12.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    // Prominent Export Document / Design quick selector (.llp, .psd, .pdf, .svg, .pptx, .docx)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Export Document / Design", color = LumaColors.TextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        val docDesignFormats = listOf(
+                            ExportFormat.LLP,
+                            ExportFormat.PSD,
+                            ExportFormat.PDF,
+                            ExportFormat.SVG,
+                            ExportFormat.PPTX,
+                            ExportFormat.DOCX
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            docDesignFormats.forEach { fmt ->
+                                val active = selectedFormat == fmt
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (active) Color(0xFF262626) else Color(0xFF141414))
+                                        .border(1.dp, if (active) Color.White else Color(0xFF333333), RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            selectedCategory = fmt.category
+                                            selectedFormat = fmt
+                                            colorMode = "RGB"
+                                            if (selectedQuality != ExportQuality.CUSTOM) {
+                                                applyQuality(selectedQuality, 8192)
+                                            }
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = ".${fmt.label}",
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedFormat == ExportFormat.PNG || selectedFormat == ExportFormat.WEBP) {
+                        PixelLabToggleRow("Transparent Background", transparentBg) {
+                            transparentBg = it
+                        }
+                    }
+
+                    if (selectedFormat == ExportFormat.JPEG || selectedFormat == ExportFormat.WEBP) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            PixelLabSlider(
+                                label = "${selectedFormat.label} Quality ($compressionQuality%)",
+                                value = compressionQuality.toFloat(),
+                                valueRange = 10f..100f,
+                                displayValue = "$compressionQuality%",
+                                allowUnboundedInput = false
+                            ) {
+                                compressionQuality = it.roundToInt().coerceIn(10, 100)
                             }
                         }
                     }
@@ -275,7 +341,7 @@ fun ExportBottomSheet(
                     }
 
                     // Quality / Resolution presets
-                    if (selectedFormat != ExportFormat.PLP) {
+                    if (selectedFormat !in listOf(ExportFormat.LLP, ExportFormat.LUMA, ExportFormat.PLP, ExportFormat.PST)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -503,7 +569,7 @@ fun ExportBottomSheet(
                             .background(Color(0xFF262626))
                             .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
                             .clickable(enabled = !isBusy) {
-                                onExport(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode, pdfSizeTarget.maxBytes, showBleedCropMarks)
+                                onExport(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode, pdfSizeTarget.maxBytes, showBleedCropMarks, compressionQuality, transparentBg)
                             },
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
@@ -525,7 +591,7 @@ fun ExportBottomSheet(
                             .background(LumaColors.SubtleBox)
                             .border(1.dp, LumaColors.Divider, RoundedCornerShape(6.dp))
                             .clickable(enabled = !isBusy) {
-                                onShare(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode, pdfSizeTarget.maxBytes, showBleedCropMarks)
+                                onShare(selectedFormat, resolvedW, resolvedH, resolvedName, pageScope, customRange, outlineText, dpi, effectiveColorMode, pdfSizeTarget.maxBytes, showBleedCropMarks, compressionQuality, transparentBg)
                             },
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically

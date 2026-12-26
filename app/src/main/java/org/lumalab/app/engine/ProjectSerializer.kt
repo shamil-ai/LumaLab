@@ -564,11 +564,269 @@ object ProjectSerializer {
         outZip
     }
 
+    fun writeLlpZipFromState(state: ProjectState, outZip: File, context: Context): Boolean {
+        val synced = state.withSyncedActivePage()
+        val uid = java.util.UUID.randomUUID().toString()
+        val tmpRootDir = File(context.cacheDir, "llp_stage_$uid").apply { mkdirs() }
+        val tmpAssetsDir = File(tmpRootDir, "assets").apply { mkdirs() }
+        val tmpFontsDir = File(tmpRootDir, "fonts").apply { mkdirs() }
+        val previewTmp = File(context.cacheDir, "llp_preview_$uid.png")
+        return try {
+            outZip.parentFile?.mkdirs()
+            val bundledState = bundleProjectMediaIntoDir(context, synced, tmpAssetsDir, "assets")
+            val fontMetaArr = JSONArray()
+            val fontRemap = HashMap<String, String>()
+            val usedFontKeys = LinkedHashSet<String>()
+
+            fun collectFontsFromLayers(layers: List<CanvasLayer>) {
+                for (l in layers) {
+                    when (l) {
+                        is TextLayer -> {
+                            if (l.fontKey.isNotBlank()) usedFontKeys.add(l.fontKey)
+                            l.fontSpans.forEach { if (it.fontKey.isNotBlank()) usedFontKeys.add(it.fontKey) }
+                        }
+                        is BezierLayer -> {
+                            if (l.pathFontKey.isNotBlank()) usedFontKeys.add(l.pathFontKey)
+                            if (l.inShapeText.fontKey.isNotBlank()) usedFontKeys.add(l.inShapeText.fontKey)
+                        }
+                        is ShapeLayer -> if (l.inShapeText.fontKey.isNotBlank()) usedFontKeys.add(l.inShapeText.fontKey)
+                        is ImageLayer -> if (l.inShapeText.fontKey.isNotBlank()) usedFontKeys.add(l.inShapeText.fontKey)
+                        is DrawingLayer -> if (l.inShapeText.fontKey.isNotBlank()) usedFontKeys.add(l.inShapeText.fontKey)
+                        is ArrowLayer -> if (l.inShapeText.fontKey.isNotBlank()) usedFontKeys.add(l.inShapeText.fontKey)
+                        is VectorLayer -> if (l.inShapeText.fontKey.isNotBlank()) usedFontKeys.add(l.inShapeText.fontKey)
+                        is GroupLayer -> Unit
+                    }
+                }
+            }
+            collectFontsFromLayers(bundledState.layers)
+            bundledState.pages.forEach { collectFontsFromLayers(it.layers) }
+
+            for (fk in usedFontKeys) {
+                val metaObj = JSONObject().apply {
+                    put("fontKey", fk)
+                    put("displayName", FontManager.resolveFontDisplayName(fk))
+                    put("isCustom", fk.startsWith("file:"))
+                }
+                if (fk.startsWith("file:")) {
+                    val srcFont = File(fk.removePrefix("file:"))
+                    if (srcFont.exists() && srcFont.isFile && srcFont.length() in 128L..(12L * 1024L * 1024L)) {
+                        val safeName = srcFont.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val dst = File(tmpFontsDir, safeName)
+                        runCatching {
+                            srcFont.copyTo(dst, overwrite = true)
+                            val relFont = "fonts/$safeName"
+                            metaObj.put("bundledPath", relFont)
+                            fontRemap[fk] = relFont
+                        }
+                    }
+                }
+                fontMetaArr.put(metaObj)
+            }
+
+            fun remapFontKeysInLayers(layers: List<CanvasLayer>): List<CanvasLayer> =
+                if (fontRemap.isEmpty()) layers else layers.map { l ->
+                    when (l) {
+                        is TextLayer -> l.copy(
+                            fontKey = fontRemap[l.fontKey] ?: l.fontKey,
+                            fontSpans = l.fontSpans.map { sp -> sp.copy(fontKey = fontRemap[sp.fontKey] ?: sp.fontKey) }
+                        )
+                        is BezierLayer -> l.copy(
+                            pathFontKey = fontRemap[l.pathFontKey] ?: l.pathFontKey,
+                            inShapeText = l.inShapeText.copy(fontKey = fontRemap[l.inShapeText.fontKey] ?: l.inShapeText.fontKey)
+                        )
+                        is ShapeLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = fontRemap[l.inShapeText.fontKey] ?: l.inShapeText.fontKey))
+                        is ImageLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = fontRemap[l.inShapeText.fontKey] ?: l.inShapeText.fontKey))
+                        is DrawingLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = fontRemap[l.inShapeText.fontKey] ?: l.inShapeText.fontKey))
+                        is ArrowLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = fontRemap[l.inShapeText.fontKey] ?: l.inShapeText.fontKey))
+                        is VectorLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = fontRemap[l.inShapeText.fontKey] ?: l.inShapeText.fontKey))
+                        is GroupLayer -> l
+                    }
+                }
+
+            val finalBundleState = bundledState.copy(
+                layers = remapFontKeysInLayers(bundledState.layers),
+                pages = bundledState.pages.map { p -> p.copy(layers = remapFontKeysInLayers(p.layers)) }
+            )
+            val projectJson = toJson(finalBundleState).apply {
+                put("format", "llp")
+                put("appVersion", org.lumalab.app.BuildConfig.VERSION_NAME)
+                put("fontMetadata", fontMetaArr)
+            }
+            renderProjectPreviewPng(synced, previewTmp)
+
+            java.util.zip.ZipOutputStream(outZip.outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("project.json"))
+                zos.write(projectJson.toString(2).toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                if (previewTmp.exists() && previewTmp.length() > 0L) {
+                    zos.putNextEntry(java.util.zip.ZipEntry("preview.png"))
+                    previewTmp.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+
+                tmpAssetsDir.listFiles()?.forEach { af ->
+                    if (af.isFile) {
+                        zos.putNextEntry(java.util.zip.ZipEntry("assets/${af.name}"))
+                        af.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+
+                tmpFontsDir.listFiles()?.forEach { ff ->
+                    if (ff.isFile) {
+                        zos.putNextEntry(java.util.zip.ZipEntry("fonts/${ff.name}"))
+                        ff.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+            }
+            outZip.exists() && outZip.length() > 0L
+        } catch (_: Throwable) {
+            outZip.delete()
+            false
+        } finally {
+            tmpRootDir.deleteRecursively()
+            previewTmp.delete()
+        }
+    }
+
+    internal fun renderProjectPreviewPng(state: ProjectState, outFile: File) {
+        runCatching {
+            val scale = minOf(512f / state.canvasWidth.coerceAtLeast(1), 512f / state.canvasHeight.coerceAtLeast(1))
+            val tw = (state.canvasWidth * scale).roundToInt().coerceIn(64, 512)
+            val th = (state.canvasHeight * scale).roundToInt().coerceIn(64, 512)
+            val bmp = BitmapUtils.safeCreateBitmap(tw, th)
+            val c = Canvas(bmp)
+            c.scale(tw.toFloat() / state.canvasWidth.coerceAtLeast(1), th.toFloat() / state.canvasHeight.coerceAtLeast(1))
+            CanvasRenderer.renderProject(c, state, 512, synchronous = true)
+            outFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
+
+    suspend fun parseLlpOrLumaFileToState(
+        context: Context,
+        file: File,
+        displayName: String? = null
+    ): ProjectState? = withContext(Dispatchers.IO) {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return@withContext null
+        val head = ByteArray(4)
+        val n = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
+        val isZip = n >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()
+        if (!isZip) {
+            if (file.length() > 64L * 1024L * 1024L) return@withContext null
+            return@withContext parseLlpOrLumaBytesToState(context, file.readBytes(), displayName ?: file.name)
+        }
+        val uid = java.util.UUID.randomUUID().toString().take(12)
+        val persistentAssetsDir = File(File(context.filesDir, "project_assets"), "llp_$uid").apply { mkdirs() }
+        val fontsDir = File(context.filesDir, "fonts").apply { mkdirs() }
+        val extractedImages = HashMap<String, String>()
+        val extractedFonts = HashMap<String, String>()
+        var projectJsonObj: JSONObject? = null
+        try {
+            java.util.zip.ZipFile(file).use { zf ->
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory || entry.size > 32L * 1024L * 1024L) continue
+                    val eName = entry.name.trimStart('/')
+                    val base = eName.substringAfterLast('/')
+                    when {
+                        eName.equals("project.json", true) || eName.equals("lumalab.json", true) ||
+                            eName.equals("lumalab_ext.json", true) || eName.endsWith(".luma", true) ||
+                            eName.endsWith(".lb", true) || eName.endsWith(".lumalab", true) -> {
+                            val txt = zf.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                                .trim().removePrefix("\uFEFF")
+                            val j = runCatching { JSONObject(txt) }.getOrNull()
+                            if (j != null && (j.has("layers") || j.has("pages"))) {
+                                if (projectJsonObj == null || eName.equals("project.json", true)) {
+                                    projectJsonObj = j
+                                }
+                            }
+                        }
+                        eName.startsWith("fonts/", true) || base.endsWith(".ttf", true) || base.endsWith(".otf", true) -> {
+                            val data = zf.getInputStream(entry).use { it.readBytes() }
+                            val outFont = File(fontsDir, base)
+                            if (!outFont.exists() || outFont.length() == 0L) outFont.writeBytes(data)
+                            extractedFonts[eName] = "file:${outFont.absolutePath}"
+                            extractedFonts[base] = "file:${outFont.absolutePath}"
+                        }
+                        eName.equals("preview.png", true) || eName.equals("thumb", true) -> Unit
+                        eName.startsWith("assets/", true) || eName.startsWith("res/", true) -> {
+                            val data = zf.getInputStream(entry).use { it.readBytes() }
+                            val outImg = File(persistentAssetsDir, base)
+                            outImg.writeBytes(data)
+                            extractedImages[eName] = outImg.absolutePath
+                            extractedImages[base] = outImg.absolutePath
+                        }
+                    }
+                }
+            }
+            val json = projectJsonObj ?: return@withContext null
+            val fontMetaArr = json.optJSONArray("fontMetadata")
+            if (fontMetaArr != null) {
+                for (i in 0 until fontMetaArr.length()) {
+                    val mo = fontMetaArr.optJSONObject(i) ?: continue
+                    val origKey = mo.optString("fontKey")
+                    val bundled = mo.optString("bundledPath")
+                    val disp = mo.optString("displayName")
+                    if (origKey.isNotBlank() && !extractedFonts.containsKey(origKey)) {
+                        val mappedBundled = bundled.takeIf { it.isNotBlank() }?.let { extractedFonts[it] ?: extractedFonts[it.substringAfterLast('/')] }
+                        if (mappedBundled != null) {
+                            extractedFonts[origKey] = mappedBundled
+                        } else if (origKey.startsWith("file:") && !File(origKey.removePrefix("file:")).exists()) {
+                            FontManager.resolveFontKeyFuzzy(context, disp.ifBlank { origKey })?.let {
+                                extractedFonts[origKey] = it
+                            }
+                        }
+                    }
+                }
+            }
+            val parsed = fromJson(json)
+            val remapped = remapExtractedPaths(parsed, extractedImages, extractedFonts)
+            val cleanName = remapped.projectName.ifBlank {
+                (displayName ?: file.name).substringBeforeLast('.')
+            }
+            remapped.copy(projectName = cleanName)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    suspend fun parseLlpOrLumaBytesToState(
+        context: Context,
+        rawBytes: ByteArray,
+        displayName: String?
+    ): ProjectState? {
+        val rawText = runCatching { rawBytes.toString(Charsets.UTF_8).trim().removePrefix("\uFEFF") }.getOrNull()
+        if (!rawText.isNullOrEmpty() && rawText.startsWith("{")) {
+            val j = runCatching { JSONObject(rawText) }.getOrNull()
+            if (j != null && (j.has("layers") || j.has("canvasWidth") || j.has("pages"))) {
+                return runCatching { fromJson(j) }.getOrNull()
+            }
+        }
+        val tmp = File(context.cacheDir, "llp_read_${java.util.UUID.randomUUID()}.llp")
+        return try {
+            tmp.writeBytes(rawBytes)
+            parseLlpOrLumaFileToState(context, tmp, displayName)
+        } finally {
+            tmp.delete()
+        }
+    }
+
     suspend fun parseProjectFromFile(context: Context, file: File): ProjectState? =
         withContext(Dispatchers.IO) {
             try {
                 if (!file.exists()) return@withContext null
                 if (file.isDirectory) {
+                    val projFile = File(file, "project.json").takeIf { it.exists() }
+                    if (projFile != null) {
+                        val st = runCatching { fromJson(JSONObject(projFile.readText())) }.getOrNull()
+                        if (st != null) return@withContext mapProjectMediaPaths(st) { p ->
+                            resolveMediaPathMultiStrategy(context, p, listOf(file))
+                        }.copy(projectName = st.projectName.ifBlank { file.name })
+                    }
                     val extFile = File(file, "lumalab_ext.json")
                     if (extFile.exists()) {
                         val st = runCatching { fromJson(JSONObject(extFile.readText())) }.getOrNull()
@@ -598,18 +856,12 @@ object ProjectSerializer {
                     val name = state.projectName.ifBlank { presetDir?.name ?: "Imported" }
                     return@withContext state.copy(projectName = name)
                 }
-                val importerParsed = PsdAiImporter.importFromFile(context, file, file.name)
-                if (importerParsed != null) {
-                    val name = importerParsed.projectName.ifBlank { file.nameWithoutExtension.ifBlank { "Imported Project" } }
-                    return@withContext importerParsed.copy(projectName = name)
+                val udiRes = UniversalDocumentImporter.importResultFromFile(context, file, file.name)
+                if (udiRes.state != null) {
+                    val name = udiRes.state.projectName.ifBlank { file.nameWithoutExtension.ifBlank { "Imported Project" } }
+                    return@withContext udiRes.state.copy(projectName = name)
                 }
-                if (file.length() > 64L * 1024L * 1024L) {
-                    PsdAiImporter.lastImportDiagnostic = "File too large to load into memory (${file.length() / (1024 * 1024)} MB)"
-                    return@withContext null
-                }
-                val parsedPlp = parsePlpBytesToState(context, file.readBytes(), file.name, file.parentFile) ?: return@withContext null
-                val cleanName = file.nameWithoutExtension.ifBlank { parsedPlp.projectName }
-                parsedPlp.copy(projectName = cleanName)
+                null
             } catch (t: Throwable) {
                 PsdAiImporter.lastImportDiagnostic = t.message ?: t::class.java.simpleName
                 null
@@ -618,42 +870,7 @@ object ProjectSerializer {
 
     suspend fun parseProjectFromUri(context: Context, uri: android.net.Uri, displayName: String?): ProjectState? =
         withContext(Dispatchers.IO) {
-            val rawLower = (displayName ?: uri.lastPathSegment ?: "").lowercase()
-            val guessedExt = when {
-                rawLower.endsWith(".psb") -> "psb"
-                rawLower.endsWith(".psd") -> "psd"
-                rawLower.endsWith(".ai") -> "ai"
-                rawLower.endsWith(".svg") -> "svg"
-                rawLower.endsWith(".eps") -> "eps"
-                rawLower.endsWith(".plp") -> "plp"
-                rawLower.endsWith(".pst") -> "pst"
-                rawLower.endsWith(".lb") || rawLower.endsWith(".lumalab") || rawLower.endsWith(".luma") -> "lumalab"
-                else -> "tmp"
-            }
-            val tempFile = File(context.cacheDir, "uri_import_${java.util.UUID.randomUUID()}.$guessedExt")
-            try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    tempFile.outputStream().use { output -> input.copyTo(output) }
-                } ?: return@withContext null
-                if (!tempFile.exists() || tempFile.length() <= 0L) return@withContext null
-
-                val effectiveName = displayName?.takeIf { it.isNotBlank() }
-                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                    ?: "Imported_Project"
-
-                val parsedMulti = PsdAiImporter.importFromFile(context, tempFile, effectiveName)
-                if (parsedMulti != null) {
-                    val finalName = parsedMulti.projectName.ifBlank { effectiveName.substringBeforeLast('.') }
-                    return@withContext parsedMulti.copy(projectName = finalName)
-                }
-                val parsedPlp = parsePlpBytesToState(context, tempFile.readBytes(), effectiveName, null) ?: return@withContext null
-                val cleanName = effectiveName.substringBeforeLast('.').ifBlank { parsedPlp.projectName }
-                parsedPlp.copy(projectName = cleanName)
-            } catch (_: Throwable) {
-                null
-            } finally {
-                tempFile.delete()
-            }
+            UniversalDocumentImporter.importFromUri(context, uri, displayName)
         }
 
     suspend fun importProjectFromFile(context: Context, file: File): String? =
@@ -900,7 +1117,15 @@ object ProjectSerializer {
                         sized.copy(height = CanvasRenderer.measureTextLayerHeight(sized))
                     } else updated
                 }
-                is BezierLayer -> l.copy(pathFontKey = lookupFont(l.pathFontKey))
+                is BezierLayer -> l.copy(
+                    pathFontKey = lookupFont(l.pathFontKey),
+                    inShapeText = l.inShapeText.copy(fontKey = lookupFont(l.inShapeText.fontKey))
+                )
+                is ShapeLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = lookupFont(l.inShapeText.fontKey)))
+                is ImageLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = lookupFont(l.inShapeText.fontKey)))
+                is DrawingLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = lookupFont(l.inShapeText.fontKey)))
+                is ArrowLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = lookupFont(l.inShapeText.fontKey)))
+                is VectorLayer -> l.copy(inShapeText = l.inShapeText.copy(fontKey = lookupFont(l.inShapeText.fontKey)))
                 else -> l
             }
         }

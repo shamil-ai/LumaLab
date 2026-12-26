@@ -255,7 +255,7 @@ fun MyProjectsScreen(
                         modifier = Modifier.weight(1f)
                     )
 
-                    // PLP / + Import button
+                    // Import File (*/*) button
                     Row(
                         modifier = Modifier
                             .height(32.dp)
@@ -267,8 +267,8 @@ fun MyProjectsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Default.Add, "Import PLP", tint = Color.White, modifier = Modifier.size(14.dp))
-                        Text("PLP", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.Add, "Import File", tint = Color.White, modifier = Modifier.size(14.dp))
+                        Text("Import File", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
 
                     // Sort button
@@ -562,7 +562,7 @@ fun MyProjectsScreen(
                             fontSize = 13.sp
                         )
                         Text(
-                            text = "Tap + PLP to import .plp / .psd / .ai / .svg files",
+                            text = "Tap + Import File to open .llp / .plp / .pptx / .docx / .pdf / .psd / .svg",
                             color = LumaColors.TextSecondary,
                             fontSize = 11.sp,
                             textAlign = TextAlign.Center
@@ -729,7 +729,8 @@ fun MyProjectsScreen(
                     }
                     FlatHDivider()
                     val projectFormats = listOf(
-                        ExportFormat.PLP, ExportFormat.PSD, ExportFormat.AI,
+                        ExportFormat.LLP, ExportFormat.PLP, ExportFormat.PSD,
+                        ExportFormat.PPTX, ExportFormat.DOCX, ExportFormat.AI,
                         ExportFormat.EPS, ExportFormat.SVG, ExportFormat.PDF, ExportFormat.ZIP
                     )
                     val imageFormats = listOf(
@@ -745,8 +746,8 @@ fun MyProjectsScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (fmt == ExportFormat.PLP) Color(0xFF262626) else Color(0xFF1A1A1A))
-                                    .border(1.dp, if (fmt == ExportFormat.PLP) Color.White else Color(0xFF333333), RoundedCornerShape(8.dp))
+                                    .background(if (fmt == ExportFormat.LLP) Color(0xFF262626) else Color(0xFF1A1A1A))
+                                    .border(1.dp, if (fmt == ExportFormat.LLP) Color.White else Color(0xFF333333), RoundedCornerShape(8.dp))
                                     .clickable {
                                         val fn = meta.fileName
                                         pendingShare = null

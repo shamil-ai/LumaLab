@@ -86,6 +86,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -306,6 +307,149 @@ private sealed interface FontListItem {
  * - Full-width stacked thin-bordered rows (#262626) rendering each font's name in its own Typeface with category headers
  * - Fixed bottom bar: CANCEL (left half) | OK (right half)
  */
+@Stable
+private class FontPreviewSelectionState(
+    initialBaseKey: String,
+    initialSpans: List<TextFontSpan>,
+    initialHighlightedKey: String,
+    val textLength: Int
+) {
+    var selStart by mutableIntStateOf(0)
+    var selEnd by mutableIntStateOf(textLength)
+    var workingBaseFontKey by mutableStateOf(initialBaseKey)
+    var workingSpans by mutableStateOf(initialSpans)
+    var highlightedKey by mutableStateOf(initialHighlightedKey)
+}
+
+@Composable
+private fun FontDialogPreviewSection(
+    previewStr: String,
+    previewTextAlign: TextAlign,
+    previewTextDirection: TextDirection,
+    state: FontPreviewSelectionState
+) {
+    val textLen = previewStr.length.coerceAtLeast(1)
+    val safeS = state.selStart.coerceIn(0, (textLen - 1).coerceAtLeast(0))
+    val safeE = state.selEnd.coerceIn(safeS, textLen).coerceAtLeast((safeS + 1).coerceAtMost(textLen))
+    val isPartial = safeS > 0 || safeE < textLen
+
+    val activePreviewKeys = remember(state.workingBaseFontKey, state.workingSpans, state.highlightedKey) {
+        buildList {
+            add(state.workingBaseFontKey)
+            add(state.highlightedKey)
+            state.workingSpans.forEach { add(it.fontKey) }
+        }.distinct()
+    }
+    val loadedTypefaces by produceState<Map<String, Typeface>>(
+        initialValue = buildMap {
+            for (k in activePreviewKeys) {
+                FontManager.getCachedBaseTypefaceOrNull(k)?.let { put(k, it) }
+            }
+        },
+        key1 = activePreviewKeys
+    ) {
+        val next = HashMap<String, Typeface>(activePreviewKeys.size)
+        for (k in activePreviewKeys) {
+            next[k] = FontManager.getCachedBaseTypefaceOrNull(k) ?: FontManager.loadTypefaceAsync(k)
+        }
+        value = next
+    }
+    val loadedFontFamilies = remember(loadedTypefaces) {
+        loadedTypefaces.mapValues { (_, tf) -> FontFamily(tf) }
+    }
+    val basePreviewFamily = loadedFontFamilies[state.workingBaseFontKey] ?: FontFamily.Default
+    val spanPreviewFamilies = remember(state.workingSpans, loadedFontFamilies) {
+        state.workingSpans.mapNotNull { sp ->
+            loadedFontFamilies[sp.fontKey]?.let { ff -> Triple(sp.start, sp.end, ff) }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(LumaColors.PureBlack)
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val selectionLabel = if (isPartial) {
+                val snippet = previewStr.substring(safeS, safeE).replace('\n', ' ')
+                "Selection (${safeS + 1}..$safeE / $textLen): \"$snippet\""
+            } else {
+                "Selection: All ($textLen)"
+            }
+            Text(
+                text = selectionLabel,
+                color = if (isPartial) Color.White else LumaColors.TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (state.workingSpans.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xFF1A1A1A))
+                            .border(1.dp, Color(0xFF333333), RoundedCornerShape(4.dp))
+                            .clickable {
+                                state.workingSpans = emptyList()
+                                state.selStart = 0
+                                state.selEnd = textLen
+                                state.highlightedKey = state.workingBaseFontKey
+                            }
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text("Reset", color = LumaColors.TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isPartial) Color(0xFF262626) else Color(0xFF141414))
+                        .border(1.dp, if (isPartial) Color.White else Color(0xFF333333), RoundedCornerShape(4.dp))
+                        .clickable {
+                            state.selStart = 0
+                            state.selEnd = textLen
+                            state.highlightedKey = state.workingBaseFontKey
+                        }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("All", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        MultiLineTextRangeSelector(
+            text = previewStr,
+            startIndex = safeS,
+            endIndex = safeE,
+            fontSize = 15.sp,
+            fontFamily = basePreviewFamily,
+            spanFontFamilies = spanPreviewFamilies,
+            textAlign = previewTextAlign,
+            textDirection = previewTextDirection,
+            maxPreviewHeight = 116.dp,
+            onRangeChange = { s, e ->
+                state.selStart = s
+                state.selEnd = e
+                val spanKey = TextFontSpanUtils.fontKeyAtIndex(state.workingBaseFontKey, state.workingSpans, s)
+                if (state.highlightedKey != spanKey) {
+                    state.highlightedKey = spanKey
+                }
+            }
+        )
+    }
+}
+
 @Composable
 fun FontPickerDialog(
     bundledFonts: List<FontEntry>,
@@ -314,6 +458,8 @@ fun FontPickerDialog(
     selectedFontKey: String,
     initialFontSpans: List<TextFontSpan> = emptyList(),
     sampleText: String,
+    previewTextAlign: TextAlign = TextAlign.Start,
+    previewTextDirection: TextDirection = TextDirection.Content,
     isScanningFonts: Boolean = false,
     scannedFontCount: Int = 0,
     hasAllFilesAccess: Boolean = true,
@@ -338,9 +484,6 @@ fun FontPickerDialog(
         fontFavPrefs.edit().putString("fav_font_keys", next.joinToString("|")).apply()
     }
     var query by remember { mutableStateOf("") }
-    var workingBaseFontKey by remember(selectedFontKey) { mutableStateOf(selectedFontKey) }
-    var workingSpans by remember(selectedFontKey, initialFontSpans) { mutableStateOf(initialFontSpans) }
-    var highlightedKey by remember(selectedFontKey) { mutableStateOf(selectedFontKey) }
     var localRecentKeys by remember(recentKeys) { mutableStateOf(recentKeys.distinct()) }
 
     LaunchedEffect(Unit) {
@@ -373,32 +516,13 @@ fun FontPickerDialog(
 
     val previewStr = remember(sampleText) { sampleText.ifBlank { "New Text" } }
     val textLen = previewStr.length.coerceAtLeast(1)
-    var selStart by remember(previewStr) { mutableIntStateOf(0) }
-    var selEnd by remember(previewStr) { mutableIntStateOf(textLen) }
-
-    val activePreviewKeys = remember(workingBaseFontKey, workingSpans, highlightedKey) {
-        buildList {
-            add(workingBaseFontKey)
-            add(highlightedKey)
-            workingSpans.forEach { add(it.fontKey) }
-        }.distinct()
-    }
-    val loadedTypefaces by produceState<Map<String, Typeface>>(
-        initialValue = buildMap {
-            for (k in activePreviewKeys) {
-                FontManager.getCachedBaseTypefaceOrNull(k)?.let { put(k, it) }
-            }
-        },
-        key1 = activePreviewKeys
-    ) {
-        val next = HashMap<String, Typeface>(activePreviewKeys.size)
-        for (k in activePreviewKeys) {
-            next[k] = FontManager.getCachedBaseTypefaceOrNull(k) ?: FontManager.loadTypefaceAsync(k)
-        }
-        value = next
-    }
-    val loadedFontFamilies = remember(loadedTypefaces) {
-        loadedTypefaces.mapValues { (_, tf) -> FontFamily(tf) }
+    val previewState = remember(selectedFontKey, initialFontSpans, previewStr) {
+        FontPreviewSelectionState(
+            initialBaseKey = selectedFontKey,
+            initialSpans = initialFontSpans,
+            initialHighlightedKey = selectedFontKey,
+            textLength = textLen
+        )
     }
 
     val allLookup = remember(bundledFonts, userCustomFonts) {
@@ -426,8 +550,8 @@ fun FontPickerDialog(
     }
 
     LaunchedEffect(resolvedInitialKey) {
-        if (highlightedKey == selectedFontKey && resolvedInitialKey != selectedFontKey) {
-            highlightedKey = resolvedInitialKey
+        if (previewState.highlightedKey == selectedFontKey && resolvedInitialKey != selectedFontKey) {
+            previewState.highlightedKey = resolvedInitialKey
         }
     }
 
@@ -505,7 +629,7 @@ fun FontPickerDialog(
     LaunchedEffect(tabIndex, activeLang, activeStyle, query, resolvedInitialKey, listItems.size) {
         if (listItems.isNotEmpty()) {
             val selIdx = if (query.isBlank() && activeLang == "All" && activeStyle == "All") {
-                listItems.indexOfFirst { it is FontListItem.Row && it.entry.key == highlightedKey }
+                listItems.indexOfFirst { it is FontListItem.Row && it.entry.key == previewState.highlightedKey }
             } else -1
             if (selIdx >= 0) {
                 listState.scrollToItem((selIdx - 2).coerceAtLeast(0))
@@ -514,10 +638,6 @@ fun FontPickerDialog(
             }
         }
     }
-
-    val safeS = selStart.coerceIn(0, (textLen - 1).coerceAtLeast(0))
-    val safeE = selEnd.coerceIn(safeS, textLen).coerceAtLeast((safeS + 1).coerceAtMost(textLen))
-    val isPartial = safeS > 0 || safeE < textLen
 
     LumaFullScreenScaffoldOverlay(
         onBack = onDismiss,
@@ -532,59 +652,12 @@ fun FontPickerDialog(
                 Spacer(modifier = Modifier.height(4.dp))
                 PixelLabRedCapHeader("Font Dialog")
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(LumaColors.PureBlack)
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    val basePreviewFamily = loadedFontFamilies[workingBaseFontKey] ?: FontFamily.Default
-                    val spanPreviewFamilies = remember(workingSpans, loadedFontFamilies) {
-                        workingSpans.mapNotNull { sp ->
-                            loadedFontFamilies[sp.fontKey]?.let { ff -> Triple(sp.start, sp.end, ff) }
-                        }
-                    }
-                    CharacterAnchoredTextSelection(
-                        text = previewStr,
-                        startIndex = safeS,
-                        endIndex = safeE,
-                        fontSize = 20.sp,
-                        fontFamily = basePreviewFamily,
-                        spanFontFamilies = spanPreviewFamilies,
-                        onRangeChange = { s, e ->
-                            selStart = s
-                            selEnd = e
-                            highlightedKey = TextFontSpanUtils.fontKeyAtIndex(workingBaseFontKey, workingSpans, s)
-                        }
-                    )
-
-                    if (isPartial) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Selection: \"${previewStr.substring(safeS, safeE)}\"",
-                                color = LumaColors.AccentBlue,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "Select All",
-                                color = LumaColors.TextSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clickable { selStart = 0; selEnd = textLen }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
+                FontDialogPreviewSection(
+                    previewStr = previewStr,
+                    previewTextAlign = previewTextAlign,
+                    previewTextDirection = previewTextDirection,
+                    state = previewState
+                )
 
                 FlatHDivider()
 
@@ -666,15 +739,17 @@ fun FontPickerDialog(
                             .weight(1f)
                             .fillMaxHeight()
                             .clickable {
-                                val keysToRecord = (listOf(workingBaseFontKey) + workingSpans.map { it.fontKey }).distinct()
+                                val keysToRecord = (listOf(previewState.workingBaseFontKey) + previewState.workingSpans.map { it.fontKey }).distinct()
                                 keysToRecord.forEach { k ->
                                     FontManager.recordRecentFont(context, k)
                                     onFontUsed?.invoke(k)
                                 }
+                                val curS = previewState.selStart.coerceIn(0, (textLen - 1).coerceAtLeast(0))
+                                val curE = previewState.selEnd.coerceIn(curS, textLen).coerceAtLeast((curS + 1).coerceAtMost(textLen))
                                 if (onConfirmFonts != null) {
-                                    onConfirmFonts(workingBaseFontKey, workingSpans)
+                                    onConfirmFonts(previewState.workingBaseFontKey, previewState.workingSpans)
                                 } else {
-                                    onSelectFont(highlightedKey, safeS, safeE)
+                                    onSelectFont(previewState.highlightedKey, curS, curE)
                                 }
                             },
                         contentAlignment = Alignment.Center
@@ -932,24 +1007,29 @@ fun FontPickerDialog(
                                 )
                             }
                             is FontListItem.Row -> {
+                                val isRowSelected by remember(item.entry.key, previewState) {
+                                    derivedStateOf { item.entry.key == previewState.highlightedKey }
+                                }
                                 Box(modifier = Modifier.fillMaxWidth()) {
 
                                 FontPickerRow(
                                     entry = item.entry,
-                                    isSelected = item.entry.key == highlightedKey,
+                                    isSelected = isRowSelected,
                                     onHighlight = {
                                         val tappedKey = item.entry.key
-                                        highlightedKey = tappedKey
+                                        previewState.highlightedKey = tappedKey
+                                        val curS = previewState.selStart.coerceIn(0, (textLen - 1).coerceAtLeast(0))
+                                        val curE = previewState.selEnd.coerceIn(curS, textLen).coerceAtLeast((curS + 1).coerceAtMost(textLen))
                                         val (nextBase, nextSpans) = TextFontSpanUtils.applyFontToRange(
-                                            baseFontKey = workingBaseFontKey,
-                                            existingSpans = workingSpans,
+                                            baseFontKey = previewState.workingBaseFontKey,
+                                            existingSpans = previewState.workingSpans,
                                             newFontKey = tappedKey,
-                                            selStart = safeS,
-                                            selEnd = safeE,
+                                            selStart = curS,
+                                            selEnd = curE,
                                             textLength = previewStr.length
                                         )
-                                        workingBaseFontKey = nextBase
-                                        workingSpans = nextSpans
+                                        previewState.workingBaseFontKey = nextBase
+                                        previewState.workingSpans = nextSpans
                                         FontManager.recordRecentFont(context, tappedKey)
                                         localRecentKeys = FontManager.getRecentFontKeys(context)
                                         onFontUsed?.invoke(tappedKey)
@@ -3461,7 +3541,17 @@ fun StorageFilePickerDialog(
                     val matchesName = searchQuery.isBlank() || f.name.contains(searchQuery, ignoreCase = true)
                     if (f.isDirectory) matchesName
                     else {
-                        matchesName && (low.endsWith(".lb") || low.endsWith(".luma") || low.endsWith(".plp") || low.endsWith(".psd") || low.endsWith(".psb") || low.endsWith(".ai") || low.endsWith(".svg") || low.endsWith(".eps") || low.endsWith(".lumalab") || low.endsWith(".plab") || low == "lumalab_ext.json")
+                        matchesName && (
+                            low.endsWith(".llp") || low.endsWith(".luma") || low.endsWith(".lb") || low.endsWith(".lumalab") ||
+                            low.endsWith(".plp") || low.endsWith(".plab") || low.endsWith(".pst") ||
+                            low.endsWith(".pptx") || low.endsWith(".ppsx") || low.endsWith(".potx") || low.endsWith(".odp") ||
+                            low.endsWith(".docx") || low.endsWith(".rtf") || low.endsWith(".txt") ||
+                            low.endsWith(".pdf") || low.endsWith(".psd") || low.endsWith(".psb") ||
+                            low.endsWith(".ai") || low.endsWith(".svg") || low.endsWith(".eps") || low.endsWith(".cdr") ||
+                            low.endsWith(".heic") || low.endsWith(".heif") || low.endsWith(".tiff") || low.endsWith(".tif") ||
+                            low.endsWith(".webp") || low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") ||
+                            low == "lumalab_ext.json" || low == "project.json"
+                        )
                     }
                 }
                 filtered.sortedWith(compareBy<java.io.File>({ !it.isDirectory }, { it.name.lowercase() }))
@@ -3485,7 +3575,7 @@ fun StorageFilePickerDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(LumaLabIcons.FolderIcon, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Text("Import .LB / .PLP / .PSD / .PSB / .AI / .SVG / .EPS", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("Import File (.llp / .plp / .pptx / .docx / .pdf / .psd / .svg...)", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         PixelLabFlatButton("System Picker", false, icon = LumaLabIcons.FolderIcon) {
@@ -3595,7 +3685,7 @@ fun StorageFilePickerDialog(
             if (entries.isEmpty()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("No .lb / .plp / .psd / .psb / .ai / .svg / .eps files visible here.", color = LumaColors.TextMuted, fontSize = 12.sp)
+                        Text("No supported design or document files visible here.", color = LumaColors.TextMuted, fontSize = 12.sp)
                         PixelLabFlatButton("Browse with System Picker", true, icon = LumaLabIcons.FolderIcon) {
                             onLaunchSystemPicker()
                         }
@@ -4468,6 +4558,117 @@ fun SaveProjectDialog(
                     PixelLabUnderlinedField(value = name, onValueChange = { name = it }, label = "Project Name")
                 }
                 PixelLabDialogActions(cancelLabel = "CANCEL", okLabel = "SAVE", onCancel = onDismiss, onOk = { onConfirm(name) })
+            }
+        }
+    }
+}
+
+@Composable
+fun SaveLlpDialog(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onSaveToDownloads: (String) -> Unit,
+    onSaveViaSaf: (String) -> Unit,
+    onShareLlp: (String) -> Unit
+) {
+    var name by remember(initialName) {
+        mutableStateOf(initialName.trim().ifBlank { "LumaLab_Project" }.removeSuffix(".llp"))
+    }
+
+    RootFullScreenOverlay(onBack = onDismiss, confirmOnBack = true) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000))
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelLabDialogBox(modifier = Modifier.heightIn(max = 560.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Save as .llp", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Portable LumaLab bundle with all images, backgrounds & fonts",
+                        color = LumaColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                FlatHDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PixelLabUnderlinedField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = "File Name (.llp)"
+                    )
+                    Text(
+                        text = "Saves as ${name.trim().ifBlank { "LumaLab_Project" }.removeSuffix(".llp")}.llp into Downloads/LumaLab/ or any folder via SAF.",
+                        color = LumaColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF262626))
+                                .border(1.dp, Color(0xFF737373), RoundedCornerShape(6.dp))
+                                .clickable { onSaveToDownloads(name) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("SAVE TO DOWNLOADS", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(84.dp)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFF1A1A1A))
+                                .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(6.dp))
+                                .clickable { onSaveViaSaf(name) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("SAF...", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF262626))
+                            .border(1.dp, Color.White, RoundedCornerShape(6.dp))
+                            .clickable { onShareLlp(name) },
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Share, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("SHARE .LLP (WhatsApp / Drive / Telegram)", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                FlatHDivider()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .background(LumaColors.PureBlack)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("CANCEL", color = LumaColors.TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

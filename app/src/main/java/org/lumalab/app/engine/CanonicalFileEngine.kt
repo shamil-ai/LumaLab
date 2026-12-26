@@ -80,7 +80,9 @@ data class ExportOptions(
     val outlineText: Boolean = true,
     val colorMode: String = "RGB",
     val targetPdfBytes: Long? = null,
-    val showBleedCropMarks: Boolean = false
+    val showBleedCropMarks: Boolean = false,
+    val quality: Int = 95,
+    val transparentBg: Boolean = false
 )
 
 data class PreservedRawBlock(
@@ -244,7 +246,9 @@ object CanonicalFileEngine {
                         raf.readFully(fullHead)
                         String(fullHead, Charsets.UTF_8).contains("<svg", ignoreCase = true)
                     }
-                    ExportFormat.PLP, ExportFormat.PST, ExportFormat.ZIP -> head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()
+                    ExportFormat.LLP, ExportFormat.PLP, ExportFormat.PST, ExportFormat.ZIP,
+                    ExportFormat.PPTX, ExportFormat.DOCX -> head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()
+                    ExportFormat.LUMA -> (head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()) || ascii.trimStart().startsWith("{")
                     ExportFormat.PNG -> head[0] == 0x89.toByte() && head[1] == 0x50.toByte() && head[2] == 0x4E.toByte() && head[3] == 0x47.toByte()
                     ExportFormat.JPEG -> head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() && head[2] == 0xFF.toByte()
                     else -> file.length() > 16L

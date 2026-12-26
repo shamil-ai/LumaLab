@@ -2445,8 +2445,12 @@ enum class ExportFormat(
     EPS("EPS", "eps", "application/postscript", ExportCategory.VECTOR_PRINT),
     AI("AI", "ai", "application/postscript", ExportCategory.VECTOR_PRINT),
 
+    LLP("LLP", "llp", "application/octet-stream", ExportCategory.PROJECT_LAYERS),
+    LUMA("LUMA", "luma", "application/octet-stream", ExportCategory.PROJECT_LAYERS),
     PSD("PSD", "psd", "image/vnd.adobe.photoshop", ExportCategory.PROJECT_LAYERS),
     PSB("PSB", "psb", "image/vnd.adobe.psb", ExportCategory.PROJECT_LAYERS),
+    PPTX("PPTX", "pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", ExportCategory.PROJECT_LAYERS),
+    DOCX("DOCX", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ExportCategory.PROJECT_LAYERS),
     PLP("PLP", "plp", "application/zip", ExportCategory.PROJECT_LAYERS),
     PST("PST", "pst", "application/zip", ExportCategory.PROJECT_LAYERS),
     ZIP("ZIP", "zip", "application/zip", ExportCategory.PROJECT_LAYERS)

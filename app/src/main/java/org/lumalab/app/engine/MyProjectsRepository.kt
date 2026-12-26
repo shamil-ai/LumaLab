@@ -421,7 +421,7 @@ object MyProjectsRepository {
                 val lower = file.name.lowercase()
                 if (isJunkOrApkName(lower)) return
                 val isPlp = lower.endsWith(".plp")
-                val isLumalab = lower.endsWith(".lb") || lower.endsWith(".lumalab") || lower.endsWith(".luma")
+                val isLumalab = lower.endsWith(".llp") || lower.endsWith(".lb") || lower.endsWith(".lumalab") || lower.endsWith(".luma")
                 val isPsd = lower.endsWith(".psd") || lower.endsWith(".psb")
                 val isAi = lower.endsWith(".ai") || lower.endsWith(".eps")
                 val isSvg = lower.endsWith(".svg")
@@ -478,7 +478,7 @@ object MyProjectsRepository {
                             }
                         } else if (entry.isFile) {
                             val lower = entry.name.lowercase()
-                            if (lower.endsWith(".plp") || (includeLumalabFiles && (lower.endsWith(".lb") || lower.endsWith(".lumalab") || lower.endsWith(".luma") || lower.endsWith(".psd") || lower.endsWith(".psb") || lower.endsWith(".ai") || lower.endsWith(".eps") || lower.endsWith(".svg")))) {
+                            if (lower.endsWith(".plp") || (includeLumalabFiles && (lower.endsWith(".llp") || lower.endsWith(".lb") || lower.endsWith(".lumalab") || lower.endsWith(".luma") || lower.endsWith(".psd") || lower.endsWith(".psb") || lower.endsWith(".ai") || lower.endsWith(".eps") || lower.endsWith(".svg")))) {
                                 addPresetFile(entry, source)
                             }
                         }
@@ -507,6 +507,7 @@ object MyProjectsRepository {
             PixelLabStorage.LUMALAB_PRESETS_DIR,
             PixelLabStorage.LUMALAB_PLP_DIR,
             PixelLabStorage.LUMALAB_PLP_LEGACY_DIR,
+            PixelLabStorage.DOWNLOADS_LUMALAB_DIR,
             File(extRoot, "LumaLab/presets"),
             File(extRoot, "LumaLab/plp"),
             File(extRoot, "LumaLab/PLP"),
@@ -697,7 +698,17 @@ object MyProjectsRepository {
             if (meta.fileName.startsWith(PRESET_LUMALAB_PREFIX) || meta.fileName.startsWith(PRESET_DIR_PREFIX)) {
                 coroutineContext.ensureActive()
                 val rawPath = meta.sourcePath ?: meta.path
-                val sidecarThumb = File(rawPath).let { f ->
+                val rawFile = File(rawPath)
+                if (rawFile.isFile && rawFile.name.endsWith(".llp", true)) {
+                    val extracted = extractThumbFromPlp(rawFile, cachedDiskFile, missingMarkerFile)
+                    coroutineContext.ensureActive()
+                    val bmp = extracted?.let { decodeThumbFast(it.absolutePath, 96) }
+                    if (bmp != null && !bmp.isRecycled) {
+                        projectThumbnailCache.put(cacheKey, bmp.asImageBitmap())
+                        return@withContext bmp
+                    }
+                }
+                val sidecarThumb = rawFile.let { f ->
                     if (f.isFile) File(f.parentFile, "${f.nameWithoutExtension}.thumb.png").takeIf { it.exists() && it.length() > 0L }
                     else null
                 }
@@ -974,7 +985,9 @@ object MyProjectsRepository {
                     val entry = entries.nextElement()
                     if (entry.isDirectory) continue
                     val n = entry.name.trimStart('/').lowercase()
-                    if (n == "thumb" || n.endsWith("/thumb") || n == "thumb.png" || n == "thumb.jpg") {
+                    if (n == "thumb" || n.endsWith("/thumb") || n == "thumb.png" || n == "thumb.jpg" ||
+                        n == "preview.png" || n == "preview.jpg"
+                    ) {
                         val tmp = File(outThumb.parentFile, "${outThumb.name}.tmp")
                         zf.getInputStream(entry).use { ins ->
                             tmp.outputStream().use { outs -> ins.copyTo(outs) }
@@ -1321,6 +1334,17 @@ object MyProjectsRepository {
                 invalidateThumbForPath(newFile.absolutePath)
         parsedPresetCache.evictAll()
                 "$PRESET_PLP_PREFIX${newFile.absolutePath}"
+            }
+            fileKey.startsWith(PRESET_LUMALAB_PREFIX) -> {
+                val lumFile = File(fileKey.removePrefix(PRESET_LUMALAB_PREFIX))
+                if (!lumFile.exists()) return@withContext null
+                val ext = lumFile.extension.ifBlank { "llp" }
+                val newFile = File(lumFile.parentFile ?: PixelLabStorage.DOWNLOADS_LUMALAB_DIR, "$safeFolder.$ext")
+                if (newFile.exists() || !lumFile.renameTo(newFile)) return@withContext null
+                invalidateThumbForPath(lumFile.absolutePath)
+                invalidateThumbForPath(newFile.absolutePath)
+                parsedPresetCache.evictAll()
+                "$PRESET_LUMALAB_PREFIX${newFile.absolutePath}"
             }
             else -> null
         }

@@ -72,20 +72,40 @@
                 <data android:scheme="file" />
                 <data android:scheme="content" />
                 <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\.llp" />
+                <data android:pathPattern=".*\..*\.llp" />
+                <data android:pathPattern=".*\.luma" />
+                <data android:pathPattern=".*\..*\.luma" />
                 <data android:pathPattern=".*\.lb" />
                 <data android:pathPattern=".*\..*\.lb" />
+                <data android:pathPattern=".*\.pptx" />
+                <data android:pathPattern=".*\..*\.pptx" />
+                <data android:pathPattern=".*\.ppsx" />
+                <data android:pathPattern=".*\..*\.ppsx" />
+                <data android:pathPattern=".*\.potx" />
+                <data android:pathPattern=".*\..*\.potx" />
+                <data android:pathPattern=".*\.odp" />
+                <data android:pathPattern=".*\..*\.odp" />
+                <data android:pathPattern=".*\.docx" />
+                <data android:pathPattern=".*\..*\.docx" />
                 <data android:pathPattern=".*\.psd" />
                 <data android:pathPattern=".*\..*\.psd" />
                 <data android:pathPattern=".*\.psb" />
                 <data android:pathPattern=".*\..*\.psb" />
                 <data android:pathPattern=".*\.ai" />
                 <data android:pathPattern=".*\..*\.ai" />
+                <data android:pathPattern=".*\.cdr" />
+                <data android:pathPattern=".*\..*\.cdr" />
                 <data android:pathPattern=".*\.eps" />
                 <data android:pathPattern=".*\..*\.eps" />
                 <data android:pathPattern=".*\.svg" />
                 <data android:pathPattern=".*\..*\.svg" />
                 <data android:pathPattern=".*\.pdf" />
                 <data android:pathPattern=".*\..*\.pdf" />
+                <data android:pathPattern=".*\.rtf" />
+                <data android:pathPattern=".*\..*\.rtf" />
+                <data android:pathPattern=".*\.txt" />
+                <data android:pathPattern=".*\..*\.txt" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -99,6 +119,19 @@
                 <data android:mimeType="application/illustrator" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.slideshow" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.template" />
+                <data android:mimeType="application/vnd.oasis.opendocument.presentation" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/rtf" />
+                <data android:mimeType="text/rtf" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/cdr" />
+                <data android:mimeType="application/x-cdr" />
+                <data android:mimeType="image/heic" />
+                <data android:mimeType="image/heif" />
+                <data android:mimeType="image/tiff" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

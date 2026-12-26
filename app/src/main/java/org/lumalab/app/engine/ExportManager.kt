@@ -243,6 +243,37 @@ object ExportManager {
                     if (pageIndices.size == 1) lastRes
                     else ExportResult(true, "${PixelLabStorage.exportDirForFormat(format).absolutePath}/${baseName}_Artboard_1..${pageIndices.size}.${format.extension}")
                 }
+                ExportFormat.LLP, ExportFormat.LUMA -> {
+                    onProgress("Packaging .${format.extension} bundle...", 0.45f)
+                    val tmpOut = File(context.cacheDir, "$baseName.${System.nanoTime()}.${format.extension}.tmp")
+                    try {
+                        val ok = ProjectSerializer.writeLlpZipFromState(state, tmpOut, context) &&
+                            CanonicalFileEngine.validateExportedFile(tmpOut, format)
+                        if (!ok) {
+                            return@withContext ExportResult(false, "", "Failed writing .${format.extension} bundle")
+                        }
+                        onProgress("Saving to Downloads/LumaLab/...", 0.85f)
+                        saveBytesExport(context, tmpOut.readBytes(), "$baseName.${format.extension}", format, isMedia = false)
+                    } finally {
+                        tmpOut.delete()
+                    }
+                }
+                ExportFormat.PPTX -> {
+                    onProgress("Building PowerPoint slides (.pptx)...", 0.45f)
+                    val pptxBytes = withContext(Dispatchers.Default) {
+                        UniversalExporters.exportProjectToPptx(state, outW, outH, pageIndices)
+                    }
+                    onProgress("Saving .pptx atomically...", 0.88f)
+                    saveBytesExport(context, pptxBytes, "$baseName.pptx", format, isMedia = false)
+                }
+                ExportFormat.DOCX -> {
+                    onProgress("Building Word document (.docx)...", 0.45f)
+                    val docxBytes = withContext(Dispatchers.Default) {
+                        UniversalExporters.exportProjectToDocx(state, outW, outH, pageIndices)
+                    }
+                    onProgress("Saving .docx atomically...", 0.88f)
+                    saveBytesExport(context, docxBytes, "$baseName.docx", format, isMedia = false)
+                }
                 ExportFormat.PLP -> {
                     onProgress("Packaging .PLP archive...", 0.45f)
                     val plpDir = if (PixelLabStorage.ensureLumaLabDirs(context)) {
@@ -323,7 +354,10 @@ object ExportManager {
                     }
                     if (pageIndices.size == 1) {
                         onProgress("Rendering $resLabel (${outW}×${outH})...", 0.35f)
-                        val pageState = state.pageProjectState(pageIndices.first())
+                        val rawPageState = state.pageProjectState(pageIndices.first())
+                        val pageState = if (options.transparentBg && preserveAlpha) {
+                            rawPageState.copy(background = CanvasBackground.Transparent)
+                        } else rawPageState
                         val bmp = renderScaledBitmap(pageState, outW, outH, preserveAlpha)
                         try {
                             onProgress("Saving ${format.label} atomically...", 0.85f)
@@ -335,7 +369,10 @@ object ExportManager {
                         var lastRes = ExportResult(true, PixelLabStorage.LUMALAB_ROOT_DIR.absolutePath)
                         for ((seq, pageIdx) in pageIndices.withIndex()) {
                             onProgress("Exporting $resLabel page ${seq + 1}/${pageIndices.size}", (seq + 1f) / pageIndices.size)
-                            val pageState = state.pageProjectState(pageIdx)
+                            val rawPageState = state.pageProjectState(pageIdx)
+                            val pageState = if (options.transparentBg && preserveAlpha) {
+                                rawPageState.copy(background = CanvasBackground.Transparent)
+                            } else rawPageState
                             val bmp = renderScaledBitmap(pageState, outW, outH, preserveAlpha)
                             try {
                                 val pageFileName = "${baseName}_${pageIdx + 1}.${format.extension}"
@@ -469,6 +506,27 @@ object ExportManager {
                     mime = "application/pdf"
                     generatedFiles.add(outFile)
                 }
+                ExportFormat.LLP, ExportFormat.LUMA -> {
+                    val outFile = File(exportsDir, "$base.${format.extension}")
+                    if (!ProjectSerializer.writeLlpZipFromState(state, outFile, context)) return@withContext null
+                    generatedFiles.add(outFile)
+                }
+                ExportFormat.PPTX -> {
+                    val outFile = File(exportsDir, "$base.pptx")
+                    val bytes = withContext(Dispatchers.Default) {
+                        UniversalExporters.exportProjectToPptx(state, dims.first, dims.second, pageIndices)
+                    }
+                    outFile.writeBytes(bytes)
+                    generatedFiles.add(outFile)
+                }
+                ExportFormat.DOCX -> {
+                    val outFile = File(exportsDir, "$base.docx")
+                    val bytes = withContext(Dispatchers.Default) {
+                        UniversalExporters.exportProjectToDocx(state, dims.first, dims.second, pageIndices)
+                    }
+                    outFile.writeBytes(bytes)
+                    generatedFiles.add(outFile)
+                }
                 ExportFormat.PLP -> {
                     val outFile = File(exportsDir, "$base.plp")
                     if (!ProjectSerializer.writePlpZipFromState(state, outFile, context)) return@withContext null
@@ -501,7 +559,10 @@ object ExportManager {
                                 outFile.writeBytes(UniversalExporters.exportProjectToLayerZip(pState, dims.first, dims.second))
                             }
                             else -> {
-                                val bmp = renderScaledBitmap(pState, dims.first, dims.second, preserveAlpha = format != ExportFormat.JPEG && !(format == ExportFormat.TIFF && isCmykMode))
+                                val targetPageState = if (options.transparentBg && format != ExportFormat.JPEG) {
+                                    pState.copy(background = CanvasBackground.Transparent)
+                                } else pState
+                                val bmp = renderScaledBitmap(targetPageState, dims.first, dims.second, preserveAlpha = format != ExportFormat.JPEG && !(format == ExportFormat.TIFF && isCmykMode))
                                 try {
                                     val (bytes, actualMime) = encodeRasterBitmap(bmp, format, options)
                                     mime = actualMime
@@ -884,14 +945,15 @@ object ExportManager {
                     ExportFormat.PNG -> Bitmap.CompressFormat.PNG
                     ExportFormat.JPEG -> Bitmap.CompressFormat.JPEG
                     ExportFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        Bitmap.CompressFormat.WEBP_LOSSLESS
+                        if (options.quality >= 100) Bitmap.CompressFormat.WEBP_LOSSLESS
+                        else Bitmap.CompressFormat.WEBP_LOSSY
                     } else {
                         @Suppress("DEPRECATION")
                         Bitmap.CompressFormat.WEBP
                     }
                     else -> Bitmap.CompressFormat.PNG
                 }
-                val quality = 100
+                val quality = options.quality.coerceIn(10, 100)
                 val baos = java.io.ByteArrayOutputStream()
                 if (!bitmap.compress(compressFormat, quality, baos)) {
                     throw IllegalStateException("Bitmap compression failed")
@@ -958,18 +1020,22 @@ object ExportManager {
             }
         }
         val isImageFormat = format.category == ExportCategory.IMAGE
+        val isDownloadProject = format == ExportFormat.LLP || format == ExportFormat.LUMA
         val subfolder = if (isImageFormat) "" else "/${format.extension.uppercase()}"
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val useImagesMedia = isMedia && format in listOf(
                 ExportFormat.PNG, ExportFormat.JPEG, ExportFormat.WEBP, ExportFormat.GIF, ExportFormat.BMP, ExportFormat.HEIF
             )
-            val collection = if (useImagesMedia) MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            else MediaStore.Files.getContentUri("external")
-            val relPath = if (isImageFormat) {
-                "${Environment.DIRECTORY_PICTURES}/LumaLab"
-            } else {
-                "${Environment.DIRECTORY_DOCUMENTS}/LumaLab$subfolder"
+            val collection = when {
+                isDownloadProject -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                useImagesMedia -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                else -> MediaStore.Files.getContentUri("external")
+            }
+            val relPath = when {
+                isDownloadProject -> "${Environment.DIRECTORY_DOWNLOADS}/LumaLab"
+                isImageFormat -> "${Environment.DIRECTORY_PICTURES}/LumaLab"
+                else -> "${Environment.DIRECTORY_DOCUMENTS}/LumaLab$subfolder"
             }
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -999,15 +1065,86 @@ object ExportManager {
         } else {
             @Suppress("DEPRECATION")
             val baseDir = Environment.getExternalStoragePublicDirectory(
-                if (isImageFormat) Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_DOCUMENTS
+                when {
+                    isDownloadProject -> Environment.DIRECTORY_DOWNLOADS
+                    isImageFormat -> Environment.DIRECTORY_PICTURES
+                    else -> Environment.DIRECTORY_DOCUMENTS
+                }
             )
-            val lumaDir = File(baseDir, "LumaLab$subfolder").apply { mkdirs() }
+            val lumaDir = File(baseDir, if (isDownloadProject) "LumaLab" else "LumaLab$subfolder").apply { mkdirs() }
             val outFile = File(lumaDir, fileName)
             outFile.writeBytes(bytes)
             MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
             ExportResult(true, outFile.absolutePath)
         }
     }
+
+    suspend fun saveLlpToDownloads(context: Context, state: ProjectState, rawName: String): ExportResult =
+        withContext(Dispatchers.IO) {
+            val cleanBase = rawName.trim()
+                .ifBlank { state.projectName.trim().ifBlank { "LumaLab_Project" } }
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .removeSuffix(".llp")
+                .ifBlank { "LumaLab_Project" }
+            val tmpFile = File(context.cacheDir, "$cleanBase.${System.nanoTime()}.llp.tmp")
+            try {
+                val ok = ProjectSerializer.writeLlpZipFromState(state.copy(projectName = cleanBase), tmpFile, context) &&
+                    CanonicalFileEngine.validateExportedFile(tmpFile, ExportFormat.LLP)
+                if (!ok) return@withContext ExportResult(false, "", "Failed creating .llp project bundle")
+                saveBytesExport(context, tmpFile.readBytes(), "$cleanBase.llp", ExportFormat.LLP, isMedia = false)
+            } finally {
+                tmpFile.delete()
+            }
+        }
+
+    suspend fun saveLlpToUri(context: Context, state: ProjectState, uri: Uri, rawName: String): ExportResult =
+        withContext(Dispatchers.IO) {
+            val cleanBase = rawName.trim()
+                .ifBlank { state.projectName.trim().ifBlank { "LumaLab_Project" } }
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .removeSuffix(".llp")
+                .ifBlank { "LumaLab_Project" }
+            val tmpFile = File(context.cacheDir, "$cleanBase.${System.nanoTime()}.llp.tmp")
+            try {
+                val ok = ProjectSerializer.writeLlpZipFromState(state.copy(projectName = cleanBase), tmpFile, context) &&
+                    CanonicalFileEngine.validateExportedFile(tmpFile, ExportFormat.LLP)
+                if (!ok) return@withContext ExportResult(false, "", "Failed creating .llp project bundle")
+                context.contentResolver.openOutputStream(uri)?.use { outs ->
+                    tmpFile.inputStream().use { ins -> ins.copyTo(outs) }
+                } ?: return@withContext ExportResult(false, "", "Cannot write to selected destination")
+                ExportResult(true, "$cleanBase.llp")
+            } catch (t: Throwable) {
+                ExportResult(false, "", t.message ?: "Failed saving .llp")
+            } finally {
+                tmpFile.delete()
+            }
+        }
+
+    suspend fun shareProjectAsLlp(context: Context, state: ProjectState, rawName: String): Intent? =
+        withContext(Dispatchers.IO) {
+            try {
+                val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                val cleanBase = rawName.trim()
+                    .ifBlank { state.projectName.trim().ifBlank { "LumaLab_Project" } }
+                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .removeSuffix(".llp")
+                    .ifBlank { "LumaLab_Project" }
+                val outFile = File(exportsDir, "$cleanBase.llp")
+                if (!ProjectSerializer.writeLlpZipFromState(state.copy(projectName = cleanBase), outFile, context)) {
+                    return@withContext null
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = android.content.ClipData.newRawUri(outFile.name, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, outFile.name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
 
     private fun savePdfDocument(
         context: Context,

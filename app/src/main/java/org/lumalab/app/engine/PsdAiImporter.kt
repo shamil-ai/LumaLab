@@ -154,10 +154,10 @@ object PsdAiImporter {
                         renderer.openPage(i).use { page ->
                             val rawW = page.width.coerceAtLeast(1)
                             val rawH = page.height.coerceAtLeast(1)
-                            val targetMax = 2048f
+                            val targetMax = DeviceTierManager.maxWorkingProxyEdgePx.coerceIn(768, 2048).toFloat()
                             val scale = (targetMax / maxOf(rawW, rawH)).coerceIn(1f, 4f)
-                            val bmpW = (rawW * scale).roundToInt().coerceIn(64, 2048)
-                            val bmpH = (rawH * scale).roundToInt().coerceIn(64, 2048)
+                            val bmpW = (rawW * scale).roundToInt().coerceIn(64, targetMax.roundToInt())
+                            val bmpH = (rawH * scale).roundToInt().coerceIn(64, targetMax.roundToInt())
                             val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
                             bmp.eraseColor(Color.TRANSPARENT)
                             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

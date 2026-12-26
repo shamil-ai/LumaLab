@@ -7,16 +7,21 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -36,16 +41,19 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
@@ -584,6 +592,10 @@ fun ColorOrGradientSelector(
     textForSelection: String? = null,
     selStart: Int = 0,
     selEnd: Int = textForSelection?.length ?: 0,
+    textAlign: TextAlign = TextAlign.Start,
+    textDirection: TextDirection = TextDirection.Content,
+    fontFamily: FontFamily = FontFamily.Default,
+    spanFontFamilies: List<Triple<Int, Int, FontFamily>> = emptyList(),
     onSelectionRangeChange: ((Int, Int) -> Unit)? = null,
     onResetSpans: (() -> Unit)? = null,
     onRequestEyedropperBitmap: (() -> Bitmap?)? = null,
@@ -768,7 +780,7 @@ fun ColorOrGradientSelector(
             }
         }
 
-        // For Text layers: compact Selection dual-handle range slider directly below swatches
+        // For Text layers: multi-line canvas-matched Selection dual-handle range box directly below swatches
         if (textForSelection != null && textForSelection.isNotEmpty() && onSelectionRangeChange != null) {
             val maxIdx = textForSelection.length
             val safeS = selStart.coerceIn(0, (maxIdx - 1).coerceAtLeast(0))
@@ -779,27 +791,49 @@ fun ColorOrGradientSelector(
                     .fillMaxWidth()
                     .background(LumaColors.RowBg)
                     .border(1.dp, LumaColors.Divider)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Selection", color = Color(0xFFB5A98A), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "${safeS + 1}..$safeE / $maxIdx",
-                        color = LumaColors.TextMuted,
-                        fontSize = 10.sp
-                    )
+                    Text("Selection", color = Color(0xFFB5A98A), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${safeS + 1}..$safeE / $maxIdx",
+                            color = LumaColors.TextMuted,
+                            fontSize = 10.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF1A1A1A))
+                                .border(1.dp, Color(0xFF333333), RoundedCornerShape(4.dp))
+                                .clickable {
+                                    onSelectionRangeChange(0, maxIdx)
+                                    onResetSpans?.invoke()
+                                }
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text("All", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
-                CharacterAnchoredTextSelection(
+                MultiLineTextRangeSelector(
                     text = textForSelection,
                     startIndex = safeS,
                     endIndex = safeE,
-                    fontSize = 16.sp,
-                    fontFamily = FontFamily.Default,
+                    fontSize = 14.sp,
+                    fontFamily = fontFamily,
+                    spanFontFamilies = spanFontFamilies,
+                    textAlign = textAlign,
+                    textDirection = textDirection,
+                    maxPreviewHeight = 128.dp,
                     onRangeChange = onSelectionRangeChange
                 )
             }
@@ -838,178 +872,484 @@ fun ColorOrGradientSelector(
     }
 }
 
+private fun isIndicViramaOrJoinerCodePoint(cp: Int): Boolean {
+    return cp == 0x094D || // Devanagari
+        cp == 0x09CD || // Bengali
+        cp == 0x0A4D || // Gurmukhi
+        cp == 0x0ACD || // Gujarati
+        cp == 0x0B4D || // Oriya
+        cp == 0x0BCD || // Tamil
+        cp == 0x0C4D || // Telugu
+        cp == 0x0CCD || // Kannada
+        cp == 0x0D4D || // Malayalam
+        cp == 0x0DCA    // Sinhala
+}
+
 /**
- * Character-anchored text selection with light-blue highlight (#80B4D8FF) and
- * two blue teardrop handles anchored directly beneath the exact start/end character positions.
+ * Builds valid grapheme-cluster UTF-16 boundary offsets via BreakIterator.getCharacterInstance()
+ * while also keeping Indic virama conjuncts and ZWJ sequences intact so Malayalam chillu/vowel signs
+ * and conjuncts never split mid-glyph.
+ */
+private fun buildGraphemeBoundaries(text: String): IntArray {
+    if (text.isEmpty()) return intArrayOf(0)
+    val bi = java.text.BreakIterator.getCharacterInstance()
+    bi.setText(text)
+    val raw = ArrayList<Int>(text.length + 1)
+    var s = bi.first()
+    var e = bi.next()
+    raw.add(0)
+    while (e != java.text.BreakIterator.DONE) {
+        raw.add(e)
+        s = e
+        e = bi.next()
+    }
+    if (raw.last() != text.length) raw.add(text.length)
+    if (raw.size <= 2) return raw.toIntArray()
+
+    val merged = ArrayList<Int>(raw.size)
+    merged.add(0)
+    var idx = 0
+    while (idx < raw.size - 1) {
+        var clusterEnd = raw[idx + 1]
+        while (idx + 1 < raw.size - 1) {
+            val prevCp = Character.codePointBefore(text, clusterEnd)
+            val nextCp = Character.codePointAt(text, clusterEnd)
+            if (isIndicViramaOrJoinerCodePoint(prevCp) || nextCp == 0x200D) {
+                idx++
+                clusterEnd = raw[idx + 1]
+            } else {
+                break
+            }
+        }
+        if (clusterEnd > merged.last()) merged.add(clusterEnd)
+        idx++
+    }
+    return merged.toIntArray()
+}
+
+private fun snapOffsetToBoundary(bounds: IntArray, raw: Int): Int {
+    if (bounds.isEmpty()) return 0
+    val clamped = raw.coerceIn(bounds.first(), bounds.last())
+    val pos = bounds.binarySearch(clamped)
+    if (pos >= 0) return bounds[pos]
+    val ins = -pos - 1
+    if (ins <= 0) return bounds.first()
+    if (ins >= bounds.size) return bounds.last()
+    val lo = bounds[ins - 1]
+    val hi = bounds[ins]
+    return if (clamped - lo <= hi - clamped) lo else hi
+}
+
+private fun stepBoundaryBackward(bounds: IntArray, cur: Int): Int {
+    if (bounds.size <= 1) return 0
+    val pos = bounds.binarySearch(cur)
+    val idx = if (pos >= 0) (pos - 1).coerceAtLeast(0) else ((-pos - 1) - 1).coerceAtLeast(0)
+    return bounds[idx]
+}
+
+private fun stepBoundaryForward(bounds: IntArray, cur: Int): Int {
+    if (bounds.size <= 1) return bounds.firstOrNull() ?: 0
+    val pos = bounds.binarySearch(cur)
+    val idx = if (pos >= 0) (pos + 1).coerceAtMost(bounds.lastIndex) else (-pos - 1).coerceAtMost(bounds.lastIndex)
+    return bounds[idx]
+}
+
+private fun clampGraphemeRange(bounds: IntArray, rawStart: Int, rawEnd: Int, maxIdx: Int): Pair<Int, Int> {
+    if (maxIdx <= 0 || bounds.size < 2) return 0 to 0
+    val maxStart = bounds[bounds.lastIndex - 1]
+    val s = snapOffsetToBoundary(bounds, rawStart.coerceIn(0, maxStart)).coerceAtMost(maxStart)
+    val minEnd = stepBoundaryForward(bounds, s)
+    val e = snapOffsetToBoundary(bounds, rawEnd.coerceIn(minEnd, maxIdx)).coerceIn(minEnd, maxIdx)
+    return s to e
+}
+
+private fun isWordTokenSlice(slice: String): Boolean {
+    for (ch in slice) {
+        if (ch.isWhitespace()) continue
+        val t = Character.getType(ch)
+        if (t != Character.OTHER_PUNCTUATION.toInt() &&
+            t != Character.DASH_PUNCTUATION.toInt() &&
+            t != Character.START_PUNCTUATION.toInt() &&
+            t != Character.END_PUNCTUATION.toInt() &&
+            t != Character.CONNECTOR_PUNCTUATION.toInt() &&
+            t != Character.INITIAL_QUOTE_PUNCTUATION.toInt() &&
+            t != Character.FINAL_QUOTE_PUNCTUATION.toInt()
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+private fun findWordRangeAt(text: String, bounds: IntArray, rawOffset: Int): Pair<Int, Int> {
+    val len = text.length
+    if (len == 0 || bounds.size < 2) return 0 to 0
+    val probe = rawOffset.coerceIn(0, (len - 1).coerceAtLeast(0))
+    val wordBi = java.text.BreakIterator.getWordInstance()
+    wordBi.setText(text)
+    var we = wordBi.following(probe)
+    if (we == java.text.BreakIterator.DONE) we = len
+    var ws = wordBi.previous()
+    if (ws == java.text.BreakIterator.DONE) ws = 0
+
+    if (!isWordTokenSlice(text.substring(ws, we))) {
+        val prevEnd = ws
+        val prevStart = wordBi.previous()
+        val nextStart = we
+        val nextEnd = if (nextStart < len) wordBi.following(nextStart) else java.text.BreakIterator.DONE
+
+        val hasPrev = prevStart != java.text.BreakIterator.DONE && prevStart < prevEnd && isWordTokenSlice(text.substring(prevStart, prevEnd))
+        val hasNext = nextEnd != java.text.BreakIterator.DONE && nextStart < nextEnd && isWordTokenSlice(text.substring(nextStart, nextEnd))
+
+        when {
+            hasPrev && hasNext -> {
+                if (probe - prevEnd <= nextStart - probe) {
+                    ws = prevStart; we = prevEnd
+                } else {
+                    ws = nextStart; we = nextEnd
+                }
+            }
+            hasPrev -> { ws = prevStart; we = prevEnd }
+            hasNext -> { ws = nextStart; we = nextEnd }
+            else -> {
+                val gs = snapOffsetToBoundary(bounds, probe).coerceAtMost(bounds[bounds.lastIndex - 1])
+                val ge = stepBoundaryForward(bounds, gs)
+                return gs to ge
+            }
+        }
+    }
+    return clampGraphemeRange(bounds, ws, we, len)
+}
+
+private fun safeCursorRect(layout: TextLayoutResult, offset: Int): androidx.compose.ui.geometry.Rect {
+    val len = layout.layoutInput.text.length
+    return layout.getCursorRect(offset.coerceIn(0, len))
+}
+
+private fun mapPositionToOffset(layout: TextLayoutResult, posInText: Offset, maxIdx: Int): Int {
+    if (layout.lineCount <= 0 || maxIdx <= 0) return 0
+    val clampedY = posInText.y.coerceIn(0f, layout.size.height.toFloat().coerceAtLeast(1f))
+    val line = layout.getLineForVerticalPosition(clampedY).coerceIn(0, layout.lineCount - 1)
+    val lineLeft = layout.getLineLeft(line)
+    val lineRight = layout.getLineRight(line)
+    val isRtl = layout.getParagraphDirection(line) == ResolvedTextDirection.Rtl
+    return when {
+        !isRtl && posInText.x <= lineLeft + 2f -> layout.getLineStart(line).coerceIn(0, maxIdx)
+        !isRtl && posInText.x >= lineRight - 2f -> {
+            if (line == layout.lineCount - 1) maxIdx
+            else layout.getLineEnd(line, visibleEnd = true).coerceIn(0, maxIdx)
+        }
+        isRtl && posInText.x >= lineRight - 2f -> layout.getLineStart(line).coerceIn(0, maxIdx)
+        isRtl && posInText.x <= lineLeft + 2f -> {
+            if (line == layout.lineCount - 1) maxIdx
+            else layout.getLineEnd(line, visibleEnd = true).coerceIn(0, maxIdx)
+        }
+        else -> layout.getOffsetForPosition(Offset(posInText.x, clampedY)).coerceIn(0, maxIdx)
+    }
+}
+
+/**
+ * Multi-line canvas-matched text range selector with crisp highlight across all spanned lines,
+ * vertical scrolling for long paragraphs, word-tap selection, and Malayalam/Indic/Arabic
+ * grapheme-cluster-safe Start/End teardrop handles anchored via TextLayoutResult.getCursorRect().
+ */
+@Composable
+fun MultiLineTextRangeSelector(
+    text: String,
+    startIndex: Int,
+    endIndex: Int,
+    fontSize: TextUnit = 14.sp,
+    fontFamily: FontFamily = FontFamily.Default,
+    spanFontFamilies: List<Triple<Int, Int, FontFamily>> = emptyList(),
+    textAlign: TextAlign = TextAlign.Start,
+    textDirection: TextDirection = TextDirection.Content,
+    maxPreviewHeight: Dp = 128.dp,
+    onRangeChange: (Int, Int) -> Unit
+) {
+    val rawText = remember(text) { text.ifEmpty { " " } }
+    val maxIdx = rawText.length
+    val graphemeBounds = remember(rawText) { buildGraphemeBoundaries(rawText) }
+    val (safeS, safeE) = remember(rawText, graphemeBounds, startIndex, endIndex) {
+        clampGraphemeRange(graphemeBounds, startIndex, endIndex, maxIdx)
+    }
+
+    val resolvedStyle = remember(fontSize, fontFamily, textAlign, textDirection) {
+        TextStyle(
+            fontSize = fontSize,
+            fontWeight = FontWeight.Medium,
+            fontFamily = fontFamily,
+            lineHeight = (fontSize.value * 1.42f).sp,
+            textAlign = textAlign,
+            textDirection = textDirection
+        )
+    }
+
+    val annotatedSel = remember(rawText, safeS, safeE, spanFontFamilies) {
+        buildAnnotatedString {
+            append(rawText)
+            if (safeS > 0) {
+                addStyle(SpanStyle(color = Color(0xFF9E9E9E)), 0, safeS)
+            }
+            if (safeS < safeE) {
+                addStyle(SpanStyle(color = Color.White, background = Color(0x735B9BFF)), safeS, safeE)
+            }
+            if (safeE < rawText.length) {
+                addStyle(SpanStyle(color = Color(0xFF9E9E9E)), safeE, rawText.length)
+            }
+            for ((s0, e0, ff) in spanFontFamilies) {
+                val cs = s0.coerceIn(0, rawText.length)
+                val ce = e0.coerceIn(0, rawText.length)
+                if (cs < ce) {
+                    addStyle(SpanStyle(fontFamily = ff), cs, ce)
+                }
+            }
+        }
+    }
+
+    val scrollState = rememberScrollState()
+    var layoutResult by remember(rawText) { mutableStateOf<TextLayoutResult?>(null) }
+    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var contentWidthPx by remember { mutableFloatStateOf(1f) }
+    var draggingHandle by remember { mutableIntStateOf(-1) } // 0=start, 1=end
+    var autoScrollDir by remember { mutableIntStateOf(0) } // -1=up, 1=down
+
+    val curStart by rememberUpdatedState(safeS)
+    val curEnd by rememberUpdatedState(safeE)
+    val curLayout by rememberUpdatedState(layoutResult)
+    val curViewportH by rememberUpdatedState(viewportHeightPx)
+    val curContentW by rememberUpdatedState(contentWidthPx)
+    val curOnRangeChange by rememberUpdatedState(onRangeChange)
+
+    val density = LocalDensity.current
+    val hPadDp = 14.dp
+    val topPadDp = 8.dp
+    val bottomPadDp = 28.dp
+    val hPadPx = with(density) { hPadDp.toPx() }
+    val topPadPx = with(density) { topPadDp.toPx() }
+    val bulbDropPx = with(density) { 13.dp.toPx() }
+    val leanPx = with(density) { 2.dp.toPx() }
+    val rPx = with(density) { 6.5.dp.toPx() }
+    val clampMarginPx = rPx + leanPx + with(density) { 1.5.dp.toPx() }
+
+    LaunchedEffect(draggingHandle, autoScrollDir) {
+        if (draggingHandle != -1 && autoScrollDir != 0) {
+            while (true) {
+                scrollState.scrollBy(autoScrollDir * 12f)
+                kotlinx.coroutines.delay(16L)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp, max = maxPreviewHeight)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF0A0A0A))
+            .border(1.dp, Color(0xFF262626), RoundedCornerShape(6.dp))
+            .onSizeChanged { viewportHeightPx = it.height.toFloat() }
+            .verticalScroll(scrollState)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { contentWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(rawText, graphemeBounds) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    val bulbHitRadius = 26.dp.toPx()
+                    val tipHitRadius = 22.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val layout = curLayout?.takeIf { it.layoutInput.text.text == rawText }
+                        if (layout == null) return@awaitEachGesture
+
+                        val sRect = safeCursorRect(layout, curStart)
+                        val eRect = safeCursorRect(layout, curEnd)
+                        val sTipX = (hPadPx + sRect.left).coerceIn(clampMarginPx, (curContentW - clampMarginPx).coerceAtLeast(clampMarginPx))
+                        val sTipY = topPadPx + sRect.bottom
+                        val eTipX = (hPadPx + eRect.left).coerceIn(clampMarginPx, (curContentW - clampMarginPx).coerceAtLeast(clampMarginPx))
+                        val eTipY = topPadPx + eRect.bottom
+                        val sBulb = Offset(sTipX - leanPx, sTipY + bulbDropPx)
+                        val eBulb = Offset(eTipX + leanPx, eTipY + bulbDropPx)
+
+                        val distSBulb = (down.position - sBulb).getDistance()
+                        val distEBulb = (down.position - eBulb).getDistance()
+                        val distS = minOf((down.position - Offset(sTipX, sTipY)).getDistance(), distSBulb)
+                        val distE = minOf((down.position - Offset(eTipX, eTipY)).getDistance(), distEBulb)
+
+                        val candidateHandle = when {
+                            distS <= bulbHitRadius && distE <= bulbHitRadius -> if (distS <= distE) 0 else 1
+                            distS <= bulbHitRadius -> 0
+                            distE <= bulbHitRadius -> 1
+                            else -> -1
+                        }
+                        val tappedOnBulb = distSBulb <= bulbHitRadius || distEBulb <= bulbHitRadius
+                        val grabOffset = if (candidateHandle == 0) {
+                            Offset(sTipX - down.position.x, (topPadPx + (sRect.top + sRect.bottom) * 0.5f) - down.position.y)
+                        } else if (candidateHandle == 1) {
+                            Offset(eTipX - down.position.x, (topPadPx + (eRect.top + eRect.bottom) * 0.5f) - down.position.y)
+                        } else {
+                            Offset.Zero
+                        }
+
+                        var maxDist = 0f
+                        var lastPos = down.position
+                        var lastUptime = down.uptimeMillis
+                        var dragActive = false
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) {
+                                lastPos = change?.position ?: lastPos
+                                lastUptime = change?.uptimeMillis ?: lastUptime
+                                break
+                            }
+                            lastPos = change.position
+                            lastUptime = change.uptimeMillis
+                            val moveDist = (change.position - down.position).getDistance()
+                            if (moveDist > maxDist) maxDist = moveDist
+
+                            val shouldDragHandle = candidateHandle != -1 &&
+                                (dragActive || tappedOnBulb || (moveDist > touchSlop * 0.5f && distS.coerceAtMost(distE) <= tipHitRadius))
+
+                            if (shouldDragHandle) {
+                                dragActive = true
+                                draggingHandle = candidateHandle
+                                change.consume()
+
+                                val targetTextPos = change.position + grabOffset - Offset(hPadPx, topPadPx)
+                                val rawOff = mapPositionToOffset(layout, targetTextPos, maxIdx)
+                                if (candidateHandle == 0) {
+                                    val maxStart = stepBoundaryBackward(graphemeBounds, curEnd)
+                                    val snapped = snapOffsetToBoundary(graphemeBounds, rawOff).coerceIn(0, maxStart)
+                                    if (snapped != curStart) {
+                                        curOnRangeChange(snapped, curEnd)
+                                    }
+                                } else {
+                                    val minEnd = stepBoundaryForward(graphemeBounds, curStart)
+                                    val snapped = snapOffsetToBoundary(graphemeBounds, rawOff).coerceIn(minEnd, maxIdx)
+                                    if (snapped != curEnd) {
+                                        curOnRangeChange(curStart, snapped)
+                                    }
+                                }
+
+                                val vpY = change.position.y - scrollState.value
+                                val edgeMargin = 18.dp.toPx()
+                                autoScrollDir = when {
+                                    vpY < edgeMargin && scrollState.value > 0 -> -1
+                                    curViewportH > 0f && vpY > curViewportH - edgeMargin && scrollState.value < scrollState.maxValue -> 1
+                                    else -> 0
+                                }
+                            }
+                        }
+
+                        draggingHandle = -1
+                        autoScrollDir = 0
+
+                        if (!dragActive && !tappedOnBulb && maxDist < touchSlop && (lastUptime - down.uptimeMillis) < 450L) {
+                            val tapInText = lastPos - Offset(hPadPx, topPadPx)
+                            val tapOff = mapPositionToOffset(layout, tapInText, maxIdx)
+                            val (ws, we) = findWordRangeAt(rawText, graphemeBounds, tapOff)
+                            curOnRangeChange(ws, we)
+                        }
+                    }
+                }
+        ) {
+            Text(
+                text = annotatedSel,
+                style = resolvedStyle,
+                softWrap = true,
+                maxLines = Int.MAX_VALUE,
+                overflow = TextOverflow.Clip,
+                onTextLayout = { layoutResult = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = hPadDp, end = hPadDp, top = topPadDp, bottom = bottomPadDp)
+            )
+
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val layout = layoutResult?.takeIf { it.layoutInput.text.text == rawText } ?: return@Canvas
+                val sRect = safeCursorRect(layout, safeS)
+                val eRect = safeCursorRect(layout, safeE)
+
+                fun drawHandle(rect: androidx.compose.ui.geometry.Rect, leanSign: Float) {
+                    val rawX = hPadPx + rect.left
+                    val tipX = rawX.coerceIn(clampMarginPx, (size.width - clampMarginPx).coerceAtLeast(clampMarginPx))
+                    val lineTopY = topPadPx + rect.top
+                    val lineBotY = topPadPx + rect.bottom
+                    val tipY = lineBotY + 1.dp.toPx()
+                    val bulbY = tipY + bulbDropPx
+                    val bulbCx = tipX + leanSign * leanPx
+
+                    // Crisp caret bar on exact character boundary
+                    drawLine(
+                        color = Color(0xFF141414),
+                        start = Offset(tipX, lineTopY),
+                        end = Offset(tipX, lineBotY),
+                        strokeWidth = 3.dp.toPx()
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(tipX, lineTopY),
+                        end = Offset(tipX, lineBotY),
+                        strokeWidth = 1.6.dp.toPx()
+                    )
+
+                    val drop = Path().apply {
+                        moveTo(tipX, tipY)
+                        cubicTo(
+                            tipX + (bulbCx - tipX) * 0.4f + rPx * 0.55f,
+                            tipY + 4.5.dp.toPx(),
+                            bulbCx + rPx,
+                            bulbY - rPx * 0.4f,
+                            bulbCx + rPx,
+                            bulbY
+                        )
+                        cubicTo(bulbCx + rPx, bulbY + rPx, bulbCx - rPx, bulbY + rPx, bulbCx - rPx, bulbY)
+                        cubicTo(
+                            bulbCx - rPx,
+                            bulbY - rPx * 0.4f,
+                            tipX + (bulbCx - tipX) * 0.4f - rPx * 0.55f,
+                            tipY + 4.5.dp.toPx(),
+                            tipX,
+                            tipY
+                        )
+                        close()
+                    }
+                    drawPath(drop, Color(0xFF141414), style = Stroke(width = 2.4.dp.toPx()))
+                    drawPath(drop, Color.White)
+                }
+
+                drawHandle(sRect, -1f)
+                drawHandle(eRect, 1f)
+            }
+        }
+    }
+}
+
+/**
+ * Character-anchored text selection delegating to [MultiLineTextRangeSelector].
  */
 @Composable
 fun CharacterAnchoredTextSelection(
     text: String,
     startIndex: Int,
     endIndex: Int,
-    fontSize: TextUnit = 18.sp,
+    fontSize: TextUnit = 14.sp,
     fontFamily: FontFamily = FontFamily.Default,
     spanFontFamilies: List<Triple<Int, Int, FontFamily>> = emptyList(),
     onRangeChange: (Int, Int) -> Unit
 ) {
-    val displayStr = remember(text) { text.replace('\n', ' ').ifEmpty { " " } }
-    val maxIdx = displayStr.length
-    val safeS = startIndex.coerceIn(0, (maxIdx - 1).coerceAtLeast(0))
-    val safeE = endIndex.coerceIn(safeS + 1, maxIdx)
-
-    val textMeasurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    var boxWidthPx by remember { mutableFloatStateOf(1f) }
-
-    val baseMeasureAnnotated = remember(displayStr, spanFontFamilies) {
-        buildAnnotatedString {
-            append(displayStr)
-            for ((s0, e0, ff) in spanFontFamilies) {
-                val cs = s0.coerceIn(0, displayStr.length)
-                val ce = e0.coerceIn(0, displayStr.length)
-                if (cs < ce) {
-                    addStyle(SpanStyle(fontFamily = ff), cs, ce)
-                }
-            }
-        }
-    }
-
-    val resolvedStyle = remember(fontSize, fontFamily, boxWidthPx, baseMeasureAnnotated) {
-        val baseStyle = TextStyle(
-            fontSize = fontSize,
-            fontWeight = FontWeight.Medium,
-            fontFamily = fontFamily,
-            lineHeight = (fontSize.value * 1.45f).sp
-        )
-        val probe = textMeasurer.measure(baseMeasureAnnotated, style = baseStyle, maxLines = 1, softWrap = false)
-        val maxAllowed = (boxWidthPx - with(density) { 28.dp.toPx() }).coerceAtLeast(48f)
-        if (probe.size.width > maxAllowed && probe.size.width > 0) {
-            val scale = (maxAllowed / probe.size.width.toFloat()).coerceIn(0.45f, 1f)
-            val scaledSp = (fontSize.value * scale)
-            baseStyle.copy(fontSize = scaledSp.sp, lineHeight = (scaledSp * 1.45f).sp)
-        } else {
-            baseStyle
-        }
-    }
-
-    val layoutResult = remember(baseMeasureAnnotated, resolvedStyle) {
-        textMeasurer.measure(
-            text = baseMeasureAnnotated,
-            style = resolvedStyle,
-            maxLines = 1,
-            softWrap = false
-        )
-    }
-
-    val textW = layoutResult.size.width.toFloat().coerceAtLeast(1f)
-    val textLeft = ((boxWidthPx - textW) / 2f).coerceAtLeast(0f)
-    val sLocalX = layoutResult.getHorizontalPosition(safeS, usePrimaryDirection = true)
-    val eLocalX = layoutResult.getHorizontalPosition(safeE, usePrimaryDirection = true)
-    val sX = textLeft + sLocalX
-    val eX = textLeft + eLocalX
-
-    val annotatedSel = remember(displayStr, safeS, safeE, spanFontFamilies) {
-        buildAnnotatedString {
-            append(displayStr)
-            if (safeS > 0) {
-                addStyle(SpanStyle(color = Color(0xFF999999)), 0, safeS)
-            }
-            addStyle(SpanStyle(color = Color.White, background = Color(0x80B4D8FF)), safeS, safeE)
-            if (safeE < displayStr.length) {
-                addStyle(SpanStyle(color = Color(0xFF999999)), safeE, displayStr.length)
-            }
-            for ((s0, e0, ff) in spanFontFamilies) {
-                val cs = s0.coerceIn(0, displayStr.length)
-                val ce = e0.coerceIn(0, displayStr.length)
-                if (cs < ce) {
-                    addStyle(SpanStyle(fontFamily = ff), cs, ce)
-                }
-            }
-        }
-    }
-
-    var draggingHandle by remember { mutableIntStateOf(-1) } // 0=start, 1=end
-    val curStart by rememberUpdatedState(safeS)
-    val curEnd by rememberUpdatedState(safeE)
-    val curTextLeft by rememberUpdatedState(textLeft)
-    val curTextW by rememberUpdatedState(textW)
-    val curLayout by rememberUpdatedState(layoutResult)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onSizeChanged { boxWidthPx = it.width.toFloat().coerceAtLeast(1f) },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = annotatedSel,
-            style = resolvedStyle,
-            maxLines = 1,
-            softWrap = false,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(vertical = 6.dp)
-        )
-
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(26.dp)
-                .pointerInput(displayStr) {
-                    detectTapGestures { pos ->
-                        val relX = (pos.x - curTextLeft).coerceIn(0f, curTextW)
-                        val idx = if (relX >= curTextW - 3f) maxIdx
-                        else curLayout.getOffsetForPosition(Offset(relX, curLayout.size.height / 2f)).coerceIn(0, maxIdx)
-                        val curSX = curTextLeft + curLayout.getHorizontalPosition(curStart, true)
-                        val curEX = curTextLeft + curLayout.getHorizontalPosition(curEnd, true)
-                        if (abs(pos.x - curSX) <= abs(pos.x - curEX)) {
-                            onRangeChange(idx.coerceAtMost(curEnd - 1), curEnd)
-                        } else {
-                            onRangeChange(curStart, idx.coerceAtLeast(curStart + 1))
-                        }
-                    }
-                }
-                .pointerInput(displayStr) {
-                    detectDragGestures(
-                        onDragStart = { pos ->
-                            val curSX = curTextLeft + curLayout.getHorizontalPosition(curStart, true)
-                            val curEX = curTextLeft + curLayout.getHorizontalPosition(curEnd, true)
-                            draggingHandle = if (abs(pos.x - curSX) <= abs(pos.x - curEX)) 0 else 1
-                        },
-                        onDragEnd = { draggingHandle = -1 },
-                        onDragCancel = { draggingHandle = -1 },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            val relX = (change.position.x - curTextLeft).coerceIn(0f, curTextW)
-                            val idx = if (relX >= curTextW - 3f) maxIdx
-                            else curLayout.getOffsetForPosition(Offset(relX, curLayout.size.height / 2f)).coerceIn(0, maxIdx)
-                            if (draggingHandle == 0) {
-                                onRangeChange(idx.coerceAtMost(curEnd - 1), curEnd)
-                            } else if (draggingHandle == 1) {
-                                onRangeChange(curStart, idx.coerceAtLeast(curStart + 1))
-                            }
-                        }
-                    )
-                }
-        ) {
-            fun drawTeardrop(cx: Float) {
-                val tipY = 1.dp.toPx()
-                val bulbY = tipY + 13.dp.toPx()
-                val r = 6.5.dp.toPx()
-                val drop = Path().apply {
-                    moveTo(cx, tipY)
-                    cubicTo(cx + r * 0.6f, tipY + 4.5.dp.toPx(), cx + r, bulbY - r * 0.4f, cx + r, bulbY)
-                    cubicTo(cx + r, bulbY + r, cx - r, bulbY + r, cx - r, bulbY)
-                    cubicTo(cx - r, bulbY - r * 0.4f, cx - r * 0.6f, tipY + 4.5.dp.toPx(), cx, tipY)
-                    close()
-                }
-                drawPath(drop, LumaColors.AccentBlue)
-                drawPath(drop, Color.White, style = Stroke(1.1.dp.toPx()))
-            }
-
-            drawTeardrop(sX)
-            drawTeardrop(eX)
-        }
-    }
+    MultiLineTextRangeSelector(
+        text = text,
+        startIndex = startIndex,
+        endIndex = endIndex,
+        fontSize = fontSize,
+        fontFamily = fontFamily,
+        spanFontFamilies = spanFontFamilies,
+        onRangeChange = onRangeChange
+    )
 }
 
 @Composable

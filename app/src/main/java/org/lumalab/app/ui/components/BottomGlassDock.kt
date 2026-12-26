@@ -69,10 +69,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -369,6 +371,7 @@ fun BottomGlassDock(
             ui.activeTool != ToolKey.NONE -> {
                 val expandedMaxHeight = when (ui.activeTool) {
                     ToolKey.TEXT_FORMAT -> 240.dp
+                    ToolKey.TEXT_COLOR -> 310.dp
                     ToolKey.LAYER_TEXT_WRAP, ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS, ToolKey.BG_PAGE_LAYOUT -> 225.dp
                     ToolKey.LAYER_LINK -> 285.dp
                     ToolKey.TEXT_ALIGN,
@@ -2375,6 +2378,59 @@ private fun ToolParameterContent(
             var selStart by remember(textLayer.id, textLayer.text) { mutableIntStateOf(0) }
             var selEnd by remember(textLayer.id, textLayer.text) { mutableIntStateOf(textLayer.text.length) }
             val isFullSelection = selStart <= 0 && selEnd >= textLayer.text.length
+            val previewAlign = when (textLayer.alignment) {
+                TextAlignMode.CENTER, TextAlignMode.JUSTIFY_CENTER -> TextAlign.Center
+                TextAlignMode.RIGHT, TextAlignMode.JUSTIFY_RIGHT -> TextAlign.Right
+                TextAlignMode.JUSTIFY, TextAlignMode.JUSTIFY_ALL -> TextAlign.Justify
+                TextAlignMode.LEFT -> TextAlign.Left
+            }
+            val previewDir = when (textLayer.textDirection) {
+                TextDirectionMode.LTR -> TextDirection.Ltr
+                TextDirectionMode.RTL -> TextDirection.Rtl
+                TextDirectionMode.AUTO -> TextDirection.Content
+            }
+            val previewFontKeys = remember(textLayer.fontKey, textLayer.fontSpans) {
+                (listOf(textLayer.fontKey) + textLayer.fontSpans.map { it.fontKey }).distinct()
+            }
+            val loadedPreviewFamilies by produceState<Map<String, FontFamily>>(
+                initialValue = buildMap {
+                    for (k in previewFontKeys) {
+                        org.lumalab.app.engine.FontManager.getCachedBaseTypefaceOrNull(k)?.let { put(k, FontFamily(it)) }
+                    }
+                },
+                key1 = previewFontKeys
+            ) {
+                val map = HashMap<String, FontFamily>(previewFontKeys.size)
+                for (k in previewFontKeys) {
+                    val tf = org.lumalab.app.engine.FontManager.getCachedBaseTypefaceOrNull(k)
+                        ?: org.lumalab.app.engine.FontManager.loadTypefaceAsync(k)
+                    map[k] = FontFamily(tf)
+                }
+                value = map
+            }
+            val baseFontFamily = loadedPreviewFamilies[textLayer.fontKey] ?: FontFamily.Default
+            val spanFontFamilies = remember(textLayer.fontSpans, loadedPreviewFamilies) {
+                textLayer.fontSpans.mapNotNull { sp ->
+                    loadedPreviewFamilies[sp.fontKey]?.let { ff -> Triple(sp.start, sp.end, ff) }
+                }
+            }
+
+            fun mergeColorSpan(existing: List<TextColorSpan>, incoming: TextColorSpan): List<TextColorSpan> {
+                val s = minOf(incoming.start, incoming.end)
+                val e = maxOf(incoming.start, incoming.end)
+                if (s >= e) return existing
+                val out = ArrayList<TextColorSpan>(existing.size + 2)
+                for (sp in existing) {
+                    if (sp.end <= s || sp.start >= e) {
+                        out.add(sp)
+                    } else {
+                        if (sp.start < s) out.add(sp.copy(end = s))
+                        if (sp.end > e) out.add(sp.copy(start = e))
+                    }
+                }
+                out.add(incoming.copy(start = s, end = e))
+                return out
+            }
 
             ColorOrGradientSelector(
                 selectedColor = textLayer.color,
@@ -2382,6 +2438,10 @@ private fun ToolParameterContent(
                 textForSelection = textLayer.text,
                 selStart = selStart,
                 selEnd = selEnd,
+                textAlign = previewAlign,
+                textDirection = previewDir,
+                fontFamily = baseFontFamily,
+                spanFontFamilies = spanFontFamilies,
                 onSelectionRangeChange = { s, e -> selStart = s; selEnd = e },
                 onResetSpans = { onUpdateText(false) { it.copy(colorSpans = emptyList()) } },
                 onRequestEyedropperBitmap = renderEyedropperBitmap,
@@ -2391,7 +2451,7 @@ private fun ToolParameterContent(
                         onUpdateText(false) { it.copy(color = c, gradient = null, colorSpans = emptyList()) }
                     } else {
                         val span = TextColorSpan(selStart, selEnd, color = c, gradient = null)
-                        onUpdateText(false) { it.copy(colorSpans = it.colorSpans.filterNot { sp -> sp.start == selStart && sp.end == selEnd } + span) }
+                        onUpdateText(false) { it.copy(colorSpans = mergeColorSpan(it.colorSpans, span)) }
                     }
                 },
                 onSelectGradient = { g ->
@@ -2399,7 +2459,7 @@ private fun ToolParameterContent(
                         onUpdateText(false) { it.copy(gradient = g, colorSpans = emptyList()) }
                     } else {
                         val span = TextColorSpan(selStart, selEnd, color = null, gradient = g)
-                        onUpdateText(false) { it.copy(colorSpans = it.colorSpans.filterNot { sp -> sp.start == selStart && sp.end == selEnd } + span) }
+                        onUpdateText(false) { it.copy(colorSpans = mergeColorSpan(it.colorSpans, span)) }
                     }
                 }
             )
