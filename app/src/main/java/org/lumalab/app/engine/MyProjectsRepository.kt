@@ -1021,10 +1021,14 @@ object MyProjectsRepository {
                     val presetDir = File(fileKey.removePrefix(PRESET_DIR_PREFIX))
                     if (!presetDir.exists() || !presetDir.isDirectory) return@withContext null
 
-                    val extFile = File(presetDir, "lumalab_ext.json")
-                    if (extFile.exists() && extFile.length() > 0L) {
-                        val parsedExt = runCatching { ProjectSerializer.fromJson(JSONObject(extFile.readText())) }.getOrNull()
-                        if (parsedExt != null) return@withContext parsedExt
+                    val extFile = File(presetDir, "lumalab_ext.json").takeIf { it.exists() && it.length() > 0L }
+                        ?: File(presetDir, "lumalab.json").takeIf { it.exists() && it.length() > 0L }
+                    if (extFile != null) {
+                        val parsedExt = runCatching {
+                            val raw = extFile.readText(Charsets.UTF_8).trim().removePrefix("\uFEFF")
+                            ProjectSerializer.fromJson(JSONObject(raw))
+                        }.getOrNull()
+                        if (parsedExt != null) return@withContext resolvePresetDirectoryPaths(parsedExt, presetDir)
                     }
 
                     val plpChild = File(presetDir, "preset.plp").takeIf { it.exists() && it.isFile }
@@ -1058,7 +1062,7 @@ object MyProjectsRepository {
                 fileKey.startsWith(PRESET_LUMALAB_PREFIX) -> {
                     val lumFile = File(fileKey.removePrefix(PRESET_LUMALAB_PREFIX))
                     if (!lumFile.exists() || !lumFile.isFile) return@withContext null
-                    ProjectSerializer.fromJson(JSONObject(lumFile.readText()))
+                    ProjectSerializer.parseProjectFromFile(context, lumFile)
                 }
                 else -> ProjectSerializer.loadInternalFallback(context, fileKey)
             }
@@ -1107,15 +1111,58 @@ object MyProjectsRepository {
             convertAndSaveAsPreset(context, state, state.projectName)
         }
 
+    private fun resolvePresetDirectoryPaths(state: ProjectState, presetDir: File): ProjectState {
+        fun resolvePath(raw: String): String {
+            if (raw.isBlank() || raw.startsWith(BitmapUtils.ASSET_PREFIX)) return raw
+            val direct = File(raw)
+            if (direct.exists() && direct.isFile) return raw
+            return PixelLabStorage.resolvePixelLabResourceFile(raw, presetDir)?.absolutePath ?: raw
+        }
+        fun resolveBg(bg: org.lumalab.app.model.CanvasBackground): org.lumalab.app.model.CanvasBackground =
+            if (bg is org.lumalab.app.model.CanvasBackground.Image) {
+                val r = resolvePath(bg.imagePath)
+                if (r != bg.imagePath) org.lumalab.app.model.CanvasBackground.Image(r) else bg
+            } else bg
+        fun resolveLayers(layers: List<org.lumalab.app.model.CanvasLayer>): List<org.lumalab.app.model.CanvasLayer> =
+            layers.map { l ->
+                when (l) {
+                    is org.lumalab.app.model.ImageLayer -> {
+                        val img = resolvePath(l.imagePath)
+                        val tex = l.texturePath?.let { resolvePath(it) }
+                        if (img != l.imagePath || tex != l.texturePath) l.copy(imagePath = img, texturePath = tex) else l
+                    }
+                    is org.lumalab.app.model.TextLayer -> {
+                        val tex = l.texturePath?.let { resolvePath(it) }
+                        if (tex != l.texturePath) l.copy(texturePath = tex) else l
+                    }
+                    is org.lumalab.app.model.ShapeLayer -> {
+                        val tex = l.texturePath?.let { resolvePath(it) }
+                        if (tex != l.texturePath) l.copy(texturePath = tex) else l
+                    }
+                    else -> l
+                }
+            }
+        val synced = state.withSyncedActivePage()
+        val fixedPages = synced.pages.map { p ->
+            p.copy(background = resolveBg(p.background), layers = resolveLayers(p.layers))
+        }
+        return synced.copy(
+            background = resolveBg(synced.background),
+            layers = resolveLayers(synced.layers),
+            pages = fixedPages
+        )
+    }
+
     private fun saveStateIntoPresetDir(state: ProjectState, presetDir: File) {
+        val synced = state.withSyncedActivePage()
         val resDir = File(presetDir, "res").apply { mkdirs() }
         runCatching {
-            val plabJson = ProjectSerializer.stateToPlabJson(state, resDir)
+            val plabJson = ProjectSerializer.stateToPlabJson(synced, resDir)
             ProjectSerializer.writeTextAtomic(File(presetDir, "data.plab"), plabJson.toString())
         }
-        val extJson = ProjectSerializer.toJson(state).toString(2)
+        val extJson = ProjectSerializer.toJson(synced).toString(2)
         ProjectSerializer.writeTextAtomic(File(presetDir, "lumalab_ext.json"), extJson)
-        ProjectSerializer.renderProjectThumb(state, File(presetDir, "thumb"))
+        ProjectSerializer.renderProjectThumb(synced, File(presetDir, "thumb"))
         presetDir.setLastModified(System.currentTimeMillis())
     }
 

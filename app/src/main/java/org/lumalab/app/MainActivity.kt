@@ -1381,11 +1381,36 @@ fun LumaLabScreen(
             onDeletePresets = { vm.deleteSavedProjects(it) },
             onSharePreset = { fileName, format ->
                 scope.launch {
-                    val intent = ExportManager.shareSavedProjectAsFormat(context, fileName, format)
+                    val intent = if (format == ExportFormat.PLP) {
+                        ExportManager.shareSavedProjectsAsPlp(context, listOf(fileName))
+                    } else {
+                        ExportManager.shareSavedProjectAsFormat(context, fileName, format)
+                    }
                     if (intent != null) {
-                        context.startActivity(Intent.createChooser(intent, "Share Project (.${format.label})"))
+                        val chooser = Intent.createChooser(intent, "Share Project (.${format.label})").apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { context.startActivity(chooser) }
+                            .onFailure { vm.showMessage("No app available to share .${format.label}") }
                     } else {
                         vm.showMessage("Could not share project as .${format.label}")
+                    }
+                }
+            },
+            onSharePresets = { fileKeys ->
+                scope.launch {
+                    val intent = ExportManager.shareSavedProjectsAsPlp(context, fileKeys)
+                    if (intent != null) {
+                        val title = if (fileKeys.size > 1) "Share ${fileKeys.size} Projects (.plp)" else "Share Project (.plp)"
+                        val chooser = Intent.createChooser(intent, title).apply {
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { context.startActivity(chooser) }
+                            .onFailure { vm.showMessage("No app available to share .plp") }
+                    } else {
+                        vm.showMessage("Could not package selected project(s) as .plp")
                     }
                 }
             },

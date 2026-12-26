@@ -722,18 +722,75 @@ object ExportManager {
         pdfCanvas.restore()
     }
 
-    suspend fun shareSavedProjectAsPlp(context: Context, fileName: String): Intent? = withContext(Dispatchers.IO) {
+    suspend fun shareSavedProjectAsPlp(context: Context, fileName: String): Intent? =
+        shareSavedProjectsAsPlp(context, listOf(fileName))
+
+    suspend fun shareSavedProjectsAsPlp(context: Context, fileKeys: List<String>): Intent? = withContext(Dispatchers.IO) {
         try {
-            val zipFile = ProjectSerializer.exportProjectAsPlpZip(context, fileName)
-                ?: MyProjectsRepository.resolveSourceFile(context, fileName)?.takeIf { it.exists() }
-                ?: return@withContext null
-            val uri: Uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zipFile)
-            Intent(Intent.ACTION_SEND).apply {
-                type = "application/octet-stream"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = android.content.ClipData.newRawUri("", uri)
-                putExtra(Intent.EXTRA_SUBJECT, zipFile.name)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (fileKeys.isEmpty()) return@withContext null
+            val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val usedNames = HashSet<String>(fileKeys.size)
+            val generatedFiles = ArrayList<File>(fileKeys.size)
+
+            for (fileKey in fileKeys) {
+                val loadedState = runCatching { MyProjectsRepository.loadPreset(context, fileKey) }.getOrNull()
+                val rawName = loadedState?.projectName
+                    ?: MyProjectsRepository.resolveSourceFile(context, fileKey)?.nameWithoutExtension
+                    ?: fileKey.substringAfterLast('/').substringBeforeLast('.')
+                var safeBase = rawName.trim().ifBlank { "LumaLab_Project" }
+                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .removeSuffix(".plp")
+                    .ifBlank { "LumaLab_Project" }
+                if (!usedNames.add(safeBase.lowercase())) {
+                    var idx = 2
+                    while (!usedNames.add("${safeBase}_$idx".lowercase())) idx++
+                    safeBase = "${safeBase}_$idx"
+                }
+                val outFile = File(exportsDir, "$safeBase.plp")
+                val ok = if (loadedState != null) {
+                    ProjectSerializer.writePlpZipFromState(loadedState.withSyncedActivePage(), outFile, context)
+                } else false
+
+                if (ok && outFile.exists() && outFile.length() > 0L) {
+                    generatedFiles.add(outFile)
+                } else {
+                    val srcFile = MyProjectsRepository.resolveSourceFile(context, fileKey)
+                        ?.takeIf { it.exists() && it.isFile && it.name.endsWith(".plp", ignoreCase = true) }
+                    if (srcFile != null) {
+                        srcFile.copyTo(outFile, overwrite = true)
+                        if (outFile.exists() && outFile.length() > 0L) {
+                            generatedFiles.add(outFile)
+                        }
+                    }
+                }
+            }
+
+            if (generatedFiles.isEmpty()) return@withContext null
+            val uris = ArrayList<Uri>(generatedFiles.size)
+            for (f in generatedFiles) {
+                uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f))
+            }
+
+            if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                    clipData = android.content.ClipData.newRawUri(generatedFiles.first().name, uris.first())
+                    putExtra(Intent.EXTRA_SUBJECT, generatedFiles.first().name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                val clip = android.content.ClipData.newRawUri(generatedFiles.first().name, uris.first())
+                for (i in 1 until uris.size) {
+                    clip.addItem(android.content.ClipData.Item(uris[i]))
+                }
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "application/octet-stream"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    clipData = clip
+                    putExtra(Intent.EXTRA_SUBJECT, "${uris.size} LumaLab Projects (.plp)")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             }
         } catch (_: Throwable) {
             null

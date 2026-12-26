@@ -4435,14 +4435,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val ctx = getApplication<Application>()
+        commitLiveTransform()
+        val syncedState = _project.value.withSyncedActivePage()
+        _project.value = syncedState
         _ui.update { it.copy(isBusy = true) }
         viewModelScope.launch {
-            val ok = ProjectSerializer.saveProjectInPlace(ctx, _project.value, src)
+            val ok = ProjectSerializer.saveProjectInPlace(ctx, syncedState, src)
             refreshLibraries(force = true)
             _ui.update {
                 it.copy(
                     isBusy = false,
-                    snackbarMessage = if (ok) "Updated project '${_project.value.projectName}'" else "Failed to update project"
+                    snackbarMessage = if (ok) "Updated project '${syncedState.projectName}'" else "Failed to update project"
                 )
             }
         }
@@ -4450,10 +4453,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveProject(projectName: String) {
         val ctx = getApplication<Application>()
+        commitLiveTransform()
         val cleanName = projectName.trim().ifBlank { _project.value.projectName }
-        _project.update { it.copy(projectName = cleanName) }
+        val syncedState = _project.value.withSyncedActivePage().copy(projectName = cleanName)
+        _project.value = syncedState
         viewModelScope.launch {
-            val savedFile = ProjectSerializer.saveProject(ctx, _project.value, cleanName)
+            val savedFile = ProjectSerializer.saveProject(ctx, syncedState, cleanName)
             refreshLibraries(force = true)
             _ui.update {
                 it.copy(
@@ -4476,28 +4481,36 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) {
-                    ProjectSerializer.loadProject(ctx, fileName)
+                    val raw = ProjectSerializer.loadProject(ctx, fileName) ?: return@withContext null
+                    val synced = raw.withSyncedActivePage()
+                    BitmapUtils.clearPinnedProxies()
+                    runCatching {
+                        synced.layers.forEach { layer ->
+                            when (layer) {
+                                is TextLayer -> FontManager.loadTypefaceAsync(layer.fontKey)
+                                is BezierLayer -> if (layer.textOnPathEnabled) FontManager.loadTypefaceAsync(layer.pathFontKey)
+                                else -> Unit
+                            }
+                        }
+                        BitmapUtils.predecodeProjectLayers(synced.layers, synced.background, maxParallel = 6)
+                    }
+                    synced
                 }
                 if (loaded != null) {
-                    BitmapUtils.clearPinnedProxies()
-                    // Non-blocking background predecode + custom font warmup so My Projects opens smoothly
-                    viewModelScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            loaded.layers.forEach { layer ->
-                                when (layer) {
-                                    is TextLayer -> FontManager.loadTypefaceAsync(layer.fontKey)
-                                    is BezierLayer -> if (layer.textOnPathEnabled) FontManager.loadTypefaceAsync(layer.pathFontKey)
-                                    else -> Unit
-                                }
-                            }
-                            BitmapUtils.predecodeProjectLayers(loaded.layers, loaded.background, maxParallel = 6)
-                        }
-                    }
-                    commitProjectChange { loaded }
+                    _liveTransform.value = null
+                    gestureSnapshot = null
+                    toolSnapshot = null
+                    drawSnapshot = null
+                    pageUndoStacks.clear()
+                    pageRedoStacks.clear()
+                    hasUserEditedSession = false
+                    _project.value = loaded
+                    syncUndoFlags()
                     _ui.update {
                         it.copy(
                             activeTool = ToolKey.NONE,
                             isDrawMode = false,
+                            isMaskEditMode = false,
                             showProjectBrowserDialog = false,
                             currentProjectSource = overrideSourceKey ?: fileName,
                             currentProjectDisplayName = loaded.projectName,

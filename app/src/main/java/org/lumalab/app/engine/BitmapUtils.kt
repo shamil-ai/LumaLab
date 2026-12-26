@@ -763,9 +763,12 @@ object BitmapUtils {
         val sem = Semaphore(maxParallel.coerceIn(1, 8))
         val jobs = mutableListOf<Deferred<Boolean>>()
         if (background is CanvasBackground.Image && background.imagePath.isNotBlank()) {
+            val bgEdge = minOf(DeviceTierManager.maxEffectEdgePx, DeviceTierManager.maxWorkingProxyEdgePx)
             jobs += async {
                 sem.withPermit {
-                    getCachedBitmap(background.imagePath, MAX_DISPLAY_PROXY_DIM, allowSyncDecode = true, pinForProject = true) != null
+                    val ok565 = getCachedBitmap(background.imagePath, bgEdge, allowSyncDecode = true, pinForProject = true, preferRgb565 = true) != null
+                    val okArgb = getCachedBitmap(background.imagePath, MAX_DISPLAY_PROXY_DIM, allowSyncDecode = true, pinForProject = true, preferRgb565 = false) != null
+                    ok565 || okArgb
                 }
             }
         }

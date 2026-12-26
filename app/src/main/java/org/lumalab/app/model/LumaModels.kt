@@ -2369,6 +2369,23 @@ data class ProjectState(
         return pages.mapIndexed { i, p -> if (i == idx) active else p }
     }
 
+    fun withSyncedActivePage(): ProjectState {
+        if (pages.isEmpty()) return copy(currentPageIndex = 0)
+        val synced = resolvedPages()
+        val idx = currentPageIndex.coerceIn(0, synced.lastIndex)
+        val active = synced[idx]
+        return copy(
+            canvasWidth = active.canvasWidth,
+            canvasHeight = active.canvasHeight,
+            background = active.background,
+            layers = active.layers,
+            selectedLayerId = active.selectedLayerId,
+            globalEffects = active.globalEffects,
+            pages = synced,
+            currentPageIndex = idx
+        )
+    }
+
     fun pageProjectState(pageIndex: Int): ProjectState {
         val all = resolvedPages()
         val idx = pageIndex.coerceIn(0, all.lastIndex)

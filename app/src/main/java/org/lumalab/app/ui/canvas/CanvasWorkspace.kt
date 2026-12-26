@@ -514,6 +514,7 @@ fun CanvasWorkspace(
     } else null
     val renderContentKey = remember(
         project.projectId,
+        project.currentPageIndex,
         project.canvasWidth,
         project.canvasHeight,
         project.background,
@@ -529,6 +530,7 @@ fun CanvasWorkspace(
     ) {
         listOf(
             project.projectId,
+            project.currentPageIndex,
             project.canvasWidth,
             project.canvasHeight,
             project.background,

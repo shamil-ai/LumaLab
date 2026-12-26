@@ -62,6 +62,20 @@ data class CloudStickerCategory(
 )
 
 @Immutable
+data class FolderNode(
+    val name: String,
+    val fullPath: String,
+    val pathSegments: List<String>,
+    val subFolders: List<FolderNode>,
+    val directItems: List<CloudStickerItem>,
+    val leafFolders: List<CloudStickerFolder>,
+    val totalStickerCount: Int,
+    val totalBytes: Long,
+    val previewThumbs: List<Pair<String, String>>,
+    val isDownloaded: Boolean = false
+)
+
+@Immutable
 data class CloudStickerCatalog(
     val version: Int,
     val repo: String,
@@ -196,6 +210,121 @@ object AssetCacheManager {
             if (!isFolderDownloaded(context, f)) return false
         }
         return true
+    }
+
+    fun isFolderNodeDownloaded(context: Context, node: FolderNode): Boolean {
+        if (node.totalStickerCount <= 0) return false
+        for (it in node.directItems) {
+            if (!isStickerDownloaded(context, it.relPath)) return false
+        }
+        for (sub in node.subFolders) {
+            if (!isFolderNodeDownloaded(context, sub)) return false
+        }
+        return true
+    }
+
+    fun buildCategoryFolderTree(category: CloudStickerCategory): FolderNode {
+        class MutableNode(val name: String, val pathSegments: List<String>) {
+            val children = LinkedHashMap<String, MutableNode>()
+            val directItems = ArrayList<CloudStickerItem>()
+            val directFolders = ArrayList<CloudStickerFolder>()
+        }
+
+        val root = MutableNode(category.name, emptyList())
+        for (folder in category.folders) {
+            val rawSegs = folder.rawPath.split('/').map { it.trim() }.filter { it.isNotBlank() }
+            val relSegs = when {
+                rawSegs.isNotEmpty() &&
+                    (rawSegs.first().equals(category.name, ignoreCase = true) ||
+                        rawSegs.first().equals(category.id, ignoreCase = true)) -> rawSegs.drop(1)
+                rawSegs.isNotEmpty() -> rawSegs
+                else -> folder.displayName.split('/').map { it.trim() }.filter { it.isNotBlank() }
+            }
+            var cur = root
+            val acc = ArrayList<String>(relSegs.size)
+            for (seg in relSegs) {
+                acc.add(seg)
+                cur = cur.children.getOrPut(seg) { MutableNode(seg, acc.toList()) }
+            }
+            cur.directFolders.add(folder)
+            cur.directItems.addAll(folder.items)
+        }
+
+        fun freeze(m: MutableNode): FolderNode {
+            val frozenChildren = m.children.values.map { freeze(it) }
+            val dedupDirectItems = m.directItems.distinctBy { it.relPath }
+            val allLeafFolders = (m.directFolders + frozenChildren.flatMap { it.leafFolders }).distinctBy { it.id }
+            val totalCount = dedupDirectItems.size + frozenChildren.sumOf { it.totalStickerCount }
+            val totalBytes = m.directFolders.sumOf { it.zipBytes } + frozenChildren.sumOf { it.totalBytes }
+            val fullPath = if (m.pathSegments.isEmpty()) category.name else "${category.name}/${m.pathSegments.joinToString("/")}"
+
+            val previews = ArrayList<Pair<String, String>>(4)
+            val childQueues = frozenChildren.map { it.previewThumbs.iterator() }
+            while (previews.size < 4 && childQueues.any { it.hasNext() }) {
+                for (it in childQueues) {
+                    if (previews.size >= 4) break
+                    if (it.hasNext()) {
+                        val pair = it.next()
+                        if (previews.none { p -> p.second == pair.second && p.first == pair.first }) {
+                            previews.add(pair)
+                        }
+                    }
+                }
+            }
+            if (previews.size < 4) {
+                for (item in dedupDirectItems) {
+                    if (previews.size >= 4) break
+                    val pair = item.thumbRelPath to item.relPath
+                    if (previews.none { p -> p.second == pair.second && p.first == pair.first }) {
+                        previews.add(pair)
+                    }
+                }
+            }
+
+            return FolderNode(
+                name = m.name,
+                fullPath = fullPath,
+                pathSegments = m.pathSegments,
+                subFolders = frozenChildren,
+                directItems = dedupDirectItems,
+                leafFolders = allLeafFolders,
+                totalStickerCount = totalCount,
+                totalBytes = totalBytes,
+                previewThumbs = previews,
+                isDownloaded = false
+            )
+        }
+
+        return freeze(root)
+    }
+
+    fun resolveNodeAtPath(root: FolderNode, path: List<String>): FolderNode {
+        var cur = root
+        for (seg in path) {
+            cur = cur.subFolders.firstOrNull { it.name == seg } ?: break
+        }
+        return cur
+    }
+
+    fun collectAllItems(node: FolderNode): List<Pair<CloudStickerItem, String>> {
+        val out = ArrayList<Pair<CloudStickerItem, String>>(node.totalStickerCount.coerceAtLeast(16))
+        fun walk(n: FolderNode) {
+            for (item in n.directItems) {
+                out.add(item to n.fullPath)
+            }
+            for (sub in n.subFolders) {
+                walk(sub)
+            }
+        }
+        walk(node)
+        return out
+    }
+
+    fun resolveNodeProgress(node: FolderNode, progressMap: Map<String, Float>): Float? {
+        progressMap[node.fullPath]?.let { return it }
+        val activeLeaves = node.leafFolders.mapNotNull { progressMap[it.id] }
+        if (activeLeaves.isEmpty()) return null
+        return (activeLeaves.sum() / node.leafFolders.size.coerceAtLeast(1)).coerceIn(0.02f, 0.99f)
     }
 
     fun areAllCategoriesDownloaded(context: Context): Boolean {
@@ -450,6 +579,83 @@ object AssetCacheManager {
                 _downloadState.update {
                     it.copy(
                         folderProgress = it.folderProgress - folder.id,
+                        downloadedRevision = it.downloadedRevision + 1
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Downloads all un-downloaded leaf folder .zip packs inside [node] recursively
+     * into their nested paths under `filesDir/stickers/<Category>/<Sub1>/<Sub2>/...`.
+     */
+    fun downloadFolderNode(context: Context, node: FolderNode) {
+        val appCtx = context.applicationContext
+        if (node.leafFolders.size == 1 && node.subFolders.isEmpty()) {
+            downloadFolderPack(appCtx, node.leafFolders.first())
+            return
+        }
+        val key = "node:${node.fullPath}"
+        if (inFlightFetches.putIfAbsent(key, true) != null) return
+        val pending = node.leafFolders.filter { !isFolderDownloaded(appCtx, it) }
+        if (pending.isEmpty()) {
+            inFlightFetches.remove(key)
+            _downloadState.update { it.copy(downloadedRevision = it.downloadedRevision + 1) }
+            return
+        }
+        scope.launch {
+            try {
+                _downloadState.update {
+                    it.copy(folderProgress = it.folderProgress + (node.fullPath to 0.02f))
+                }
+                val totalBytes = pending.sumOf { it.zipBytes.coerceAtLeast(1L) }.coerceAtLeast(1L)
+                var completedBytes = 0L
+                for (folder in pending) {
+                    if (isFolderDownloaded(appCtx, folder)) {
+                        completedBytes += folder.zipBytes.coerceAtLeast(1L)
+                        continue
+                    }
+                    val childKey = "folder:${folder.id}"
+                    if (inFlightFetches.putIfAbsent(childKey, true) != null) continue
+                    try {
+                        downloadSemaphore.withPermit {
+                            downloadAndExtractZip(
+                                context = appCtx,
+                                zipName = folder.zipName,
+                                expectedBytes = folder.zipBytes,
+                                destRoot = stickersRootDir(appCtx)
+                            ) { frac ->
+                                val overall = (completedBytes + (folder.zipBytes.coerceAtLeast(1L) * frac).toLong()).toFloat() / totalBytes
+                                _downloadState.update {
+                                    it.copy(
+                                        folderProgress = it.folderProgress +
+                                            (node.fullPath to overall.coerceIn(0.02f, 0.99f)) +
+                                            (folder.id to frac.coerceIn(0.02f, 0.99f))
+                                    )
+                                }
+                            }
+                            folder.items.forEach { item ->
+                                val f = localStickerFile(appCtx, item.relPath)
+                                if (f.exists() && f.length() > 32L) localExistCache[item.relPath] = true
+                            }
+                        }
+                    } finally {
+                        inFlightFetches.remove(childKey)
+                        _downloadState.update {
+                            it.copy(
+                                folderProgress = it.folderProgress - folder.id,
+                                downloadedRevision = it.downloadedRevision + 1
+                            )
+                        }
+                    }
+                    completedBytes += folder.zipBytes.coerceAtLeast(1L)
+                }
+            } finally {
+                inFlightFetches.remove(key)
+                _downloadState.update {
+                    it.copy(
+                        folderProgress = it.folderProgress - node.fullPath,
                         downloadedRevision = it.downloadedRevision + 1
                     )
                 }

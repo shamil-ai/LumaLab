@@ -29,36 +29,39 @@ object ProjectSerializer {
     }
 
     internal fun saveInternalFallback(context: Context, state: ProjectState, rawName: String): String {
+        val synced = state.withSyncedActivePage()
         val dir = File(context.filesDir, PROJECTS_DIR).apply { mkdirs() }
         val baseName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "LumaLab_Project" }
         val fileName = if (baseName.endsWith(EXT)) baseName else "$baseName$EXT"
         val outFile = File(dir, fileName)
-        writeTextAtomic(outFile, toJson(state).toString(2))
-        renderProjectThumb(state, File(dir, "${outFile.nameWithoutExtension}.thumb.png"))
+        writeTextAtomic(outFile, toJson(synced).toString(2))
+        renderProjectThumb(synced, File(dir, "${outFile.nameWithoutExtension}.thumb.png"))
         return fileName
     }
 
     internal fun loadInternalFallback(context: Context, fileName: String): ProjectState? {
         val file = getInternalFallbackFile(context, fileName)
         if (!file.exists()) return null
-        return runCatching { fromJson(JSONObject(file.readText())) }.getOrNull()
+        val text = runCatching { file.readText().trim().removePrefix("\uFEFF") }.getOrNull() ?: return null
+        return runCatching { fromJson(JSONObject(text)) }.getOrNull()
     }
 
     internal fun getInternalFallbackFile(context: Context, fileName: String): File =
         File(File(context.filesDir, PROJECTS_DIR), fileName)
 
     suspend fun saveProjectInPlace(context: Context, state: ProjectState, sourceKey: String): Boolean =
-        MyProjectsRepository.savePresetInPlace(context, state, sourceKey) != null
+        MyProjectsRepository.savePresetInPlace(context, state.withSyncedActivePage(), sourceKey) != null
 
     suspend fun saveProject(context: Context, state: ProjectState, customFileName: String? = null): String? =
-        MyProjectsRepository.convertAndSaveAsPreset(context, state, customFileName)
+        MyProjectsRepository.convertAndSaveAsPreset(context, state.withSyncedActivePage(), customFileName)
 
     private const val MAX_AUTOSAVE_ENTRIES = 10
 
     suspend fun saveAutosave(context: Context, state: ProjectState) {
         withContext(Dispatchers.IO) {
             runCatching {
-                val jsonText = toJson(state).toString()
+                val synced = state.withSyncedActivePage()
+                val jsonText = toJson(synced).toString()
                 writeTextAtomic(File(context.filesDir, "autosave.lb"), jsonText)
                 if (PixelLabStorage.ensureLumaLabDirs(context)) {
                     val stamp = System.currentTimeMillis().toString()
@@ -144,11 +147,14 @@ object ProjectSerializer {
         MyProjectsRepository.renamePreset(context, oldFileName, newTitle)
 
     fun writePlpZipFromState(state: ProjectState, outZip: File, context: Context): Boolean {
-        val tmpResDir = File(context.cacheDir, "plp_res_${System.currentTimeMillis()}").apply { mkdirs() }
-        val thumbTmp = File(context.cacheDir, "plp_thumb_${System.currentTimeMillis()}.jpg")
+        val synced = state.withSyncedActivePage()
+        val uid = java.util.UUID.randomUUID().toString()
+        val tmpResDir = File(context.cacheDir, "plp_res_$uid").apply { mkdirs() }
+        val thumbTmp = File(context.cacheDir, "plp_thumb_$uid.jpg")
         return try {
-            val plabJson = stateToPlabJson(state, tmpResDir)
-            renderProjectThumb(state, thumbTmp)
+            outZip.parentFile?.mkdirs()
+            val plabJson = stateToPlabJson(synced, tmpResDir)
+            renderProjectThumb(synced, thumbTmp)
 
             java.util.zip.ZipOutputStream(outZip.outputStream()).use { zos ->
                 zos.putNextEntry(java.util.zip.ZipEntry("data.plab"))
@@ -162,7 +168,7 @@ object ProjectSerializer {
                 }
 
                 zos.putNextEntry(java.util.zip.ZipEntry("lumalab.json"))
-                zos.write(toJson(state).toString(2).toByteArray(Charsets.UTF_8))
+                zos.write(toJson(synced).toString(2).toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
 
                 tmpResDir.listFiles()?.forEach { rf ->
@@ -595,19 +601,22 @@ object ProjectSerializer {
     }
 
     fun toJson(state: ProjectState): JSONObject {
-        val pages = state.resolvedPages()
+        val synced = state.withSyncedActivePage()
+        val pages = synced.resolvedPages()
+        val activeIdx = synced.currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
         return JSONObject().apply {
             put("version", 3)
-            put("projectId", state.projectId)
-            put("projectName", state.projectName)
-            put("canvasWidth", state.canvasWidth)
-            put("canvasHeight", state.canvasHeight)
-            put("background", backgroundToJson(state.background))
-            put("globalEffects", effectsToJson(state.globalEffects))
+            put("projectId", synced.projectId)
+            put("projectName", synced.projectName)
+            put("canvasWidth", synced.canvasWidth)
+            put("canvasHeight", synced.canvasHeight)
+            put("background", backgroundToJson(synced.background))
+            put("globalEffects", effectsToJson(synced.globalEffects))
             put("layers", JSONArray().apply {
-                state.layers.forEach { put(layerToJson(it)) }
+                synced.layers.forEach { put(layerToJson(it)) }
             })
-            put("currentPageIndex", state.currentPageIndex)
+            put("currentPageIndex", activeIdx)
+            put("activePageIndex", activeIdx)
             put("pages", JSONArray().apply {
                 pages.forEach { p ->
                     put(JSONObject().apply {
@@ -636,44 +645,89 @@ object ProjectSerializer {
             }
         }
 
+        val topW = json.optInt("canvasWidth", 1080).coerceIn(100, 4096)
+        val topH = json.optInt("canvasHeight", 1080).coerceIn(100, 4096)
+        val topBg = parseBackgroundField(json)
+        val topEffects = json.optJSONObject("globalEffects")?.let { jsonToEffects(it) } ?: GlobalEffects()
+        val topLayers = parseLayers(json.optJSONArray("layers"))
+
         val pagesArr = json.optJSONArray("pages")
-        val parsedPages = if (pagesArr != null && pagesArr.length() > 0) {
+        val rawIdx = when {
+            json.has("currentPageIndex") -> json.optInt("currentPageIndex", 0)
+            json.has("activePageIndex") -> json.optInt("activePageIndex", 0)
+            else -> 0
+        }
+        val rawParsedPages = if (pagesArr != null && pagesArr.length() > 0) {
             buildList {
                 for (i in 0 until pagesArr.length()) {
                     val po = pagesArr.optJSONObject(i) ?: continue
+                    val pageBg = parseBackgroundField(po)
+                        ?: if (i == rawIdx && topBg != null) topBg else CanvasBackground.SolidColor(0xFFFFFFFF.toInt())
+                    val pageLayers = if (po.has("layers")) parseLayers(po.optJSONArray("layers"))
+                    else if (i == rawIdx) topLayers else emptyList()
                     add(
                         PageState(
                             id = po.optString("id", java.util.UUID.randomUUID().toString()),
                             name = po.optString("name", "Page ${i + 1}"),
-                            canvasWidth = po.optInt("canvasWidth", 1080).coerceIn(100, 4096),
-                            canvasHeight = po.optInt("canvasHeight", 1080).coerceIn(100, 4096),
-                            background = po.optJSONObject("background")?.let { jsonToBackground(it) }
-                                ?: CanvasBackground.SolidColor(0xFF0D0E12.toInt()),
-                            layers = parseLayers(po.optJSONArray("layers")),
-                            globalEffects = po.optJSONObject("globalEffects")?.let { jsonToEffects(it) } ?: GlobalEffects()
+                            canvasWidth = po.optInt("canvasWidth", topW).coerceIn(100, 4096),
+                            canvasHeight = po.optInt("canvasHeight", topH).coerceIn(100, 4096),
+                            background = pageBg,
+                            layers = pageLayers,
+                            globalEffects = po.optJSONObject("globalEffects")?.let { jsonToEffects(it) }
+                                ?: if (i == rawIdx) topEffects else GlobalEffects()
                         )
                     )
                 }
             }
         } else emptyList()
 
-        val curIdx = json.optInt("currentPageIndex", 0).coerceIn(0, (parsedPages.size - 1).coerceAtLeast(0))
+        val curIdx = rawIdx.coerceIn(0, (rawParsedPages.size - 1).coerceAtLeast(0))
+        val parsedPages = if (rawParsedPages.isNotEmpty()) {
+            rawParsedPages.mapIndexed { idx, p ->
+                if (idx == curIdx && p.layers.isEmpty() && topLayers.isNotEmpty()) {
+                    p.copy(
+                        layers = topLayers,
+                        background = if (pagesArr?.optJSONObject(idx)?.has("background") == true) p.background else (topBg ?: p.background)
+                    )
+                } else p
+            }
+        } else emptyList()
+
         val activePage = parsedPages.getOrNull(curIdx)
 
         return ProjectState(
             projectId = json.optString("projectId", java.util.UUID.randomUUID().toString()),
             projectName = json.optString("projectName", "Untitled LumaLab"),
-            canvasWidth = activePage?.canvasWidth ?: json.optInt("canvasWidth", 1080).coerceIn(100, 4096),
-            canvasHeight = activePage?.canvasHeight ?: json.optInt("canvasHeight", 1080).coerceIn(100, 4096),
-            background = activePage?.background ?: json.optJSONObject("background")?.let { jsonToBackground(it) }
-                ?: CanvasBackground.SolidColor(0xFF0D0E12.toInt()),
-            layers = activePage?.layers ?: parseLayers(json.optJSONArray("layers")),
+            canvasWidth = activePage?.canvasWidth ?: topW,
+            canvasHeight = activePage?.canvasHeight ?: topH,
+            background = activePage?.background ?: topBg ?: CanvasBackground.SolidColor(0xFF0D0E12.toInt()),
+            layers = activePage?.layers ?: topLayers,
             selectedLayerId = null,
-            globalEffects = activePage?.globalEffects ?: json.optJSONObject("globalEffects")?.let { jsonToEffects(it) }
-                ?: GlobalEffects(),
+            globalEffects = activePage?.globalEffects ?: topEffects,
             pages = parsedPages,
             currentPageIndex = curIdx
         )
+    }
+
+    private fun parseBackgroundField(container: JSONObject): CanvasBackground? {
+        val bgObj = container.optJSONObject("background")
+        if (bgObj != null) return jsonToBackground(bgObj)
+        val raw = container.opt("background")
+        when (raw) {
+            is Number -> return CanvasBackground.SolidColor(raw.toInt())
+            is String -> {
+                val s = raw.trim()
+                if (s.equals("transparent", ignoreCase = true)) return CanvasBackground.Transparent
+                if (s.isNotEmpty()) return CanvasBackground.Image(s)
+            }
+        }
+        if (container.has("backgroundColor")) {
+            return CanvasBackground.SolidColor(container.optInt("backgroundColor", 0xFF0D0E12.toInt()))
+        }
+        if (container.has("bgColor")) {
+            return CanvasBackground.SolidColor(container.optInt("bgColor", 0xFF0D0E12.toInt()))
+        }
+        return null
     }
 
     private fun backgroundToJson(bg: CanvasBackground): JSONObject = JSONObject().apply {
@@ -691,15 +745,35 @@ object ProjectSerializer {
         }
     }
 
-    private fun jsonToBackground(json: JSONObject): CanvasBackground = when (json.optString("type")) {
-        "solid" -> CanvasBackground.SolidColor(json.optInt("color", 0xFF0D0E12.toInt()))
-        "gradient" -> CanvasBackground.Gradient(
-            json.optJSONObject("gradient")?.let { jsonToGradient(it) }
-                ?: GradientConfig(0xFF101522.toInt(), 0xFF0A0C12.toInt())
-        )
-        "transparent" -> CanvasBackground.Transparent
-        "image" -> CanvasBackground.Image(json.optString("imagePath", ""))
-        else -> CanvasBackground.SolidColor(0xFF0D0E12.toInt())
+    private fun jsonToBackground(json: JSONObject): CanvasBackground {
+        val normType = json.optString("type").trim().lowercase()
+        return when {
+            normType == "solid" || normType == "solidcolor" || normType == "color" ->
+                CanvasBackground.SolidColor(json.optInt("color", 0xFF0D0E12.toInt()))
+            normType == "gradient" -> CanvasBackground.Gradient(
+                json.optJSONObject("gradient")?.let { jsonToGradient(it) }
+                    ?: GradientConfig(0xFF101522.toInt(), 0xFF0A0C12.toInt())
+            )
+            normType == "transparent" -> CanvasBackground.Transparent
+            normType == "image" || normType == "bitmap" || normType == "photo" -> {
+                val path = json.optString("imagePath")
+                    .ifBlank { json.optString("path") }
+                    .ifBlank { json.optString("uri") }
+                if (path.isNotBlank()) CanvasBackground.Image(path)
+                else CanvasBackground.SolidColor(json.optInt("color", 0xFFFFFFFF.toInt()))
+            }
+            json.has("gradient") -> CanvasBackground.Gradient(
+                json.optJSONObject("gradient")?.let { jsonToGradient(it) }
+                    ?: GradientConfig(0xFF101522.toInt(), 0xFF0A0C12.toInt())
+            )
+            json.has("imagePath") -> {
+                val path = json.optString("imagePath")
+                if (path.isNotBlank()) CanvasBackground.Image(path)
+                else CanvasBackground.SolidColor(0xFFFFFFFF.toInt())
+            }
+            json.has("color") -> CanvasBackground.SolidColor(json.optInt("color", 0xFF0D0E12.toInt()))
+            else -> CanvasBackground.SolidColor(0xFF0D0E12.toInt())
+        }
     }
 
     private fun gradientToJson(g: GradientConfig): JSONObject = JSONObject().apply {
@@ -1922,7 +1996,7 @@ object ProjectSerializer {
         val parentGroupId = if (json.has("parentGroupId")) json.optString("parentGroupId").takeIf { it.isNotBlank() } else null
         val linkUrl = if (json.has("linkUrl")) json.optString("linkUrl").takeIf { it.isNotBlank() } else null
 
-        val parsed: CanvasLayer? = when (json.optString("type")) {
+        val parsed: CanvasLayer? = when (json.optString("type").trim().lowercase().removeSuffix("layer")) {
             "text" -> TextLayer(
                 id = id, name = name, x = x, y = y, width = width, height = height,
                 scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,

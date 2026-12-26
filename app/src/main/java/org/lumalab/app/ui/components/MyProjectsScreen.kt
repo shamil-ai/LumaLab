@@ -129,6 +129,7 @@ fun MyProjectsScreen(
     onDeletePreset: (String) -> Unit,
     onDeletePresets: (Collection<String>) -> Unit = { keys -> keys.forEach(onDeletePreset) },
     onSharePreset: (fileKey: String, format: ExportFormat) -> Unit,
+    onSharePresets: (fileKeys: List<String>) -> Unit = { keys -> keys.firstOrNull()?.let { onSharePreset(it, ExportFormat.PLP) } },
     onImportExternal: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -335,19 +336,28 @@ fun MyProjectsScreen(
                         )
                         Spacer(Modifier.weight(1f))
                         if (activeSelCount > 0) {
-                            val firstSelected = displayed.firstOrNull { selectedKeys[it.fileName] == true }
-                            if (firstSelected != null) {
+                            val selectedList = displayed
+                                .filter { selectedKeys[it.fileName] == true }
+                                .map { it.fileName }
+                                .ifEmpty { selectedKeys.filterValues { it }.keys.toList() }
+                            if (selectedList.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(Color(0xFF262626))
-                                        .clickable { onSharePreset(firstSelected.fileName, ExportFormat.PLP) }
+                                        .border(1.dp, Color(0xFF525252), RoundedCornerShape(6.dp))
+                                        .clickable { onSharePresets(selectedList) }
                                         .padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(Icons.Default.Share, "Share", tint = Color.White, modifier = Modifier.size(14.dp))
-                                    Text("Share .plp", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = if (selectedList.size > 1) "Share .plp (${selectedList.size})" else "Share .plp",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                             Row(

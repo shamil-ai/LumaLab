@@ -97,8 +97,8 @@ import org.lumalab.app.engine.BitmapUtils
 import org.lumalab.app.engine.BundledAssetManager
 import org.lumalab.app.engine.CanvasRenderer
 import org.lumalab.app.engine.CloudStickerCategory
-import org.lumalab.app.engine.CloudStickerFolder
 import org.lumalab.app.engine.CloudStickerItem
+import org.lumalab.app.engine.FolderNode
 import org.lumalab.app.engine.FontManager
 import org.lumalab.app.engine.PixelLabStorage
 import org.lumalab.app.engine.PlabTextStyle
@@ -1128,22 +1128,14 @@ private fun CloudStickerThumbCard(
 
 @Composable
 private fun CloudFolderCard(
-    folder: CloudStickerFolder,
+    node: FolderNode,
     isDownloaded: Boolean,
     progress: Float?,
     onOpenFolder: () -> Unit,
     onDownloadFolder: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val previews = remember(folder.previewThumbPaths, folder.items) {
-        if (folder.previewThumbPaths.isNotEmpty()) {
-            folder.previewThumbPaths.mapIndexed { idx, tp ->
-                tp to (folder.items.getOrNull(idx)?.relPath ?: "")
-            }
-        } else {
-            folder.items.take(4).map { it.thumbRelPath to it.relPath }
-        }
-    }
+    val previews = node.previewThumbs
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
@@ -1231,7 +1223,7 @@ private fun CloudFolderCard(
         }
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                text = folder.displayName,
+                text = node.name,
                 color = Color.White,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1239,7 +1231,7 @@ private fun CloudFolderCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${folder.count} • ${AssetCacheManager.formatBytes(folder.zipBytes)}",
+                text = "${node.totalStickerCount} • ${AssetCacheManager.formatBytes(node.totalBytes)}",
                 color = Color(0xFF94A3B8),
                 fontSize = 9.sp,
                 maxLines = 1,
@@ -1400,7 +1392,7 @@ fun AssetLibraryBrowserBody(
     // Tabs: 0=Malayalam, 1=English, 2=Arabic, 3=Icons, 4=3D, 5=Pro, 6=My
     var tab by remember { mutableIntStateOf(0) }
     var stickerSearchQuery by remember { mutableStateOf("") }
-    var openCloudFolderId by remember(tab) { mutableStateOf<String?>(null) }
+    var currentFolderPath by remember(tab) { mutableStateOf<List<String>>(emptyList()) }
     var openBundledFolder by remember(tab) { mutableStateOf<String?>(null) }
     var quickMode by remember(tab) { mutableStateOf("Folders") }
 
@@ -1434,25 +1426,28 @@ fun AssetLibraryBrowserBody(
         cloudCatalog?.categories?.firstOrNull { it.id.equals(targetId, ignoreCase = true) }
     } else null
 
-    val allCloudItemsInCat = remember(activeCloudCat) {
-        activeCloudCat?.folders?.flatMap { f ->
-            f.items.map { it to f.displayName }
-        } ?: emptyList()
+    val cloudRootNode = remember(activeCloudCat) {
+        activeCloudCat?.let { AssetCacheManager.buildCategoryFolderTree(it) }
+    }
+    val currentCloudNode = remember(cloudRootNode, currentFolderPath) {
+        cloudRootNode?.let { AssetCacheManager.resolveNodeAtPath(it, currentFolderPath) }
+    }
+    val effectiveFolderPath = currentCloudNode?.pathSegments ?: emptyList()
+
+    val allCloudItemsInCat = remember(cloudRootNode) {
+        cloudRootNode?.let { AssetCacheManager.collectAllItems(it) } ?: emptyList()
     }
 
     val searchQuery = stickerSearchQuery.trim().lowercase()
-    val isShowingCloudFolderGrid = isCloudTab && quickMode == "Folders" && openCloudFolderId == null && searchQuery.isEmpty()
-    val openCloudFolder = remember(activeCloudCat, openCloudFolderId) {
-        activeCloudCat?.folders?.firstOrNull { it.id == openCloudFolderId }
-    }
+    val isBrowsingCloudTree = isCloudTab && quickMode == "Folders" && searchQuery.isEmpty()
 
-    val displayedCloudItems = remember(activeCloudCat, allCloudItemsInCat, searchQuery, quickMode, openCloudFolder, favoriteIds, recentIds) {
+    val displayedCloudItems = remember(activeCloudCat, allCloudItemsInCat, searchQuery, quickMode, currentCloudNode, favoriteIds, recentIds) {
         if (!isCloudTab) emptyList()
         else if (searchQuery.isNotEmpty()) {
             allCloudItemsInCat
-                .filter { (it, folderName) ->
+                .filter { (it, folderPath) ->
                     it.fileName.lowercase().contains(searchQuery) ||
-                        folderName.lowercase().contains(searchQuery) ||
+                        folderPath.lowercase().contains(searchQuery) ||
                         it.relPath.lowercase().contains(searchQuery)
                 }
                 .map { it.first }
@@ -1460,7 +1455,7 @@ fun AssetLibraryBrowserBody(
             when (quickMode) {
                 "★" -> allCloudItemsInCat.map { it.first }.filter { it.relPath in favoriteIds }
                 "🕒" -> recentIds.mapNotNull { rid -> allCloudItemsInCat.firstOrNull { it.first.relPath == rid }?.first }
-                else -> openCloudFolder?.items ?: emptyList()
+                else -> currentCloudNode?.directItems ?: emptyList()
             }
         }
     }
@@ -1501,7 +1496,9 @@ fun AssetLibraryBrowserBody(
     val tabLabels = remember {
         listOf("Malayalam", "English", "Arabic", "Icons", "3D", "Pro", "My")
     }
-    val colCount = if (isShowingCloudFolderGrid || isShowingBundledFolderGrid) (if (compactMode) 2 else 3) else 4
+    val folderSpan = if (compactMode) 6 else 4
+    val itemSpan = 3
+    val hasCloudSubfoldersAtCurrentLevel = isBrowsingCloudTree && (currentCloudNode?.subFolders?.isNotEmpty() == true)
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (compactMode && onRequestExpandFull != null) {
@@ -1637,11 +1634,11 @@ fun AssetLibraryBrowserBody(
                                 RoundedCornerShape(8.dp)
                             )
                             .clickable {
-                                quickMode = mode
-                                if (mode == "Folders") {
-                                    openCloudFolderId = null
+                                if (mode == "Folders" && quickMode == "Folders") {
+                                    currentFolderPath = emptyList()
                                     openBundledFolder = null
                                 }
+                                quickMode = mode
                             }
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center
@@ -1658,65 +1655,97 @@ fun AssetLibraryBrowserBody(
             }
         }
 
-        // Compact Download Action Bar (Category Download + Download All + Auto-Download) OR Opened Folder Header
+        // Compact Download Action Bar OR Clickable Horizontal Breadcrumb Bar
         if (isCloudTab) {
-            val curFolder = openCloudFolder
-            if (curFolder != null && searchQuery.isEmpty() && quickMode == "Folders") {
-                val fldDownloaded = remember(curFolder, dlState.downloadedRevision) {
-                    AssetCacheManager.isFolderDownloaded(dlgCtx, curFolder)
+            val curNode = currentCloudNode
+            if (curNode != null && effectiveFolderPath.isNotEmpty() && searchQuery.isEmpty() && quickMode == "Folders") {
+                val nodeDownloaded = remember(curNode.fullPath, dlState.downloadedRevision) {
+                    AssetCacheManager.isFolderNodeDownloaded(dlgCtx, curNode)
                 }
-                val fldProg = dlState.folderProgress[curFolder.id]
+                val nodeProg = AssetCacheManager.resolveNodeProgress(curNode, dlState.folderProgress)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
                             .background(Color(0xFF262626))
-                            .border(1.dp, Color(0xFF404040), RoundedCornerShape(8.dp))
-                            .clickable { openCloudFolderId = null }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .border(1.dp, Color(0xFF404040), RoundedCornerShape(7.dp))
+                            .clickable { currentFolderPath = effectiveFolderPath.dropLast(1) },
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
                             tint = Color.White,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(13.dp)
                         )
-                        Text("Back", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Text(
-                        text = "${curFolder.displayName} (${curFolder.count})",
-                        color = Color.White,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        val rootLabel = activeCloudCat?.name ?: tabLabels[tab]
+                        Text(
+                            text = rootLabel,
+                            color = Color(0xFF94A3B8),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .clickable { currentFolderPath = emptyList() }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                        effectiveFolderPath.forEachIndexed { segIdx, segName ->
+                            val isLast = segIdx == effectiveFolderPath.lastIndex
+                            Text("›", color = Color(0xFF64748B), fontSize = 11.sp)
+                            Text(
+                                text = segName,
+                                color = if (isLast) Color.White else Color(0xFFCBD5E1),
+                                fontSize = 10.8.sp,
+                                fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .then(
+                                        if (isLast) Modifier.background(Color(0xFF262626))
+                                        else Modifier
+                                    )
+                                    .clickable(enabled = !isLast) {
+                                        currentFolderPath = effectiveFolderPath.take(segIdx + 1)
+                                    }
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (fldDownloaded) Color(0xFF166534) else Color(0xFF262626))
-                            .border(1.dp, if (fldDownloaded) Color(0xFF22C55E) else Color(0xFF737373), RoundedCornerShape(8.dp))
-                            .clickable(enabled = !fldDownloaded && fldProg == null) {
-                                AssetCacheManager.downloadFolderPack(dlgCtx, curFolder)
+                            .background(if (nodeDownloaded) Color(0xFF166534) else Color(0xFF262626))
+                            .border(1.dp, if (nodeDownloaded) Color(0xFF22C55E) else Color(0xFF737373), RoundedCornerShape(8.dp))
+                            .clickable(enabled = !nodeDownloaded && nodeProg == null) {
+                                AssetCacheManager.downloadFolderNode(dlgCtx, curNode)
                             }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = when {
-                                fldProg != null -> "${(fldProg * 100).roundToInt()}%"
-                                fldDownloaded -> "✓ Saved"
-                                else -> "↓ Download"
+                                nodeProg != null -> "${(nodeProg * 100).roundToInt()}%"
+                                nodeDownloaded -> "✓ Saved"
+                                else -> "↓ ${AssetCacheManager.formatBytes(curNode.totalBytes)}"
                             },
                             color = Color.White,
-                            fontSize = 10.sp,
+                            fontSize = 9.8.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
@@ -1840,12 +1869,12 @@ fun AssetLibraryBrowserBody(
             }
         }
 
-        // Main Scrollable Grid
+        // Main Scrollable Grid (12-track grid allows 2/3-col folders + 4-col stickers seamlessly)
         LazyVerticalGrid(
-            columns = GridCells.Fixed(colCount),
+            columns = GridCells.Fixed(12),
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(if (isShowingCloudFolderGrid || isShowingBundledFolderGrid) 7.dp else 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (isShowingCloudFolderGrid || isShowingBundledFolderGrid) 7.dp else 5.dp)
+            verticalArrangement = Arrangement.spacedBy(if (hasCloudSubfoldersAtCurrentLevel || isShowingBundledFolderGrid) 7.dp else 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (hasCloudSubfoldersAtCurrentLevel || isShowingBundledFolderGrid) 7.dp else 5.dp)
         ) {
             if (tab == 6) {
                 item(key = "hdr_actions", span = { GridItemSpan(maxLineSpan) }) {
@@ -1878,7 +1907,7 @@ fun AssetLibraryBrowserBody(
                         }
                     }
                 } else {
-                    items(myStickers, key = { it.id }, contentType = { "my_sticker" }) { st ->
+                    items(myStickers, key = { it.id }, span = { GridItemSpan(itemSpan) }, contentType = { "my_sticker" }) { st ->
                         val bmp by produceState<Bitmap?>(initialValue = null, key1 = st.path) {
                             value = BundledAssetManager.getThumbnailBitmap(st.path, 220)
                         }
@@ -1943,85 +1972,103 @@ fun AssetLibraryBrowserBody(
                             }
                         }
                     }
-                } else if (isShowingCloudFolderGrid) {
-                    items(cat.folders, key = { it.id }, contentType = { "cloud_folder" }) { folder ->
-                        val fldDone = remember(folder.id, dlState.downloadedRevision) {
-                            AssetCacheManager.isFolderDownloaded(dlgCtx, folder)
-                        }
-                        CloudFolderCard(
-                            folder = folder,
-                            isDownloaded = fldDone,
-                            progress = dlState.folderProgress[folder.id],
-                            onOpenFolder = { openCloudFolderId = folder.id },
-                            onDownloadFolder = { AssetCacheManager.downloadFolderPack(dlgCtx, folder) }
-                        )
-                    }
-                } else if (displayedCloudItems.isEmpty()) {
-                    item(key = "empty_cloud_items", span = { GridItemSpan(maxLineSpan) }) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = when (quickMode) {
-                                    "★" -> "Tap ★ on any sticker to save it to Favorites."
-                                    "🕒" -> "Recently used stickers will appear here."
-                                    else -> "No matching stickers found."
-                                },
-                                color = LumaColors.TextMuted,
-                                fontSize = 11.5.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
                 } else {
-                    items(displayedCloudItems, key = { it.relPath }, contentType = { "cloud_item" }) { item ->
-                        val itemDownloaded = remember(item.relPath, dlState.downloadedRevision) {
-                            AssetCacheManager.isStickerDownloaded(dlgCtx, item.relPath)
-                        }
-                        val isActiveFetch = dlState.activeItemRelPath == item.relPath
-                        Box(modifier = Modifier.aspectRatio(1f)) {
-                            CloudStickerThumbCard(
-                                thumbRelPath = item.thumbRelPath,
-                                relPath = item.relPath,
-                                isDownloadingItem = isActiveFetch,
-                                isDownloaded = itemDownloaded,
-                                onClick = {
-                                    if (dlState.activeItemRelPath != null) return@CloudStickerThumbCard
-                                    scope.launch {
-                                        val localPath = AssetCacheManager.ensureStickerFile(dlgCtx, item)
-                                        if (localPath != null) {
-                                            recordRecent(item.relPath)
-                                            val title = item.fileName.substringBeforeLast('.')
-                                            onPickItem(
-                                                AssetMediaItem(
-                                                    id = item.relPath,
-                                                    title = title,
-                                                    thumbAssetPath = localPath,
-                                                    fullAssetPath = localPath,
-                                                    category = item.relPath.substringBeforeLast('/')
-                                                )
-                                            )
-                                        } else {
-                                            Toast.makeText(dlgCtx, "Failed to download sticker", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            val isFav = item.relPath in favoriteIds
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(3.dp)
-                                    .size(19.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0x99000000))
-                                    .clickable { toggleFavorite(item.relPath) },
-                                contentAlignment = Alignment.Center
-                            ) {
+                    val subFolders = if (isBrowsingCloudTree) (currentCloudNode?.subFolders ?: emptyList()) else emptyList()
+                    val showEmptyMessage = subFolders.isEmpty() && displayedCloudItems.isEmpty()
+                    if (showEmptyMessage) {
+                        item(key = "empty_cloud_items", span = { GridItemSpan(maxLineSpan) }) {
+                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                                 Text(
-                                    if (isFav) "★" else "☆",
-                                    color = if (isFav) Color(0xFFFACC15) else Color(0xFFCBD5E1),
-                                    fontSize = 10.sp
+                                    text = when (quickMode) {
+                                        "★" -> "Tap ★ on any sticker to save it to Favorites."
+                                        "🕒" -> "Recently used stickers will appear here."
+                                        else -> "No matching stickers found."
+                                    },
+                                    color = LumaColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                    textAlign = TextAlign.Center
                                 )
+                            }
+                        }
+                    } else {
+                        if (subFolders.isNotEmpty()) {
+                            items(
+                                subFolders,
+                                key = { "node_${it.fullPath}" },
+                                span = { GridItemSpan(folderSpan) },
+                                contentType = { "cloud_folder" }
+                            ) { node ->
+                                val nodeDone = remember(node.fullPath, dlState.downloadedRevision) {
+                                    AssetCacheManager.isFolderNodeDownloaded(dlgCtx, node)
+                                }
+                                val nodeProg = AssetCacheManager.resolveNodeProgress(node, dlState.folderProgress)
+                                CloudFolderCard(
+                                    node = node,
+                                    isDownloaded = nodeDone,
+                                    progress = nodeProg,
+                                    onOpenFolder = { currentFolderPath = node.pathSegments },
+                                    onDownloadFolder = { AssetCacheManager.downloadFolderNode(dlgCtx, node) }
+                                )
+                            }
+                        }
+                        if (displayedCloudItems.isNotEmpty()) {
+                            items(
+                                displayedCloudItems,
+                                key = { it.relPath },
+                                span = { GridItemSpan(itemSpan) },
+                                contentType = { "cloud_item" }
+                            ) { item ->
+                                val itemDownloaded = remember(item.relPath, dlState.downloadedRevision) {
+                                    AssetCacheManager.isStickerDownloaded(dlgCtx, item.relPath)
+                                }
+                                val isActiveFetch = dlState.activeItemRelPath == item.relPath
+                                Box(modifier = Modifier.aspectRatio(1f)) {
+                                    CloudStickerThumbCard(
+                                        thumbRelPath = item.thumbRelPath,
+                                        relPath = item.relPath,
+                                        isDownloadingItem = isActiveFetch,
+                                        isDownloaded = itemDownloaded,
+                                        onClick = {
+                                            if (dlState.activeItemRelPath != null) return@CloudStickerThumbCard
+                                            scope.launch {
+                                                val localPath = AssetCacheManager.ensureStickerFile(dlgCtx, item)
+                                                if (localPath != null) {
+                                                    recordRecent(item.relPath)
+                                                    val title = item.fileName.substringBeforeLast('.')
+                                                    onPickItem(
+                                                        AssetMediaItem(
+                                                            id = item.relPath,
+                                                            title = title,
+                                                            thumbAssetPath = localPath,
+                                                            fullAssetPath = localPath,
+                                                            category = item.relPath.substringBeforeLast('/')
+                                                        )
+                                                    )
+                                                } else {
+                                                    Toast.makeText(dlgCtx, "Failed to download sticker", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    val isFav = item.relPath in favoriteIds
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(3.dp)
+                                            .size(19.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x99000000))
+                                            .clickable { toggleFavorite(item.relPath) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            if (isFav) "★" else "☆",
+                                            color = if (isFav) Color(0xFFFACC15) else Color(0xFFCBD5E1),
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2034,7 +2081,7 @@ fun AssetLibraryBrowserBody(
                         }
                     }
                 } else {
-                    items(bundledFolders, key = { "folder_${it.name}" }, contentType = { "asset_folder" }) { folder ->
+                    items(bundledFolders, key = { "folder_${it.name}" }, span = { GridItemSpan(folderSpan) }, contentType = { "asset_folder" }) { folder ->
                         AssetFolderCard(
                             folder = folder,
                             onClick = { openBundledFolder = folder.name }
@@ -2055,7 +2102,7 @@ fun AssetLibraryBrowserBody(
                     }
                 }
             } else {
-                items(displayedBundledItems, key = { it.id }, contentType = { "asset_item" }) { item ->
+                items(displayedBundledItems, key = { it.id }, span = { GridItemSpan(itemSpan) }, contentType = { "asset_item" }) { item ->
                     Box(modifier = Modifier.aspectRatio(1f)) {
                         AsyncAssetThumbCard(
                             thumbAssetPath = item.thumbAssetPath,
