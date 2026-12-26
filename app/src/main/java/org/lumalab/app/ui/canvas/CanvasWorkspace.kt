@@ -1163,22 +1163,6 @@ fun CanvasWorkspace(
                                 multiDrawCancelled = true
                                 pts = emptyList()
                                 activeStrokePoints = emptyList()
-                                isZoomPanGestureActive = true
-                                zoomAnimJob?.cancel()
-                            }
-                            if (skipDrawTransition > 0) {
-                                skipDrawTransition--
-                            } else {
-                                val rawZoom = event.calculateZoom()
-                                val rawPan = event.calculatePan()
-                                val rawCentroid = event.calculateCentroid(useCurrent = true)
-                                if (rawCentroid != Offset.Unspecified) {
-                                    val stab = smoothedDrawCentroid?.let { lerp(it, rawCentroid, 0.55f) } ?: rawCentroid
-                                    smoothedDrawCentroid = stab
-                                    if (abs(rawZoom - 1f) >= 0.0005f || rawPan.getDistance() >= 0.25f) {
-                                        applyPinchZoomAndPan(rawZoom, rawPan, stab)
-                                    }
-                                }
                             }
                             event.changes.forEach { it.consume() }
                             continue
@@ -2007,8 +1991,7 @@ fun CanvasWorkspace(
                             prevPressedCount = pressedCount
                         }
 
-                        // Always-on direct 2-finger pinch-zoom & 2-finger pan:
-                        // Cancels any active 1-finger drag cleanly on 2nd finger down, while preserving quick 2-finger tap Undo
+                        // Strict button-gated Zoom Mode: while 🔍 is OFF, cancel 1-finger drag on multi-touch (for 2-finger tap Undo) without zooming/panning
                         if (pressedCount >= 2) {
                             if (!multiTouchLocked) {
                                 multiTouchLocked = true
@@ -2041,21 +2024,8 @@ fun CanvasWorkspace(
                             } else {
                                 val rawZoom = event.calculateZoom()
                                 val rawPan = event.calculatePan()
-                                val rawCentroid = event.calculateCentroid(useCurrent = true)
                                 twoFingerPanDist += rawPan.getDistance()
                                 twoFingerZoomDelta += abs(rawZoom - 1f)
-                                if (rawCentroid != Offset.Unspecified) {
-                                    val stab = smoothedPinchCentroid?.let { lerp(it, rawCentroid, 0.55f) } ?: rawCentroid
-                                    smoothedPinchCentroid = stab
-                                    val isRealPinchOrPan = twoFingerPanDist >= 4f || twoFingerZoomDelta >= 0.008f
-                                    val zoomMoved = abs(rawZoom - 1f) >= 0.0005f
-                                    val panMoved = rawPan.getDistance() >= 0.25f
-                                    if (isRealPinchOrPan && (zoomMoved || panMoved)) {
-                                        isZoomPanGestureActive = true
-                                        zoomAnimJob?.cancel()
-                                        applyPinchZoomAndPan(rawZoom, rawPan, stab)
-                                    }
-                                }
                             }
                             event.changes.forEach { it.consume() }
                             continue

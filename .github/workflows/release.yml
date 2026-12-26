@@ -1,0 +1,139 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish built APK and checksums to GitHub Releases'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build & Sign Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve release version metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v${VERSION_NAME}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=LumaLab-${RELEASE_TAG}.apk" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${RELEASE_TAG} (versionName=${VERSION_NAME}, versionCode=${VERSION_CODE})"
+
+      - name: Decode release signing keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.LUMALAB_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.LUMALAB_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_VAL: ${{ secrets.LUMALAB_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.LUMALAB_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: LUMALAB_KEYSTORE_BASE64 secret is missing or empty." >&2
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > /tmp/lumalab.keystore
+          if [ ! -s /tmp/lumalab.keystore ]; then
+            echo "ERROR: Decoded keystore at /tmp/lumalab.keystore is empty." >&2
+            exit 1
+          fi
+          {
+            echo "LUMALAB_KEYSTORE_PATH=/tmp/lumalab.keystore"
+            echo "LUMALAB_KEYSTORE_PASSWORD=${KEYSTORE_PASS}"
+            echo "LUMALAB_KEY_ALIAS=${KEY_ALIAS_VAL}"
+            echo "LUMALAB_KEY_PASSWORD=${KEY_PASS}"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease -x lintVitalAnalyzeRelease -x lintVitalRelease --console=plain
+
+      - name: Verify APK signature and generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILT_APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$BUILT_APK" ]; then
+            echo "ERROR: Built APK not found at $BUILT_APK" >&2
+            exit 1
+          fi
+
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in Android SDK build-tools." >&2
+            exit 1
+          fi
+
+          VERIFY_OUT="$("$APKSIGNER" verify --print-certs "$BUILT_APK")"
+          echo "$VERIFY_OUT"
+          EXPECTED_SHA256="17156e6581044f4f0a4f5cd7c37bedefcbc7d3bf7ca26a6698e977c0d218787b"
+          if ! echo "$VERIFY_OUT" | grep -qi "$EXPECTED_SHA256"; then
+            echo "ERROR: APK certificate SHA-256 does not match expected signing key ($EXPECTED_SHA256)!" >&2
+            exit 1
+          fi
+
+          mkdir -p dist
+          cp -f "$BUILT_APK" "dist/${{ steps.meta.outputs.apk_name }}"
+          (
+            cd dist
+            sha256sum "${{ steps.meta.outputs.apk_name }}" > checksums.sha256
+          )
+          cat dist/checksums.sha256
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.tag }}-apk
+          path: |
+            dist/${{ steps.meta.outputs.apk_name }}
+            dist/checksums.sha256
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: LumaLab ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/${{ steps.meta.outputs.apk_name }}
+            dist/checksums.sha256

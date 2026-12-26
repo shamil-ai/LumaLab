@@ -1,0 +1,41 @@
+PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
+LumaLab (org.lumalab.app)
+Copyright (c) 2026 LumaLab / shamil-ai. All Rights Reserved.
+
+1. PERMITTED END-USER USE (OFFICIAL COMPILED APP ONLY)
+Anyone is free to download, install, and use the official compiled LumaLab Android
+application (.apk) distributed from https://github.com/shamil-ai/LumaLab/releases
+for personal or commercial graphic design, typography, photo editing, and project
+creation. You retain full rights to the original designs and exported artwork
+(PNG, JPEG, WEBP, PDF, TIFF, SVG, etc.) that you create using the official app.
+
+2. STRICTLY PROHIBITED WITHOUT PRIOR WRITTEN PERMISSION
+You may NOT, in whole or in part, without explicit prior written permission from
+the copyright holder:
+  a) Rebuild, compile, fork-for-distribution, modify, rebrand, clone, or
+     redistribute the LumaLab source code or unofficial/modified APK builds;
+  b) Publish, sell, mirror, or upload rebuilt or repackaged versions of LumaLab
+     to Google Play, third-party app stores, or file-sharing repositories;
+  c) Reverse-engineer, decompile, or strip licensing/attribution notices from
+     compiled distributions except where expressly permitted by applicable law;
+  d) Extract, rip, copy, host, sell, or redistribute any bundled stickers,
+     illustrations, icons, 3D graphics, backgrounds, text styles, presets,
+     templates, UI assets, or LumaLab branding from this repository or APK
+     (see ASSETS_LICENSE.md for strict sticker & asset terms).
+
+3. THIRD-PARTY OPEN-SOURCE LIBRARIES & OPTIONAL MODEL WEIGHTS
+LumaLab integrates third-party open-source libraries (such as OpenCV, AndroidSVG,
+Tesseract4Android, AndroidX/Compose) and optionally downloads third-party local AI
+weights at the user's request. Those third-party components remain governed by
+their own respective open-source licenses as listed in ASSETS_LICENSE.md. Nothing
+in this LICENSE limits your rights under those third-party open-source licenses
+for those standalone libraries, nor does it grant any license to LumaLab's
+proprietary source code, branding, or bundled sticker/asset packs.
+
+4. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+THE SOFTWARE AND OFFICIAL BINARIES ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THE
+SOFTWARE.
+
+Contact: +91 6238986403 | https://github.com/shamil-ai/LumaLab

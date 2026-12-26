@@ -70,20 +70,20 @@ data class AiExecutionTelemetry(
     val estimatedCostUsd: Double = 0.0
 ) {
     fun formatBadge(): String = buildString {
-        if (billingMode == AiBillingMode.FREE) {
-            append("Free (").append(fulfilledBy)
-            if (modelUsed.isNotBlank() && modelUsed != "auto-chain") {
-                append(" • ").append(modelUsed)
-            }
-            append(')')
+        val effModel = modelUsed.ifBlank { fulfilledBy }
+        val tierTag = when {
+            fulfilledBy.contains("Local", true) -> "Local"
+            billingMode == AiBillingMode.PAID -> "Paid"
+            else -> "Free"
+        }
+        append("Executed by: ").append(effModel)
+        if (fulfilledBy.isNotBlank() && !effModel.equals(fulfilledBy, true)) {
+            append(" (").append(fulfilledBy).append(" • ").append(tierTag).append(')')
         } else {
-            append("Paid • ").append(fulfilledBy)
-            if (modelUsed.isNotBlank()) {
-                append(" • ").append(modelUsed)
-            }
-            if (estimatedCostUsd > 0.0) {
-                append(String.format(Locale.US, " ($%.4f)", estimatedCostUsd))
-            }
+            append(" (").append(tierTag).append(')')
+        }
+        if (billingMode == AiBillingMode.PAID && estimatedCostUsd > 0.0) {
+            append(String.format(Locale.US, " • $%.4f", estimatedCostUsd))
         }
         if (inputTokens > 0 || outputTokens > 0) {
             append(" • ").append(inputTokens).append('/').append(outputTokens).append(" tok")
@@ -531,8 +531,8 @@ object AiRouter {
         ),
         AiModelDescriptor(
             provider = AiProvider.CLAUDE,
-            modelId = "claude-haiku-4",
-            displayName = "Claude Haiku 4",
+            modelId = "claude-haiku-4-5",
+            displayName = "Claude Haiku 4.5",
             groupHeader = GRP_CLAUDE_PAID,
             capabilityBadge = "Vision",
             billingMode = AiBillingMode.PAID,

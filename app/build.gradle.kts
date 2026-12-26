@@ -19,8 +19,8 @@ android {
         applicationId = "org.lumalab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "1.0.26"
+        versionCode = 28
+        versionName = "1.0.28"
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         buildConfigField("long", "BUILD_TIME_UTC", "${buildTimeUtc}L")
 
@@ -29,12 +29,31 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val envKeystorePath = System.getenv("LUMALAB_KEYSTORE_PATH")
+            if (!envKeystorePath.isNullOrBlank()) {
+                storeFile = file(envKeystorePath)
+                storePassword = System.getenv("LUMALAB_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("LUMALAB_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("LUMALAB_KEY_PASSWORD") ?: "android"
+            } else {
+                val debugCfg = signingConfigs.findByName("debug")
+                storeFile = debugCfg?.storeFile
+                    ?: file("${System.getProperty("user.home")}/.android/debug.keystore")
+                storePassword = debugCfg?.storePassword ?: "android"
+                keyAlias = debugCfg?.keyAlias ?: "androiddebugkey"
+                keyPassword = debugCfg?.keyPassword ?: "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isDebuggable = false
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

@@ -120,10 +120,6 @@ class AiStudioUiStateHolder(initialBillingMode: AiBillingMode) {
     var keyVaultTab by mutableStateOf(initialBillingMode)
 
     var prompt by mutableStateOf("")
-    var activeChip by mutableStateOf(AiActiveChip.DESIGN_AGENT)
-    var selectedAspectRatio by mutableStateOf("Canvas")
-    var variationsCount by mutableIntStateOf(1)
-    var generateThreeLayouts by mutableStateOf(false)
     var attachedRefs by mutableStateOf<List<AiReferenceAttachment>>(emptyList())
     var pendingPaidCostConfirm by mutableStateOf<Pair<PaidCostEstimate, () -> Unit>?>(null)
     var dismissedAutoLayerId by mutableStateOf<String?>(null)
@@ -139,6 +135,7 @@ fun AiStudioDialog(
     selectedLayer: CanvasLayer? = null,
     onDismiss: () -> Unit,
     onRunDesignPrompt: (String, AiConfig, Bitmap?, Boolean) -> Unit,
+    onRunUniversalPrompt: (String, AiConfig, List<AiReferenceAttachment>) -> Unit = { _, _, _ -> },
     onRunAiChipCommand: (String, AiConfig, AiActiveChip, List<AiReferenceAttachment>, String, Int, Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
     onApplyLayoutBlueprint: (String, List<AiReferenceAttachment>) -> Unit = { _, _ -> },
     onMagicResize: (Int, Int) -> Unit = { _, _ -> },
@@ -348,7 +345,7 @@ fun AiStudioDialog(
                         autoSelectedThumb = autoSelectedThumb,
                         allInstalledFonts = allInstalledFonts,
                         onPickImages = { multiImagePicker.launch("image/*") },
-                        onRunAiChipCommand = onRunAiChipCommand,
+                        onRunUniversalPrompt = onRunUniversalPrompt,
                         onApplyLayoutBlueprint = onApplyLayoutBlueprint,
                         onMagicResize = onMagicResize,
                         onCancelAi = onCancelAi,
@@ -471,7 +468,7 @@ private fun AiStudioTopBar(
             } else {
                 Box {
                     val prof = state.deviceProfile ?: AiDeviceProfiler.probe(ctx)
-                    val activeModelLabel = resolveActiveHeaderModelLabel(state.cfg, state.activeChip, prof)
+                    val activeModelLabel = resolveActiveHeaderModelLabel(state.cfg, prof)
                     Row(
                         modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { state.showModelMenu = true }
                             .padding(horizontal = 6.dp, vertical = 5.dp),
@@ -492,7 +489,7 @@ private fun AiStudioTopBar(
                         expanded = state.showModelMenu,
                         ctx = ctx,
                         cfg = state.cfg,
-                        activeChip = state.activeChip,
+                        activeChip = AiActiveChip.DESIGN_AGENT,
                         deviceProfile = prof,
                         savedSlots = state.savedSlots,
                         onDismiss = { state.showModelMenu = false },
@@ -521,16 +518,16 @@ private fun AiStudioTopBar(
 
 private fun resolveActiveHeaderModelLabel(
     cfg: AiConfig,
-    chip: AiActiveChip,
     prof: AiDeviceProfile
 ): String {
-    val isImgChip = chip == AiActiveChip.GENERATE_IMAGE || chip == AiActiveChip.EDIT_IMAGE
-    if (isImgChip && cfg.imageProvider != AiProvider.AUTO && cfg.imageModel.isNotBlank()) {
-        return AiRouter.modelRegistry.firstOrNull {
-            it.provider == cfg.imageProvider && it.modelId == cfg.imageModel && it.billingMode == cfg.billingMode
-        }?.displayName?.substringBefore(" (") ?: cfg.imageModel
+    if (cfg.provider == AiProvider.AUTO) {
+        if (cfg.imageProvider != AiProvider.AUTO && cfg.imageModel.isNotBlank()) {
+            return AiRouter.modelRegistry.firstOrNull {
+                it.provider == cfg.imageProvider && it.modelId == cfg.imageModel && it.billingMode == cfg.billingMode
+            }?.displayName?.substringBefore(" (") ?: cfg.imageModel
+        }
+        return "Auto Chain"
     }
-    if (cfg.provider == AiProvider.AUTO) return "Auto Chain"
     return AiRouter.modelRegistry.firstOrNull {
         it.provider == cfg.provider && it.modelId == cfg.model && it.billingMode == cfg.billingMode
     }?.displayName?.substringBefore(" (")
@@ -548,7 +545,7 @@ private fun AiStudioChatPanel(
     autoSelectedThumb: Bitmap?,
     allInstalledFonts: List<FontEntry>,
     onPickImages: () -> Unit,
-    onRunAiChipCommand: (String, AiConfig, AiActiveChip, List<AiReferenceAttachment>, String, Int, Boolean) -> Unit,
+    onRunUniversalPrompt: (String, AiConfig, List<AiReferenceAttachment>) -> Unit,
     onApplyLayoutBlueprint: (String, List<AiReferenceAttachment>) -> Unit,
     onMagicResize: (Int, Int) -> Unit,
     onCancelAi: () -> Unit,
@@ -579,7 +576,7 @@ private fun AiStudioChatPanel(
                         isFullScreen = isFullScreen,
                         hasAutoImg = activeAutoLayer is ImageLayer,
                         state = state,
-                        onRunAiChipCommand = onRunAiChipCommand,
+                        onRunUniversalPrompt = onRunUniversalPrompt,
                         onMagicResize = onMagicResize
                     )
                 }
@@ -608,9 +605,8 @@ private fun AiStudioChatPanel(
             state = state,
             activeAutoLayer = activeAutoLayer,
             autoSelectedThumb = autoSelectedThumb,
-            allInstalledFonts = allInstalledFonts,
             onPickImages = onPickImages,
-            onRunAiChipCommand = onRunAiChipCommand,
+            onRunUniversalPrompt = onRunUniversalPrompt,
             onCancelAi = onCancelAi,
             onInsertVectorIcon = onInsertVectorIcon
         )
@@ -623,7 +619,7 @@ private fun AiEmptyChatStarter(
     isFullScreen: Boolean,
     hasAutoImg: Boolean,
     state: AiStudioUiStateHolder,
-    onRunAiChipCommand: (String, AiConfig, AiActiveChip, List<AiReferenceAttachment>, String, Int, Boolean) -> Unit,
+    onRunUniversalPrompt: (String, AiConfig, List<AiReferenceAttachment>) -> Unit,
     onMagicResize: (Int, Int) -> Unit
 ) {
     Column(
@@ -632,52 +628,11 @@ private fun AiEmptyChatStarter(
     ) {
         Text("✦ Hello!", color = Color(0xFFE5E5E5), fontSize = if (isFullScreen) 24.sp else 19.sp, fontWeight = FontWeight.SemiBold)
         Text(
-            "Ask in English, മലയാളം, العربية, हिन्दी — attach up to 6 Photo/Style refs, or tap a quick starter:",
+            "Ask in English, മലയാളം, اردو, العربية, हिन्दी — just type what you want directly below, or attach images with +:",
             color = Color(0xFF9CA3AF),
             fontSize = 12.5.sp,
             lineHeight = 17.sp
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(
-                Triple("Festival Offer Poster", LumaLabIcons.TemplateStore) {
-                    state.activeChip = AiActiveChip.DESIGN_AGENT
-                    state.prompt = "Christmas offer poster, 2160x2700, heading ക്രിസ്മസ് പാപ്പ തിരക്കിലാണ്, Posters starting at ₹500, with Instagram and phone at the bottom."
-                },
-                Triple("Remove BG + Studio Look", LumaLabIcons.Eraser) {
-                    state.activeChip = AiActiveChip.EDIT_IMAGE
-                    if (hasAutoImg || state.attachedRefs.isNotEmpty()) {
-                        onRunAiChipCommand("remove background cleanly", state.cfg, AiActiveChip.EDIT_IMAGE, state.attachedRefs, state.selectedAspectRatio, 1, false)
-                    } else {
-                        state.prompt = "remove background cleanly"
-                    }
-                },
-                Triple("Magic Resize to Story", LumaLabIcons.ResizeMagic) {
-                    onMagicResize(1080, 1920)
-                    Toast.makeText(ctx, "Resized canvas to Story 1080×1920 (1 Undo)", Toast.LENGTH_SHORT).show()
-                },
-                Triple("4K Upscale Selected", LumaLabIcons.FullSizeArrows) {
-                    state.activeChip = AiActiveChip.UPSCALE_4K
-                    onRunAiChipCommand("4K Tiled Upscale", state.cfg, AiActiveChip.UPSCALE_4K, state.attachedRefs, state.selectedAspectRatio, 1, false)
-                }
-            ).forEach { (chipLabel, chipIcon, onTap) ->
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1F1F1F))
-                        .border(1.dp, Color(0xFF3F3F3F), RoundedCornerShape(12.dp))
-                        .clickable(onClick = onTap)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(imageVector = chipIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                    Text(chipLabel, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-        }
     }
 }
 
@@ -705,7 +660,15 @@ private fun AiChatMessageBubble(
             Box(
                 modifier = Modifier.widthIn(max = 285.dp).clip(RoundedCornerShape(18.dp))
                     .background(Color(0xFF262626)).padding(horizontal = 14.dp, vertical = 10.dp)
-            ) { Text(msg.text, color = Color.White, fontSize = 14.sp, lineHeight = 19.sp) }
+            ) {
+                Text(
+                    msg.text,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    style = TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Content)
+                )
+            }
         }
         return
     }
@@ -843,13 +806,11 @@ private fun AiComposerBar(
     state: AiStudioUiStateHolder,
     activeAutoLayer: CanvasLayer?,
     autoSelectedThumb: Bitmap?,
-    allInstalledFonts: List<FontEntry>,
     onPickImages: () -> Unit,
-    onRunAiChipCommand: (String, AiConfig, AiActiveChip, List<AiReferenceAttachment>, String, Int, Boolean) -> Unit,
+    onRunUniversalPrompt: (String, AiConfig, List<AiReferenceAttachment>) -> Unit,
     onCancelAi: () -> Unit,
     onInsertVectorIcon: (DesignerVectorIcon) -> Unit
 ) {
-    val autoSelectedImage = activeAutoLayer as? ImageLayer
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
             .clip(RoundedCornerShape(24.dp)).background(Color(0xFF1F1F1F))
@@ -881,11 +842,6 @@ private fun AiComposerBar(
                     ) { Text("＋ ${ic.title}", color = Color.White, fontSize = 10.5.sp, maxLines = 1) }
                 }
             }
-        } else {
-            AiChipsControlRow(state = state, allInstalledFonts = allInstalledFonts)
-            if (state.activeChip == AiActiveChip.GENERATE_IMAGE) {
-                AiAspectAndVarRow(state = state)
-            }
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(modifier = Modifier.size(32.dp).clip(CircleShape).clickable(onClick = onPickImages), contentAlignment = Alignment.Center) {
@@ -893,23 +849,27 @@ private fun AiComposerBar(
             }
             Box(modifier = Modifier.weight(1f).heightIn(min = 32.dp, max = 96.dp), contentAlignment = Alignment.CenterStart) {
                 if (state.prompt.isEmpty()) {
-                    val hint = when (state.activeChip) {
-                        AiActiveChip.DESIGN_AGENT -> "Describe your poster or edit (Malayalam / English)..."
-                        AiActiveChip.GENERATE_IMAGE -> "Describe image to generate (${state.selectedAspectRatio})..."
-                        AiActiveChip.EDIT_IMAGE -> if (autoSelectedImage != null) "Edit '${autoSelectedImage.name}' or type 'remove bg'..." else "Instruction to edit selected layer..."
-                        AiActiveChip.UPSCALE_4K -> "Tap ↑ to run Tiled 4K Upscale..."
-                    }
-                    Text(hint, color = Color(0xFF8E94A4), fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "Type anything in English, മലയാളം, اردو...",
+                        color = Color(0xFF8E94A4),
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 BasicTextField(
                     value = state.prompt,
                     onValueChange = { state.prompt = it },
-                    textStyle = TextStyle(color = Color.White, fontSize = 14.5.sp),
+                    textStyle = TextStyle(
+                        color = Color.White,
+                        fontSize = 14.5.sp,
+                        textDirection = androidx.compose.ui.text.style.TextDirection.Content
+                    ),
                     cursorBrush = SolidColor(Color(0xFFE5E5E5)),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            val canSend = !ui.aiBusy && (state.prompt.isNotBlank() || state.attachedRefs.isNotEmpty() || state.activeChip == AiActiveChip.UPSCALE_4K || state.activeChip == AiActiveChip.EDIT_IMAGE)
+            val canSend = !ui.aiBusy && (state.prompt.isNotBlank() || state.attachedRefs.isNotEmpty())
             if (ui.aiBusy) {
                 Box(modifier = Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFDC2626)).clickable(onClick = onCancelAi), contentAlignment = Alignment.Center) {
                     Text("■", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -921,22 +881,8 @@ private fun AiComposerBar(
                             AiStudioEngine.saveConfig(ctx, state.cfg)
                             val pText = state.prompt.trim()
                             val refsSnapshot = state.attachedRefs.toList()
-                            val runAction: () -> Unit = {
-                                state.prompt = ""
-                                onRunAiChipCommand(pText, state.cfg, state.activeChip, refsSnapshot, state.selectedAspectRatio, state.variationsCount, state.generateThreeLayouts)
-                            }
-                            val needsPaidConfirm = state.cfg.billingMode == AiBillingMode.PAID && (
-                                state.activeChip == AiActiveChip.GENERATE_IMAGE ||
-                                    (state.activeChip == AiActiveChip.EDIT_IMAGE && !pText.contains("remove bg", true) && !pText.contains("cutout", true))
-                                )
-                            if (needsPaidConfirm) {
-                                val estProv = state.cfg.imageProvider.takeIf { it != AiProvider.AUTO } ?: state.cfg.provider
-                                val estMdl = state.cfg.imageModel.ifBlank { state.cfg.model.ifBlank { estProv.defaultModel } }
-                                val est = AiRouter.estimatePaidImageCost(estProv, estMdl, if (state.activeChip == AiActiveChip.GENERATE_IMAGE) state.variationsCount else 1, state.activeChip == AiActiveChip.EDIT_IMAGE)
-                                state.pendingPaidCostConfirm = est to runAction
-                            } else {
-                                runAction()
-                            }
+                            state.prompt = ""
+                            onRunUniversalPrompt(pText, state.cfg, refsSnapshot)
                         },
                     contentAlignment = Alignment.Center
                 ) { Text("↑", color = if (canSend) Color.White else Color(0xFF9E9E9E), fontSize = 17.sp, fontWeight = FontWeight.Bold) }
@@ -999,83 +945,6 @@ private fun AiAutoLayerPill(activeAutoLayer: CanvasLayer, thumb: Bitmap?, onDism
             Text("Ready to edit via prompt", color = Color(0xFFE5E5E5), fontSize = 10.sp)
         }
         Text("✕", color = Color(0xFF9E9E9E), fontSize = 13.sp, modifier = Modifier.clickable(onClick = onDismissLayer).padding(4.dp))
-    }
-}
-
-@Composable
-private fun AiChipsControlRow(state: AiStudioUiStateHolder, allInstalledFonts: List<FontEntry>) {
-    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        AiActiveChip.entries.forEach { chip ->
-            val sel = state.activeChip == chip
-            Text(
-                chip.label,
-                color = if (sel) Color.Black else Color.White,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(if (sel) Color.White else Color(0xFF262626))
-                    .border(1.dp, if (sel) Color.White else Color(0xFF404040), RoundedCornerShape(8.dp))
-                    .clickable { state.activeChip = chip }.padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-        }
-        if (state.activeChip == AiActiveChip.DESIGN_AGENT) {
-            Text(
-                if (state.generateThreeLayouts) "✓ 3 Layouts" else "3 Layouts",
-                color = if (state.generateThreeLayouts) Color(0xFF86EFAC) else Color(0xFFD1D5DB),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFF1A1A1A))
-                    .border(1.dp, if (state.generateThreeLayouts) Color(0xFF34D399) else Color(0xFF404040), RoundedCornerShape(8.dp))
-                    .clickable { state.generateThreeLayouts = !state.generateThreeLayouts }.padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-            val pinnedFontLabel = remember(state.cfg.pinnedHeadingFontKey, state.cfg.pinnedBodyFontKey, allInstalledFonts) {
-                val hName = state.cfg.pinnedHeadingFontKey?.let { k -> allInstalledFonts.firstOrNull { it.key == k }?.displayName }
-                if (hName != null) "Fonts: ${hName.take(12)}" else "Fonts: Auto"
-            }
-            Text(
-                pinnedFontLabel,
-                color = if (state.cfg.pinnedHeadingFontKey != null || state.cfg.pinnedBodyFontKey != null) Color.White else Color(0xFFD1D5DB),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                    .background(if (state.cfg.pinnedHeadingFontKey != null || state.cfg.pinnedBodyFontKey != null) Color(0xFF262626) else Color(0xFF1A1A1A))
-                    .border(1.dp, if (state.cfg.pinnedHeadingFontKey != null || state.cfg.pinnedBodyFontKey != null) Color.White else Color(0xFF404040), RoundedCornerShape(8.dp))
-                    .clickable { state.showAiFontPicker = true }.padding(horizontal = 8.dp, vertical = 4.dp)
-            )
-        }
-        if (state.activeBrandProfile?.injectIntoAi == true) {
-            Text(
-                "Kit: ${state.activeBrandProfile?.brandName}",
-                color = Color(0xFFFDE047),
-                fontSize = 10.sp,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFF181818)).padding(horizontal = 6.dp, vertical = 4.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun AiAspectAndVarRow(state: AiStudioUiStateHolder) {
-    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Ratio:", color = Color(0xFF9E9E9E), fontSize = 10.sp)
-        listOf("Canvas", "1:1", "4:5", "9:16", "16:9", "A3").forEach { ar ->
-            val selAr = state.selectedAspectRatio == ar
-            Text(
-                ar, color = Color.White, fontSize = 10.sp, fontWeight = if (selAr) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (selAr) Color(0xFF404040) else Color(0xFF181818))
-                    .border(0.5.dp, if (selAr) Color.White else Color(0xFF333333), RoundedCornerShape(6.dp))
-                    .clickable { state.selectedAspectRatio = ar }.padding(horizontal = 6.dp, vertical = 3.dp)
-            )
-        }
-        Text("Var:", color = Color(0xFF9E9E9E), fontSize = 10.sp, modifier = Modifier.padding(start = 4.dp))
-        listOf(1, 2, 3, 4).forEach { v ->
-            val selV = state.variationsCount == v
-            Text(
-                "${v}x", color = Color.White, fontSize = 10.sp, fontWeight = if (selV) FontWeight.Bold else FontWeight.Normal,
-                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (selV) Color(0xFF404040) else Color(0xFF181818))
-                    .border(0.5.dp, if (selV) Color.White else Color(0xFF333333), RoundedCornerShape(6.dp))
-                    .clickable { state.variationsCount = v }.padding(horizontal = 6.dp, vertical = 3.dp)
-            )
-        }
     }
 }
 

@@ -155,7 +155,8 @@ object AiToolExecutor {
                                     prompt = enforced,
                                     targetW = min(capEdge, state.canvasWidth.coerceIn(512, capEdge)),
                                     targetH = min(capEdge, state.canvasHeight.coerceIn(512, capEdge)),
-                                    context = context
+                                    context = context,
+                                    allowImageAutoChain = true
                                 )
                                 val bmp = imgRes.getOrNull()
                                 val savedPath = if (bmp != null && !bmp.isRecycled) {
@@ -207,7 +208,14 @@ object AiToolExecutor {
                             imgPrompt.isNotBlank() && allowImageGeneration -> {
                                 val enforced = enforceZeroTextImagePrompt(imgPrompt)
                                 val capEdge = DeviceTierManager.maxEffectEdgePx.coerceIn(768, 1024)
-                                AiStudioEngine.generateAiImage(billingConfig, enforced, capEdge, capEdge, context = context).getOrNull()
+                                AiStudioEngine.generateAiImage(
+                                    billingConfig,
+                                    enforced,
+                                    capEdge,
+                                    capEdge,
+                                    context = context,
+                                    allowImageAutoChain = true
+                                ).getOrNull()
                             }
                             else -> null
                         }

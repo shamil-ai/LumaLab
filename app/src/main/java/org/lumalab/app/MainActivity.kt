@@ -1488,6 +1488,7 @@ private fun LumaLabProjectAndAiDialogs(
             selectedLayer = project.selectedLayer,
             onDismiss = { vm.setDialogFlags(showAiStudioDialog = false) },
             onRunDesignPrompt = { p, cfg, img, fromSel -> vm.runAiDesignCommand(p, cfg, img, fromSel) },
+            onRunUniversalPrompt = { p, cfg, refs -> vm.runUniversalAiCommand(p, cfg, refs) },
             onRunAiChipCommand = { p, cfg, chip, refs, ar, vars, threeLayouts ->
                 vm.runAiChipCommand(p, cfg, chip, refs, ar, vars, threeLayouts)
             },

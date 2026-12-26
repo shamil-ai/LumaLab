@@ -295,6 +295,7 @@ private fun AiModelPickerRow(
         AiProvider.AUTO -> true
         AiProvider.LOCAL -> AiModelDownloader.downloadedFileFor(ctx, desc.modelId) != null
         AiProvider.POLLINATIONS -> true
+        AiProvider.CUSTOM -> AiStudioEngine.loadConfigForProvider(ctx, AiProvider.CUSTOM, cfg.billingMode).customBaseUrl.isNotBlank()
         else -> AiKeyStore.loadProviderKey(ctx, desc.provider, cfg.billingMode).isNotBlank()
     }
     DropdownMenuItem(
@@ -332,6 +333,10 @@ private fun AiModelPickerRow(
         onClick = {
             val next = if (desc.provider == AiProvider.AUTO) {
                 AiStudioEngine.loadConfigForProvider(ctx, AiProvider.AUTO, cfg.billingMode).copy(
+                    provider = AiProvider.AUTO,
+                    model = "auto-chain",
+                    imageProvider = AiProvider.AUTO,
+                    imageModel = "",
                     effortLevel = cfg.effortLevel,
                     autoFailover = true,
                     pinnedHeadingFontKey = cfg.pinnedHeadingFontKey,
@@ -354,12 +359,14 @@ private fun AiModelPickerRow(
                 val targetModel = if (desc.provider == AiProvider.CUSTOM) {
                     loaded.model.ifBlank { desc.modelId }
                 } else desc.modelId
+                val keepImgValid = cfg.imageProvider != AiProvider.AUTO &&
+                    AiRouter.isProviderAllowedInMode(cfg.imageProvider, cfg.imageModel, cfg.billingMode)
                 loaded.copy(
                     model = targetModel,
                     autoFailover = false,
                     effortLevel = cfg.effortLevel,
-                    imageProvider = cfg.imageProvider,
-                    imageModel = cfg.imageModel,
+                    imageProvider = if (keepImgValid) cfg.imageProvider else AiProvider.AUTO,
+                    imageModel = if (keepImgValid) cfg.imageModel else "",
                     pinnedHeadingFontKey = cfg.pinnedHeadingFontKey,
                     pinnedBodyFontKey = cfg.pinnedBodyFontKey
                 )

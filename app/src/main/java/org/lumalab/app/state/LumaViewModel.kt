@@ -6370,6 +6370,910 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Zero-Chip Plain-Text Universal Multilingual AI Agent Router:
+     * Understands English, Malayalam (മലയാളം), Manglish, Urdu (اردو), Arabic, and Hindi.
+     * - Routes REMOVE_TEXT, DECOMPOSE_EDITABLE, UPSCALE_4K, REMOVE_BG offline-first & reliably.
+     * - Routes GENERATE_IMAGE / AI_IMAGE_EDIT / EDIT_CANVAS_LAYERS / CREATE_POSTER / CHAT cleanly.
+     * - NEVER silently creates a blind 4-text-layer poster for non-poster commands!
+     */
+    fun runUniversalAiCommand(
+        promptText: String,
+        config: AiConfig,
+        attachments: List<AiReferenceAttachment> = emptyList()
+    ) {
+        val ctx = getApplication<Application>()
+        val cleanPrompt = promptText.trim()
+        if (cleanPrompt.isBlank() && attachments.isEmpty()) return
+
+        val previewThumb: Bitmap? = attachments.firstOrNull()?.bitmap?.let { b ->
+            runCatching { scaleAiBitmap(b, 320) }.getOrNull()
+        }
+        val userBubbleText = cleanPrompt.ifBlank { "Convert attached image into editable layers" }
+        appendAiChat(AiChatMessage(isUser = true, text = userBubbleText, previewBitmap = previewThumb))
+
+        val stSnapshot = _project.value
+        val lang = AiUniversalRouter.detectUserScript(cleanPrompt)
+            val hasCanvasImg = attachments.isNotEmpty() || stSnapshot.layers.any { it is ImageLayer }
+            val hasCanvasTxt = stSnapshot.layers.any { it is TextLayer }
+            val intent = if (cleanPrompt.isBlank() && attachments.isNotEmpty()) {
+                AiUniversalIntent.DECOMPOSE_EDITABLE
+            } else {
+                AiUniversalRouter.detectIntent(
+                    rawPrompt = cleanPrompt,
+                    hasCanvasImage = hasCanvasImg,
+                    hasCanvasText = hasCanvasTxt,
+                    hasCanvasLayers = stSnapshot.layers.isNotEmpty()
+                )
+            }
+            if (intent == AiUniversalIntent.EDIT_CANVAS_LAYERS) {
+                val attachedBmp = attachments.firstOrNull { !it.bitmap.isRecycled }?.bitmap
+                runAiDesignCommand(
+                    prompt = cleanPrompt,
+                    config = config,
+                    attachedImage = attachedBmp,
+                    fromSelectedLayer = false,
+                    appendUserBubble = false
+                )
+                return
+            }
+
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    aiBusy = true,
+                    aiStatusMessage = "Understanding request...",
+                    aiLiveSteps = emptyList(),
+                    aiTileProgressText = null
+                )
+            }
+            val t0 = System.currentTimeMillis()
+
+            fun elapsedStr(): String =
+                String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+
+            fun pickTargetImageLayer(st: ProjectState): ImageLayer? =
+                (st.selectedLayer as? ImageLayer)
+                    ?: (st.layers.lastOrNull { it is ImageLayer && it.isVisible } as? ImageLayer)
+                    ?: (st.layers.lastOrNull { it is ImageLayer } as? ImageLayer)
+
+            suspend fun loadSourceBitmap(st: ProjectState, maxEdge: Int = 1440): Pair<Bitmap?, ImageLayer?> {
+                val attached = attachments.firstOrNull { !it.bitmap.isRecycled }?.bitmap
+                val imgLayer = pickTargetImageLayer(st)
+                val bmp = when {
+                    attached != null && st.selectedLayer !is ImageLayer -> attached
+                    imgLayer != null -> withContext(Dispatchers.IO) {
+                        BitmapUtils.getCachedBitmap(imgLayer.imagePath, maxEdge, allowSyncDecode = true)
+                    }
+                    attached != null -> attached
+                    else -> null
+                }
+                return bmp to imgLayer
+            }
+
+            try {
+                when (intent) {
+                    AiUniversalIntent.REMOVE_TEXT -> {
+                        val st = _project.value
+                        val editableTextLayers = st.layers.filterIsInstance<TextLayer>()
+                        val attachedBmp = attachments.firstOrNull { !it.bitmap.isRecycled }?.bitmap
+                        val selectedImg = st.selectedLayer as? ImageLayer
+                        val anyImg = pickTargetImageLayer(st)
+
+                        // If user has editable TextLayers and didn't target a baked image explicitly, delete TextLayers cleanly
+                        if (editableTextLayers.isNotEmpty() && selectedImg == null && attachedBmp == null) {
+                            beginAiBatch()
+                            val kept = st.layers.filterNot { it is TextLayer }
+                            val nextSel = kept.lastOrNull()?.id
+                            commitAiBatch(st.copy(layers = kept, selectedLayerId = nextSel))
+                            val msg = when (lang) {
+                                UserScriptLang.MALAYALAM -> "${editableTextLayers.size} എഡിറ്റബിൾ ടെക്സ്റ്റ് ലെയറുകൾ നീക്കം ചെയ്തു."
+                                UserScriptLang.URDU -> "${editableTextLayers.size} ٹیکسٹ لیئرز ہٹا دی گئیں۔"
+                                else -> "Removed ${editableTextLayers.size} editable Text layer(s) cleanly."
+                            }
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = msg,
+                                    steps = listOf(AiChatStep("Removed ${editableTextLayers.size} text layer(s)", elapsedStr(), done = true)),
+                                    canUndoEdit = true,
+                                    actionType = "ai_design_edit",
+                                    telemetryBadge = "Executed by: On-Device Layer Engine (Local Offline)"
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        val (srcBmp, targetLayer) = loadSourceBitmap(st, maxEdge = 1440)
+                        if (srcBmp == null || srcBmp.isRecycled) {
+                            val hint = "No text layers or image layer found on canvas to erase text from."
+                            appendAiChat(AiChatMessage(isUser = false, text = hint, isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        _ui.update { it.copy(aiStatusMessage = "Detecting & erasing baked text offline...") }
+                        val rmRes = AiUniversalRouter.removeBakedTextOffline(ctx, srcBmp, config.effortLevel)
+                        val rmData = rmRes.getOrNull()
+                        if (rmData == null || rmData.cleanedBitmap.isRecycled) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = rmRes.exceptionOrNull()?.message ?: "Offline text removal failed",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        if (rmData.detectedRegions == 0) {
+                            if (!rmData.cleanedBitmap.isRecycled) rmData.cleanedBitmap.recycle()
+                            if (editableTextLayers.isNotEmpty()) {
+                                beginAiBatch()
+                                val kept = st.layers.filterNot { it is TextLayer }
+                                commitAiBatch(st.copy(layers = kept, selectedLayerId = kept.lastOrNull()?.id))
+                                appendAiChat(
+                                    AiChatMessage(
+                                        isUser = false,
+                                        text = "Removed ${editableTextLayers.size} editable Text layer(s). No additional baked text detected on image.",
+                                        canUndoEdit = true,
+                                        actionType = "ai_design_edit",
+                                        telemetryBadge = "Executed by: Tesseract OCR + Layer Engine (Local Offline)"
+                                    )
+                                )
+                            } else {
+                                appendAiChat(
+                                    AiChatMessage(
+                                        isUser = false,
+                                        text = "No text layers or baked text blocks were detected on this image.",
+                                        telemetryBadge = "Executed by: Tesseract OCR (mal+eng+ara) (Local Offline)"
+                                    )
+                                )
+                            }
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        val savedPath = withContext(Dispatchers.IO) {
+                            BitmapUtils.saveBitmapAsProjectAsset(ctx, rmData.cleanedBitmap)
+                        }
+                        val thumb = scaleAiBitmap(rmData.cleanedBitmap, 360)
+                        if (!rmData.cleanedBitmap.isRecycled) rmData.cleanedBitmap.recycle()
+                        if (savedPath == null) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Failed to save cleaned bitmap.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        beginAiBatch()
+                        val cur = _project.value
+                        val mutable = cur.layers.filterNot { it is TextLayer && selectedImg == null }.toMutableList()
+                        val cleanLayer: ImageLayer
+                        if (targetLayer != null && attachedBmp == null) {
+                            val idx = mutable.indexOfFirst { it.id == targetLayer.id }
+                            cleanLayer = targetLayer.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = "${targetLayer.name} (Text Removed)",
+                                imagePath = savedPath,
+                                isVisible = true
+                            )
+                            if (idx >= 0) {
+                                mutable[idx] = targetLayer.copy(isVisible = false)
+                                mutable.add(idx + 1, cleanLayer)
+                            } else {
+                                mutable.add(cleanLayer)
+                            }
+                        } else {
+                            cleanLayer = ImageLayer(
+                                name = "Text Removed Image",
+                                x = cur.canvasWidth * 0.5f,
+                                y = cur.canvasHeight * 0.5f,
+                                width = cur.canvasWidth * 0.9f,
+                                height = cur.canvasHeight * 0.9f,
+                                imagePath = savedPath
+                            )
+                            mutable.add(cleanLayer)
+                        }
+                        commitAiBatch(cur.copy(layers = mutable, selectedLayerId = cleanLayer.id))
+                        BitmapUtils.notifyAsyncUpdate()
+
+                        val okMsg = when (lang) {
+                            UserScriptLang.MALAYALAM -> "ഇമേജിൽ നിന്ന് ${rmData.detectedRegions} ടെക്സ്റ്റ് ഭാഗങ്ങൾ ക്ലീനായി നീക്കം ചെയ്തു."
+                            UserScriptLang.URDU -> "تصویر سے ${rmData.detectedRegions} ٹیکسٹ حصے صاف کر کے ہٹا دیے گئے۔"
+                            else -> "Cleanly erased ${rmData.detectedRegions} text region(s) offline while preserving background artwork (original safely preserved)."
+                        }
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = okMsg,
+                                steps = listOf(AiChatStep("OCR + OpenCV Text Erase (${rmData.detectedRegions} regions)", elapsedStr(), done = true)),
+                                previewBitmap = thumb,
+                                canUndoEdit = true,
+                                actionType = "ai_design_edit",
+                                telemetryBadge = "Executed by: Tesseract OCR + OpenCV Inpaint (Local Offline)"
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                    }
+
+                    AiUniversalIntent.DECOMPOSE_EDITABLE -> {
+                        val st = _project.value
+                        val attachedBmp = attachments.firstOrNull { !it.bitmap.isRecycled }?.bitmap
+                        var decomposeTargetLayer: ImageLayer? = if (attachedBmp == null) pickTargetImageLayer(st) else null
+                        var canvasCompositeBmp: Bitmap? = null
+                        val srcBmp: Bitmap? = when {
+                            attachedBmp != null -> attachedBmp
+                            decomposeTargetLayer != null -> withContext(Dispatchers.IO) {
+                                BitmapUtils.getCachedBitmap(decomposeTargetLayer!!.imagePath, 1440, allowSyncDecode = true)
+                            }
+                            st.layers.isNotEmpty() -> withContext(Dispatchers.Default) {
+                                val w = st.canvasWidth.coerceIn(256, 1280)
+                                val h = ((w.toFloat() * st.canvasHeight) / st.canvasWidth.coerceAtLeast(1)).roundToInt().coerceIn(256, 1280)
+                                val snap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                val c = android.graphics.Canvas(snap)
+                                c.scale(w.toFloat() / st.canvasWidth.coerceAtLeast(1), h.toFloat() / st.canvasHeight.coerceAtLeast(1))
+                                CanvasRenderer.renderProject(c, st, maxOf(w, h), synchronous = true)
+                                canvasCompositeBmp = snap
+                                snap
+                            }
+                            else -> null
+                        }
+                        if (srcBmp == null || srcBmp.isRecycled) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = "Select an Image Layer on canvas or attach a poster/image with + to convert into editable layers.",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        _ui.update { it.copy(aiStatusMessage = "Decomposing image into editable layers offline...") }
+                        var targetW = st.canvasWidth
+                        var targetH = st.canvasHeight
+                        if (decomposeTargetLayer == null && attachedBmp != null && srcBmp.width > 0 && srcBmp.height > 0) {
+                            val sc = 1280f / maxOf(srcBmp.width, srcBmp.height).toFloat()
+                            targetW = (srcBmp.width * sc).roundToInt().coerceIn(360, 1440)
+                            targetH = (srcBmp.height * sc).roundToInt().coerceIn(360, 1440)
+                        }
+                        val frameW = if (decomposeTargetLayer != null) {
+                            (decomposeTargetLayer!!.width * kotlin.math.abs(decomposeTargetLayer!!.scaleX)).coerceAtLeast(32f)
+                        } else targetW.toFloat()
+                        val frameH = if (decomposeTargetLayer != null) {
+                            (decomposeTargetLayer!!.height * kotlin.math.abs(decomposeTargetLayer!!.scaleY)).coerceAtLeast(32f)
+                        } else targetH.toFloat()
+                        val frameCx = decomposeTargetLayer?.x ?: (targetW * 0.5f)
+                        val frameCy = decomposeTargetLayer?.y ?: (targetH * 0.5f)
+                        val frameRot = decomposeTargetLayer?.rotation ?: 0f
+
+                        val decompRes = AiUniversalRouter.decomposeImageOfflineFirst(
+                            context = ctx,
+                            source = srcBmp,
+                            canvasW = frameW.roundToInt(),
+                            canvasH = frameH.roundToInt(),
+                            effortLevel = config.effortLevel,
+                            lang = lang
+                        )
+                        if (canvasCompositeBmp != null && !canvasCompositeBmp!!.isRecycled) canvasCompositeBmp!!.recycle()
+                        val data = decompRes.getOrNull()
+                        if (data == null) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = decompRes.exceptionOrNull()?.message ?: "Image decomposition failed.",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        val bgPath = withContext(Dispatchers.IO) {
+                            BitmapUtils.saveBitmapAsProjectAsset(ctx, data.cleanBackground)
+                        }
+                        val subjPath = data.subjectCutout?.let { sb ->
+                            withContext(Dispatchers.IO) { BitmapUtils.saveBitmapAsProjectAsset(ctx, sb) }
+                        }
+                        val previewThumbDecomp = scaleAiBitmap(data.cleanBackground, 360)
+                        if (!data.cleanBackground.isRecycled) data.cleanBackground.recycle()
+                        data.subjectCutout?.let { if (!it.isRecycled) it.recycle() }
+
+                        beginAiBatch()
+                        val cur = _project.value
+                        val list = cur.layers.toMutableList()
+                        val added = ArrayList<CanvasLayer>()
+                        var nextSelId = cur.selectedLayerId
+
+                        fun mapPt(nx: Float, ny: Float): Pair<Float, Float> {
+                            val lx = (nx - 0.5f) * frameW
+                            val ly = (ny - 0.5f) * frameH
+                            return if (kotlin.math.abs(frameRot) > 0.01f) {
+                                val rad = Math.toRadians(frameRot.toDouble())
+                                val c = kotlin.math.cos(rad).toFloat()
+                                val s = kotlin.math.sin(rad).toFloat()
+                                (frameCx + lx * c - ly * s) to (frameCy + lx * s + ly * c)
+                            } else {
+                                (frameCx + lx) to (frameCy + ly)
+                            }
+                        }
+
+                        if (bgPath != null) {
+                            val bgLayer = ImageLayer(
+                                name = "Clean Background",
+                                x = frameCx,
+                                y = frameCy,
+                                width = frameW,
+                                height = frameH,
+                                rotation = frameRot,
+                                opacity = decomposeTargetLayer?.opacity ?: 1f,
+                                parentGroupId = decomposeTargetLayer?.parentGroupId,
+                                imagePath = bgPath
+                            )
+                            added.add(bgLayer)
+                            nextSelId = bgLayer.id
+                        }
+                        if (subjPath != null && data.subjectRectNorm != null) {
+                            val r = data.subjectRectNorm
+                            val (sx, sy) = mapPt(r.centerX(), r.centerY())
+                            val subjLayer = ImageLayer(
+                                name = "Subject Cutout",
+                                x = sx,
+                                y = sy,
+                                width = (r.width() * frameW).coerceAtLeast(24f),
+                                height = (r.height() * frameH).coerceAtLeast(24f),
+                                rotation = frameRot,
+                                opacity = decomposeTargetLayer?.opacity ?: 1f,
+                                parentGroupId = decomposeTargetLayer?.parentGroupId,
+                                imagePath = subjPath
+                            )
+                            added.add(subjLayer)
+                            nextSelId = subjLayer.id
+                        }
+                        data.shapes.forEach { act ->
+                            val sType = runCatching { ShapeType.valueOf(act.shapeType.uppercase()) }.getOrDefault(ShapeType.RECTANGLE)
+                            val (wx, wy) = mapPt(act.xNorm.coerceIn(0f, 1f), act.yNorm.coerceIn(0f, 1f))
+                            added.add(
+                                ShapeLayer(
+                                    name = sType.displayName,
+                                    x = wx,
+                                    y = wy,
+                                    width = (act.widthNorm.coerceIn(0.03f, 1.2f) * frameW),
+                                    height = (act.heightNorm.coerceIn(0.02f, 1.2f) * frameH),
+                                    rotation = act.rotation + frameRot,
+                                    opacity = (act.opacity * (decomposeTargetLayer?.opacity ?: 1f)).coerceIn(0.05f, 1f),
+                                    parentGroupId = decomposeTargetLayer?.parentGroupId,
+                                    shapeType = sType,
+                                    fillColor = parseHexSafe(act.hexColor, 0xFF2680EB.toInt()),
+                                    cornerRadius = act.cornerRadius.coerceIn(0f, 200f)
+                                )
+                            )
+                        }
+                        data.texts.forEach { act ->
+                            val align = when (act.alignment.uppercase()) {
+                                "LEFT" -> TextAlignMode.LEFT
+                                "RIGHT" -> TextAlignMode.RIGHT
+                                else -> TextAlignMode.CENTER
+                            }
+                            val (wx, wy) = mapPt(act.xNorm.coerceIn(0.04f, 0.96f), act.yNorm.coerceIn(0.04f, 0.96f))
+                            val draft = TextLayer(
+                                name = act.text.lineSequence().firstOrNull()?.take(20) ?: "Extracted Text",
+                                x = wx,
+                                y = wy,
+                                width = (act.widthNorm.coerceIn(0.14f, 0.96f) * frameW),
+                                height = 140f,
+                                rotation = act.rotation + frameRot,
+                                opacity = decomposeTargetLayer?.opacity ?: 1f,
+                                parentGroupId = decomposeTargetLayer?.parentGroupId,
+                                text = act.text,
+                                fontKey = matchAiFontKey(act.text, act.fontFamilyHint, act.isBold, act.isItalic),
+                                fontSize = act.fontSize.coerceIn(14f, 320f),
+                                color = parseHexSafe(act.hexColor, 0xFFFFFFFF.toInt()),
+                                isBold = act.isBold,
+                                isItalic = act.isItalic,
+                                letterSpacing = act.letterSpacing,
+                                alignment = align,
+                                lineSpacing = act.lineSpacing.coerceIn(0.75f, 2.4f)
+                            )
+                            val measured = draft.copy(height = CanvasRenderer.measureTextLayerHeight(draft))
+                            added.add(measured)
+                            nextSelId = measured.id
+                        }
+
+                        val nextCanvasW = if (decomposeTargetLayer == null && attachedBmp != null) targetW else cur.canvasWidth
+                        val nextCanvasH = if (decomposeTargetLayer == null && attachedBmp != null) targetH else cur.canvasHeight
+                        if (decomposeTargetLayer != null) {
+                            val idx = list.indexOfFirst { it.id == decomposeTargetLayer!!.id }
+                            if (idx >= 0) {
+                                list[idx] = decomposeTargetLayer!!.copy(isVisible = false)
+                                list.addAll(idx + 1, added)
+                            } else {
+                                list.addAll(added)
+                            }
+                        } else {
+                            list.addAll(added)
+                        }
+                        commitAiBatch(
+                            cur.copy(
+                                canvasWidth = nextCanvasW,
+                                canvasHeight = nextCanvasH,
+                                layers = list,
+                                selectedLayerId = nextSelId
+                            )
+                        )
+                        BitmapUtils.notifyAsyncUpdate()
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = data.summaryMessage,
+                                steps = listOf(AiChatStep("OCR + Subject Cutout + BG Inpaint (${added.size} layers)", elapsedStr(), done = true)),
+                                previewBitmap = previewThumbDecomp,
+                                canUndoEdit = true,
+                                actionType = "ai_design_edit",
+                                telemetryBadge = "Executed by: Tesseract OCR + BestQualityEngineSelector (Local Offline)"
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                    }
+
+                    AiUniversalIntent.UPSCALE_4K -> {
+                        val (srcBmp, targetLayer) = loadSourceBitmap(_project.value, maxEdge = 2048)
+                        if (srcBmp == null || srcBmp.isRecycled) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Select an Image Layer on canvas or attach an image to upscale to 4K.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiTileProgressText = null) }
+                            return@launch
+                        }
+                        val upRes = AiUpscaler.upscaleTiled4K(
+                            context = ctx,
+                            source = srcBmp,
+                            targetLongEdge = 3840
+                        ) { prog ->
+                            _ui.update {
+                                it.copy(
+                                    aiStatusMessage = prog.statusText,
+                                    aiTileProgressText = "${(prog.progress * 100f).toInt()}% (${prog.currentTile}/${prog.totalTiles} tiles)"
+                                )
+                            }
+                        }
+                        val data = upRes.getOrNull()
+                        if (data == null || data.bitmap.isRecycled) {
+                            appendAiChat(AiChatMessage(isUser = false, text = upRes.exceptionOrNull()?.message ?: "4K Upscale failed", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiTileProgressText = null) }
+                            return@launch
+                        }
+                        val outPath = withContext(Dispatchers.IO) {
+                            val dir = java.io.File(ctx.filesDir, "ai_upscale").apply { mkdirs() }
+                            val f = java.io.File(dir, "upscale_4k_${System.currentTimeMillis()}.png")
+                            f.outputStream().use { data.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            f.absolutePath
+                        }
+                        val thumb = scaleAiBitmap(data.bitmap, 420)
+                        val outSizeLabel = "${data.bitmap.width}×${data.bitmap.height}"
+                        if (!data.bitmap.isRecycled) data.bitmap.recycle()
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = "4K Upscale Ready ($outSizeLabel) • ${data.note}",
+                                steps = listOf(AiChatStep("Tiled 4K Upscale (${data.totalTiles} tiles)", elapsedStr(), done = true)),
+                                previewBitmap = thumb,
+                                actionType = "upscale_4k",
+                                actionBitmapPath = outPath,
+                                actionTargetLayerId = targetLayer?.id,
+                                telemetryBadge = AiExecutionTelemetry(
+                                    fulfilledBy = if (data.usedRealEsrganWeights) "Real-ESRGAN x4plus (Local)" else "On-Device Tiled 4K",
+                                    modelUsed = if (data.usedRealEsrganWeights) "realesrgan-x4plus-int8" else "opencv-lanczos-4k",
+                                    billingMode = AiBillingMode.FREE
+                                ).formatBadge()
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiTileProgressText = null) }
+                    }
+
+                    AiUniversalIntent.REMOVE_BG -> {
+                        val (srcBmp, targetLayer) = loadSourceBitmap(_project.value, maxEdge = 1440)
+                        if (srcBmp == null || srcBmp.isRecycled) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Select an Image Layer on canvas or attach an image to remove background.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        _ui.update { it.copy(aiStatusMessage = "Removing background (best quality engine)...") }
+                        val bgRes = BestQualityEngineSelector.removeBackgroundBestQuality(
+                            context = ctx,
+                            source = srcBmp,
+                            config = config,
+                            mode = AiCutoutMode.AUTO_SUBJECT,
+                            edgeRefine = 3,
+                            preferCloudIfConfigured = config.bgApiKey.isNotBlank()
+                        )
+                        val cut = bgRes.getOrNull()
+                        if (cut == null || cut.bitmap.isRecycled) {
+                            appendAiChat(AiChatMessage(isUser = false, text = bgRes.exceptionOrNull()?.message ?: "Background removal failed.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        val savedPath = withContext(Dispatchers.IO) { BitmapUtils.saveBitmapAsProjectAsset(ctx, cut.bitmap) }
+                        val thumb = scaleAiBitmap(cut.bitmap, 360)
+                        if (!cut.bitmap.isRecycled) cut.bitmap.recycle()
+                        if (savedPath == null) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Failed to save transparent cutout.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        beginAiBatch()
+                        val cur = _project.value
+                        val mutable = cur.layers.toMutableList()
+                        val newLayer: ImageLayer
+                        if (targetLayer != null && attachments.isEmpty()) {
+                            val idx = mutable.indexOfFirst { it.id == targetLayer.id }
+                            newLayer = targetLayer.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = "${targetLayer.name} (Cutout)",
+                                imagePath = savedPath,
+                                isVisible = true
+                            )
+                            if (idx >= 0) {
+                                mutable[idx] = targetLayer.copy(isVisible = false)
+                                mutable.add(idx + 1, newLayer)
+                            } else {
+                                mutable.add(newLayer)
+                            }
+                        } else {
+                            newLayer = ImageLayer(
+                                name = "Subject Cutout",
+                                x = cur.canvasWidth * 0.5f,
+                                y = cur.canvasHeight * 0.5f,
+                                width = cur.canvasWidth * 0.85f,
+                                height = cur.canvasHeight * 0.85f,
+                                imagePath = savedPath
+                            )
+                            mutable.add(newLayer)
+                        }
+                        commitAiBatch(cur.copy(layers = mutable, selectedLayerId = newLayer.id))
+                        BitmapUtils.notifyAsyncUpdate()
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = "Removed background cleanly (${cut.engineLabel}). Original layer preserved hidden.",
+                                steps = listOf(AiChatStep("Remove BG (${cut.engineLabel})", elapsedStr(), done = true)),
+                                previewBitmap = thumb,
+                                canUndoEdit = true,
+                                actionType = "ai_design_edit",
+                                telemetryBadge = "Executed by: ${cut.engineLabel}"
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                    }
+
+                    AiUniversalIntent.GENERATE_IMAGE -> {
+                        val effProv = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
+                        val effMdl = config.imageModel.ifBlank { config.model }
+                        if (!AiRouter.isProviderAllowedInMode(effProv, effMdl, config.billingMode) && effProv != AiProvider.AUTO) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = "$effMdl (${effProv.displayName}) is a Paid model. Switch to Paid mode or choose a Free image model.",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        val lowP = cleanPrompt.lowercase(java.util.Locale.US)
+                        val detectedRatio = when {
+                            "9:16" in lowP || "story" in lowP || "reel" in lowP -> "9:16"
+                            "16:9" in lowP || "youtube" in lowP || "thumbnail" in lowP -> "16:9"
+                            "1:1" in lowP || "square" in lowP -> "1:1"
+                            "4:5" in lowP || "portrait" in lowP -> "4:5"
+                            else -> null
+                        }
+                        val st = _project.value
+                        val cw = st.canvasWidth.toFloat()
+                        val ch = st.canvasHeight.toFloat()
+                        val tierCap = DeviceTierManager.maxEffectEdgePx.coerceIn(768, 1280)
+                        val (reqW, reqH) = when (detectedRatio) {
+                            "1:1" -> tierCap to tierCap
+                            "4:5" -> (tierCap * 0.8f).toInt() to tierCap
+                            "9:16" -> (tierCap * 9f / 16f).toInt() to tierCap
+                            "16:9" -> tierCap to (tierCap * 9f / 16f).toInt()
+                            else -> {
+                                val r = cw / ch.coerceAtLeast(1f)
+                                if (r >= 1f) tierCap to (tierCap / r).toInt().coerceAtLeast(512)
+                                else (tierCap * r).toInt().coerceAtLeast(512) to tierCap
+                            }
+                        }
+                        _ui.update { it.copy(aiStatusMessage = "Generating image...") }
+                        val res = AiStudioEngine.generateAiImageDetailed(
+                            config = config,
+                            prompt = cleanPrompt,
+                            targetW = reqW,
+                            targetH = reqH,
+                            context = ctx,
+                            aspectRatio = detectedRatio
+                        )
+                        val imgData = res.getOrNull()
+                        if (imgData == null || imgData.bitmap.isRecycled) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = res.exceptionOrNull()?.message ?: "Image generation failed.",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        val savedPath = withContext(Dispatchers.IO) {
+                            val capped = scaleAiBitmap(imgData.bitmap, tierCap)
+                            val p = BitmapUtils.saveBitmapAsProjectAsset(ctx, capped)
+                            if (capped !== imgData.bitmap && !capped.isRecycled) capped.recycle()
+                            p
+                        }
+                        val thumb = scaleAiBitmap(imgData.bitmap, 360)
+                        if (!imgData.bitmap.isRecycled) imgData.bitmap.recycle()
+                        if (savedPath == null) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Could not save generated bitmap.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        val scaleFit = minOf((cw * 0.85f) / reqW.coerceAtLeast(1), (ch * 0.85f) / reqH.coerceAtLeast(1))
+                        val added = ImageLayer(
+                            name = "AI Image",
+                            x = cw * 0.5f,
+                            y = ch * 0.5f,
+                            width = reqW * scaleFit,
+                            height = reqH * scaleFit,
+                            imagePath = savedPath
+                        )
+                        beginAiBatch()
+                        commitAiBatch(st.copy(layers = st.layers + added, selectedLayerId = added.id))
+                        BitmapUtils.notifyAsyncUpdate()
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = "Generated image layer added to canvas.",
+                                steps = listOf(AiChatStep("Generated image", elapsedStr(), done = true)),
+                                previewBitmap = thumb,
+                                canUndoEdit = true,
+                                actionType = "ai_design_edit",
+                                telemetryBadge = AiExecutionTelemetry(
+                                    fulfilledBy = imgData.fulfilledProvider.displayName,
+                                    modelUsed = imgData.modelUsed,
+                                    billingMode = config.billingMode
+                                ).formatBadge()
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                    }
+
+                    AiUniversalIntent.AI_IMAGE_EDIT -> {
+                        val (srcBmp, targetLayer) = loadSourceBitmap(_project.value, maxEdge = 1440)
+                        if (srcBmp == null || srcBmp.isRecycled) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Select an Image Layer on canvas or attach an image to edit.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        _ui.update { it.copy(aiStatusMessage = "Editing image...") }
+                        val editRes = AiStudioEngine.editAiImageDetailed(ctx, config, srcBmp, cleanPrompt)
+                        val detailed = editRes.getOrNull()
+                        if (detailed == null || detailed.bitmap.isRecycled) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = editRes.exceptionOrNull()?.message ?: "Image edit failed.",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        val savedPath = withContext(Dispatchers.IO) { BitmapUtils.saveBitmapAsProjectAsset(ctx, detailed.bitmap) }
+                        val thumb = scaleAiBitmap(detailed.bitmap, 360)
+                        if (!detailed.bitmap.isRecycled) detailed.bitmap.recycle()
+                        if (savedPath == null) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Failed to save edited bitmap.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        beginAiBatch()
+                        val cur = _project.value
+                        val mutable = cur.layers.toMutableList()
+                        val editedLayer = if (targetLayer != null) {
+                            val idx = mutable.indexOfFirst { it.id == targetLayer.id }
+                            val created = targetLayer.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = "${targetLayer.name} (Edited)",
+                                imagePath = savedPath,
+                                isVisible = true
+                            )
+                            if (idx >= 0) {
+                                mutable[idx] = targetLayer.copy(isVisible = false)
+                                mutable.add(idx + 1, created)
+                            } else {
+                                mutable.add(created)
+                            }
+                            created
+                        } else {
+                            ImageLayer(
+                                name = "AI Edited Layer",
+                                x = cur.canvasWidth * 0.5f,
+                                y = cur.canvasHeight * 0.5f,
+                                width = cur.canvasWidth * 0.85f,
+                                height = cur.canvasHeight * 0.85f,
+                                imagePath = savedPath
+                            ).also { mutable.add(it) }
+                        }
+                        commitAiBatch(cur.copy(layers = mutable, selectedLayerId = editedLayer.id))
+                        BitmapUtils.notifyAsyncUpdate()
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = "Edited layer created non-destructively (original preserved hidden).",
+                                steps = listOf(AiChatStep("AI Image Edit", elapsedStr(), done = true)),
+                                previewBitmap = thumb,
+                                canUndoEdit = true,
+                                actionType = "ai_design_edit",
+                                telemetryBadge = AiExecutionTelemetry(
+                                    fulfilledBy = detailed.fulfilledProvider.displayName,
+                                    modelUsed = detailed.modelUsed,
+                                    billingMode = config.billingMode
+                                ).formatBadge()
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                    }
+
+                    AiUniversalIntent.CREATE_POSTER -> {
+                        if (!AiRouter.isProviderAllowedInMode(config.provider, config.model, config.billingMode) && config.provider != AiProvider.AUTO) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = "${config.provider.displayName} is a Paid model. Switch to Paid mode or choose a Free / Local model.",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        beginAiBatch()
+                        val installedFonts = _ui.value.userCustomFonts + _ui.value.bundledFonts
+                        val activeBrand = withContext(Dispatchers.IO) {
+                            BrandKitManager.getActiveProfile(ctx).takeIf { it.injectIntoAi }
+                        }
+                        val wantThree = "3 layout" in cleanPrompt.lowercase(java.util.Locale.US) || "variations" in cleanPrompt.lowercase(java.util.Locale.US)
+                        val runRes = AiDesignAgent.runEditablePosterAgent(
+                            context = ctx,
+                            prompt = cleanPrompt,
+                            config = config,
+                            initialProject = _project.value,
+                            installedFonts = installedFonts,
+                            attachments = attachments.take(6),
+                            brandKit = activeBrand,
+                            generateThreeLayouts = wantThree,
+                            onChecklistUpdate = { liveSteps, statusTxt ->
+                                _ui.update { it.copy(aiLiveSteps = liveSteps, aiStatusMessage = statusTxt) }
+                            }
+                        )
+                        if (!runRes.success) {
+                            cancelAiBatch()
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = runRes.errorMessage ?: runRes.replyText,
+                                    isError = true,
+                                    telemetryBadge = runRes.telemetry.formatBadge()
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiLiveSteps = emptyList()) }
+                            return@launch
+                        }
+                        commitAiBatch(runRes.projectState)
+                        BitmapUtils.notifyAsyncUpdate()
+                        val optJson = if (runRes.layoutOptions.isNotEmpty()) {
+                            org.json.JSONArray().apply {
+                                runRes.layoutOptions.forEach { opt ->
+                                    put(
+                                        org.json.JSONObject().apply {
+                                            put("id", opt.id)
+                                            put("title", opt.title)
+                                            put("subtitle", opt.subtitle)
+                                            put("planJson", opt.planJson)
+                                        }
+                                    )
+                                }
+                            }.toString()
+                        } else null
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = runRes.replyText,
+                                steps = runRes.steps,
+                                previewBitmap = runRes.previewBitmap,
+                                actionType = "ai_design_edit",
+                                canUndoEdit = true,
+                                telemetryBadge = runRes.telemetry.formatBadge(),
+                                layoutOptionsJson = optJson
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiLiveSteps = emptyList()) }
+                    }
+
+                    AiUniversalIntent.EDIT_CANVAS_LAYERS -> Unit
+
+                    AiUniversalIntent.CHAT -> {
+                        val st = _project.value
+                        val attachedB64 = attachments.firstOrNull { !it.bitmap.isRecycled }?.bitmap?.let { bmp ->
+                            withContext(Dispatchers.Default) { AiStudioEngine.bitmapToJpegB64(bmp, 640f, 80) }
+                        }
+                        val prevHistory = _ui.value.aiChatMessages.takeLast(6)
+                        val sysPrompt = """
+                            You are LumaLab's helpful graphic design AI assistant inside an offline/cloud studio app.
+                            Reply naturally, concisely, and directly in the SAME language/script the user wrote in (English, Malayalam, Manglish, Urdu, Arabic, or Hindi).
+                            Do NOT output tool JSON unless explicitly asked, and keep your reply clear.
+                            Live canvas context: ${AiUniversalRouter.buildCompactCanvasSummary(st)}
+                        """.trimIndent()
+                        _ui.update { it.copy(aiStatusMessage = "Thinking...") }
+                        val chatRes = AiStudioEngine.executeConversationalChat(
+                            context = ctx,
+                            config = config,
+                            systemPrompt = sysPrompt,
+                            userPrompt = cleanPrompt,
+                            imageB64 = attachedB64,
+                            history = prevHistory
+                        )
+                        if (chatRes.success) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = chatRes.rawText,
+                                    telemetryBadge = chatRes.telemetry.formatBadge()
+                                )
+                            )
+                        } else if (config.provider == AiProvider.AUTO) {
+                            // Auto mode gracefully offers natural offline assistance when offline / unkeyed, without touching canvas!
+                            val reply = AiUniversalRouter.buildOfflineConversationalReply(cleanPrompt, lang, st)
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = reply,
+                                    telemetryBadge = "Executed by: On-Device Assistant (Auto Offline)"
+                                )
+                            )
+                        } else {
+                            // Strict exact-model honesty: never swallow specific model failures!
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = chatRes.errorMessage ?: "${config.model} failed to reply.",
+                                    isError = true,
+                                    telemetryBadge = chatRes.telemetry.formatBadge()
+                                )
+                            )
+                        }
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancelAiBatch()
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = "Cancelled", aiLiveSteps = emptyList(), aiTileProgressText = null) }
+                throw ce
+            } catch (t: Throwable) {
+                cancelAiBatch()
+                appendAiChat(
+                    AiChatMessage(
+                        isUser = false,
+                        text = AiUniversalRouter.formatLocalScriptError(t.message ?: "Unexpected AI error", lang),
+                        isError = true
+                    )
+                )
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiLiveSteps = emptyList(), aiTileProgressText = null) }
+            }
+        }
+    }
+
+    /**
      * Unified Phases 1-4 AI Chip Runner:
      * Handles DESIGN_AGENT (editable layers + 3 layout options + vision pass + 6 refs + atomic undo),
      * GENERATE_IMAGE (aspect ratio + 1..4 variations, Free|Paid isolation),
@@ -6483,11 +7387,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     AiActiveChip.GENERATE_IMAGE -> {
-                        if (!AiRouter.isProviderAllowedInMode(config.provider, config.model, config.billingMode) && config.provider != AiProvider.AUTO) {
+                        val effImgProv = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
+                        val effImgMdl = config.imageModel.ifBlank { config.model }
+                        if (!AiRouter.isProviderAllowedInMode(effImgProv, effImgMdl, config.billingMode) && effImgProv != AiProvider.AUTO) {
                             appendAiChat(
                                 AiChatMessage(
                                     isUser = false,
-                                    text = "Paid image generation blocked in Free mode. Switch the model toggle to Paid or select Pollinations FLUX / HF FLUX Free.",
+                                    text = "$effImgMdl (${effImgProv.displayName}) requires Paid mode. Switch the model toggle to Paid or select Pollinations FLUX / HF FLUX Free.",
                                     isError = true
                                 )
                             )
@@ -6514,11 +7420,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val addedLayers = ArrayList<ImageLayer>(count)
                         var lastThumb: Bitmap? = null
                         var firstErr: String? = null
+                        var actualImgProvider = effImgProv
+                        var actualImgModel = effImgMdl
                         for (idx in 0 until count) {
                             kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             _ui.update { it.copy(aiStatusMessage = "Generating image ${idx + 1}/$count...") }
                             val varPrompt = if (count == 1) cleanPrompt else "$cleanPrompt, distinct composition variation ${idx + 1}"
-                            val res = AiStudioEngine.generateAiImage(
+                            val res = AiStudioEngine.generateAiImageDetailed(
                                 config = config,
                                 prompt = varPrompt,
                                 targetW = reqW,
@@ -6526,8 +7434,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 context = ctx,
                                 aspectRatio = aspectRatioLabel.takeIf { it != "Canvas" }
                             )
-                            val bmp = res.getOrNull()
-                            if (bmp != null && !bmp.isRecycled) {
+                            val imgRes = res.getOrNull()
+                            val bmp = imgRes?.bitmap
+                            if (imgRes != null && bmp != null && !bmp.isRecycled) {
+                                actualImgProvider = imgRes.fulfilledProvider
+                                actualImgModel = imgRes.modelUsed
                                 val savedPath = withContext(Dispatchers.IO) {
                                     val capped = scaleAiBitmap(bmp, tierCap)
                                     val path = BitmapUtils.saveBitmapAsProjectAsset(ctx, capped)
@@ -6574,11 +7485,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         BitmapUtils.notifyAsyncUpdate()
                         val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
                         val estCost = if (config.billingMode == AiBillingMode.FREE) 0.0 else {
-                            AiRouter.estimatePaidImageCost(config.provider, config.model, addedLayers.size, isEdit = false).estimatedTotalUsd
+                            AiRouter.estimatePaidImageCost(actualImgProvider, actualImgModel, addedLayers.size, isEdit = false).estimatedTotalUsd
                         }
                         val badge = AiExecutionTelemetry(
-                            fulfilledBy = config.provider.displayName,
-                            modelUsed = config.model.ifBlank { "default" },
+                            fulfilledBy = actualImgProvider.displayName,
+                            modelUsed = actualImgModel.ifBlank { "default" },
                             billingMode = config.billingMode,
                             estimatedCostUsd = estCost
                         ).formatBadge()
@@ -6616,6 +7527,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
                         val editedBmp: Bitmap?
                         val usedModeLabel: String
+                        val usedModelId: String
                         var errNote: String? = null
                         if (isBgRemoveIntent && (config.billingMode == AiBillingMode.FREE || cleanPrompt.contains("bg", true) || cleanPrompt.contains("cutout", true))) {
                             _ui.update { it.copy(aiStatusMessage = "Removing background (best quality engine)...") }
@@ -6629,14 +7541,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             ).getOrNull()
                             editedBmp = bgRes?.bitmap
                             usedModeLabel = bgRes?.engineLabel ?: "On-Device Subject Cutout"
+                            usedModelId = usedModeLabel
                         } else {
                             val imgModeLabel = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
                             val imgMdlLabel = config.imageModel.ifBlank { config.model }
-                            _ui.update { it.copy(aiStatusMessage = "Editing selected layer (${config.billingMode.label} • ${imgModeLabel.displayName})...") }
-                            val editRes = AiStudioEngine.editAiImage(ctx, config, srcBmp, cleanPrompt)
-                            editedBmp = editRes.getOrNull()
+                            _ui.update { it.copy(aiStatusMessage = "Editing selected layer (${config.billingMode.label} • $imgMdlLabel)...") }
+                            val editRes = AiStudioEngine.editAiImageDetailed(ctx, config, srcBmp, cleanPrompt)
+                            val detailed = editRes.getOrNull()
+                            editedBmp = detailed?.bitmap
                             errNote = editRes.exceptionOrNull()?.message
-                            usedModeLabel = "${imgModeLabel.displayName} ($imgMdlLabel)"
+                            usedModeLabel = detailed?.fulfilledProvider?.displayName ?: imgModeLabel.displayName
+                            usedModelId = detailed?.modelUsed ?: imgMdlLabel
                         }
 
                         if (editedBmp == null || editedBmp.isRecycled) {
@@ -6698,7 +7613,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 actionType = "ai_design_edit",
                                 telemetryBadge = AiExecutionTelemetry(
                                     fulfilledBy = usedModeLabel,
-                                    modelUsed = if (isBgRemoveIntent) "On-Device Cutout" else config.model,
+                                    modelUsed = usedModelId,
                                     billingMode = if (isBgRemoveIntent) AiBillingMode.FREE else config.billingMode,
                                     estimatedCostUsd = if (isBgRemoveIntent || config.billingMode == AiBillingMode.FREE) 0.0 else 0.039
                                 ).formatBadge()
@@ -6755,7 +7670,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 actionType = "upscale_4k",
                                 actionBitmapPath = outPath,
                                 actionTargetLayerId = targetLayer?.id,
-                                telemetryBadge = "Free (On-Device Tiled 4K)"
+                                telemetryBadge = AiExecutionTelemetry(
+                                    fulfilledBy = if (data.usedRealEsrganWeights) "Real-ESRGAN x4plus (Local)" else "On-Device Tiled 4K",
+                                    modelUsed = if (data.usedRealEsrganWeights) "realesrgan-x4plus-int8" else "opencv-lanczos-4k",
+                                    billingMode = AiBillingMode.FREE
+                                ).formatBadge()
                             )
                         )
                         _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiTileProgressText = null) }
@@ -6813,7 +7732,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runAiDesignCommand(prompt: String, config: AiConfig, attachedImage: Bitmap? = null, fromSelectedLayer: Boolean = false) {
+    fun runAiDesignCommand(
+        prompt: String,
+        config: AiConfig,
+        attachedImage: Bitmap? = null,
+        fromSelectedLayer: Boolean = false,
+        appendUserBubble: Boolean = true
+    ) {
         val ctx = getApplication<Application>()
         val st = _project.value
         val sel = st.selectedLayer
@@ -6833,7 +7758,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val summary = "layers=${st.layers.size} [$layerListStr], selected=${sel?.name ?: "none"}(${sel?.javaClass?.simpleName ?: "none"})"
         val prevHistory = _ui.value.aiChatMessages.takeLast(6)
-        appendAiChat(AiChatMessage(isUser = true, text = prompt, previewBitmap = attachedImage))
+        if (appendUserBubble) {
+            appendAiChat(AiChatMessage(isUser = true, text = prompt, previewBitmap = attachedImage))
+        }
         _ui.update { it.copy(aiBusy = true, aiStatusMessage = "Analyzing layout...") }
         val t0 = System.currentTimeMillis()
         activeAiJob?.cancel()
@@ -7025,7 +7952,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 actionType = if (session.generatedUpscalePath != null) "upscale_4k" else if (session.mutatedCanvas) "ai_design_edit" else null,
                                 actionBitmapPath = session.generatedUpscalePath,
                                 actionTargetLayerId = session.generatedUpscaleTargetLayerId,
-                                canUndoEdit = session.mutatedCanvas
+                                canUndoEdit = session.mutatedCanvas,
+                                telemetryBadge = AiExecutionTelemetry(
+                                    fulfilledBy = "Google Gemini",
+                                    modelUsed = agentRes.modelUsed,
+                                    billingMode = config.billingMode
+                                ).formatBadge()
                             )
                         )
                         _ui.update { it.copy(aiBusy = false, aiStatusMessage = "${agentRes.modelUsed} • Done") }
@@ -7509,7 +8441,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-                appendAiChat(AiChatMessage(isUser = false, text = res.message, steps = listOf(AiChatStep(res.stepSummary, elapsed))))
+                appendAiChat(
+                    AiChatMessage(
+                        isUser = false,
+                        text = res.message,
+                        steps = listOf(AiChatStep(res.stepSummary, elapsed)),
+                        telemetryBadge = res.telemetry?.formatBadge()
+                    )
+                )
                 _ui.update { it.copy(aiBusy = false, aiStatusMessage = res.message) }
                 if (needBgRemove) removeSelectedBgWithApi(config)
                 blurRadiusReq?.let { blurSelectedImageForAi(it) }

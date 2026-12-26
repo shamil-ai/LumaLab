@@ -106,7 +106,25 @@ object AiDesignAgent {
         )
 
         onChecklistUpdate(steps.toList(), "Generating Background/Images & Layout Plan...")
-        val llmResp = if (config.provider != AiProvider.LOCAL) {
+        val isAutoMode = config.provider == AiProvider.AUTO
+        val isLocalMode = config.provider == AiProvider.LOCAL
+
+        if (isLocalMode) {
+            val localFile = AiModelDownloader.downloadedFileFor(context, config.model)
+            if (localFile == null) {
+                return@withContext AiDesignAgentRunResult(
+                    success = false,
+                    projectState = initialProject,
+                    replyText = "${config.model} (Local) is not downloaded yet.",
+                    steps = steps.toList(),
+                    previewBitmap = null,
+                    telemetry = AiExecutionTelemetry("Local", config.model, config.billingMode),
+                    errorMessage = "Offline model '${config.model}' is not downloaded. Open AI Settings → Local AI to download it, or select Auto Chain / a Cloud model."
+                )
+            }
+        }
+
+        val llmResp = if (!isLocalMode) {
             AiStudioEngine.executeStructuredPrompt(
                 context = context,
                 config = config,
@@ -117,26 +135,52 @@ object AiDesignAgent {
             )
         } else {
             AiStudioEngine.RawStructuredResponse(
-                success = false,
+                success = true,
                 rawText = "",
-                telemetry = AiExecutionTelemetry("Local", config.model, config.billingMode)
+                telemetry = AiExecutionTelemetry("Local", "${config.model} (Local)", config.billingMode)
             )
         }
         currentCoroutineContext().ensureActive()
 
-        val synthesizedFallback = synthesizeStructuredPosterJson(
-            prompt = prompt,
-            initialW = initialProject.canvasWidth,
-            initialH = initialProject.canvasHeight,
-            photoCount = photoRefs.size,
-            brandKit = brandKit,
-            variantIndex = 0
-        )
+        // ZERO SILENT FALLBACK when user explicitly selected a Cloud model OR when Auto Chain ran online and returned invalid output:
+        val hasNetwork = GitHubAutoUpdater.isNetworkAvailable(context)
+        if (!isLocalMode) {
+            if (!llmResp.success && (hasNetwork || !isAutoMode)) {
+                return@withContext AiDesignAgentRunResult(
+                    success = false,
+                    projectState = initialProject,
+                    replyText = llmResp.errorMessage ?: "${config.provider.displayName} (${config.model}) failed.",
+                    steps = steps.toList(),
+                    previewBitmap = null,
+                    telemetry = llmResp.telemetry,
+                    errorMessage = "${config.model} failed: ${llmResp.errorMessage ?: "Request failed"}"
+                )
+            }
+            if (llmResp.success && !hasValidToolCalls(llmResp.rawText)) {
+                return@withContext AiDesignAgentRunResult(
+                    success = false,
+                    projectState = initialProject,
+                    replyText = "${config.model} returned non-tool JSON.",
+                    steps = steps.toList(),
+                    previewBitmap = null,
+                    telemetry = llmResp.telemetry,
+                    errorMessage = "${config.model} returned invalid layout JSON (no toolCalls): ${llmResp.rawText.take(180)}"
+                )
+            }
+        }
 
-        val chosenPlanJson = if (llmResp.success && hasValidToolCalls(llmResp.rawText)) {
+        val chosenPlanJson = if (!isLocalMode && llmResp.success && hasValidToolCalls(llmResp.rawText)) {
             llmResp.rawText
         } else {
-            synthesizedFallback
+            // Only used when explicitly in Offline/Local mode (verified downloaded) or offline Auto CREATE_POSTER
+            synthesizeStructuredPosterJson(
+                prompt = prompt,
+                initialW = initialProject.canvasWidth,
+                initialH = initialProject.canvasHeight,
+                photoCount = photoRefs.size,
+                brandKit = brandKit,
+                variantIndex = 0
+            )
         }
 
         // Execute strict validated JSON tool calls cleanly (including real zero-text image generation for addBackground/addImage)
@@ -161,10 +205,15 @@ object AiDesignAgent {
         var totalOutTok = llmResp.telemetry.outputTokens
         var totalCost = llmResp.telemetry.estimatedCostUsd
 
-        // Step 4: Render compact preview & run 1 Vision Correction Pass (only move/resize/align/setStyle)
+        // Step 4: Render compact preview & run 1 Vision Correction Pass (only if active model supports Vision)
+        val modelSupportsVision = isAutoMode || AiRouter.modelRegistry.any {
+            it.provider == config.provider &&
+                it.modelId == config.model &&
+                AiCapability.VISION in it.capabilities
+        }
         onChecklistUpdate(steps.toList(), "Checking Alignment & Contrast...")
-        val previewBeforeVision = renderCompactPreview(finalState, maxEdge = 512)
-        if (previewBeforeVision != null && config.provider != AiProvider.LOCAL && GitHubAutoUpdater.isNetworkAvailable(context)) {
+        val previewBeforeVision = if (modelSupportsVision) renderCompactPreview(finalState, maxEdge = 512) else null
+        if (previewBeforeVision != null && !isLocalMode && GitHubAutoUpdater.isNetworkAvailable(context)) {
             val previewB64 = AiStudioEngine.bitmapToJpegB64(previewBeforeVision, 512f, 80)
             val layerSummary = finalState.layers.joinToString("\n") { l ->
                 val r = AiToolExecutor.worldRectOf(l)
@@ -212,8 +261,16 @@ object AiDesignAgent {
         val finalThumb = renderCompactPreview(finalState, maxEdge = 360)
         markStep(3, System.currentTimeMillis() - t0, "Alignment & layout verified")
 
-        val fulfilledProvider = if (llmResp.success) llmResp.telemetry.fulfilledBy else "Local Blueprint"
-        val fulfilledModel = if (llmResp.success) llmResp.telemetry.modelUsed else "deterministic-json"
+        val fulfilledProvider = when {
+            isLocalMode -> "Local"
+            llmResp.success -> llmResp.telemetry.fulfilledBy
+            else -> "Local Blueprint (Auto Fallback)"
+        }
+        val fulfilledModel = when {
+            isLocalMode -> config.model.ifBlank { "local" }
+            llmResp.success -> llmResp.telemetry.modelUsed
+            else -> "deterministic-json"
+        }
         val finalTelemetry = AiExecutionTelemetry(
             fulfilledBy = fulfilledProvider,
             modelUsed = fulfilledModel,

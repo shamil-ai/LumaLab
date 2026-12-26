@@ -391,6 +391,129 @@ object LocalPosterDecomposer {
     fun detectOcrLinesPublic(context: Context, source: Bitmap): List<RectF> =
         detectOfflineTexts(context, source, source.height.coerceAtLeast(100), "medium").second
 
+    fun detectOfflineTextsPublic(
+        context: Context,
+        source: Bitmap,
+        canvasH: Int,
+        effortLevel: String = "Medium"
+    ): Pair<List<AiDesignAction.AddText>, List<RectF>> =
+        detectOfflineTexts(context, source, canvasH, effortLevel)
+
+    fun detectOfflineShapesPublic(
+        source: Bitmap,
+        subjectRect: RectF? = null
+    ): List<AiDesignAction.AddShape> = detectOfflineShapes(source, subjectRect)
+
+    fun sampleDominantBorderHexPublic(source: Bitmap): String = sampleDominantBorderHex(source)
+
+    /**
+     * Combines bundled Tesseract OCR (`mal+eng+ara`) + OpenCV morphological text-stroke detection
+     * to locate all text/typography regions (including stylized headings, outlines & shadows).
+     */
+    fun detectTextBoxesForRemoval(
+        context: Context,
+        source: Bitmap,
+        effortLevel: String = "High"
+    ): List<RectF> {
+        val boxes = ArrayList<RectF>()
+        // 1. Tesseract OCR lines + words (lower confidence floor for display fonts)
+        val (rootDir, readyLangs) = ensureTessDataReady(context)
+        if (readyLangs.isNotEmpty()) {
+            val langSpec = buildList {
+                if ("mal" in readyLangs) add("mal")
+                if ("eng" in readyLangs) add("eng")
+                if ("ara" in readyLangs) add("ara")
+                readyLangs.forEach { if (it !in this) add(it) }
+            }.joinToString("+")
+            val sc = min(1.5f, 1400f / max(source.width, source.height).coerceAtLeast(1).toFloat())
+            val w = (source.width * sc).roundToInt().coerceAtLeast(64)
+            val h = (source.height * sc).roundToInt().coerceAtLeast(64)
+            val work = if (abs(sc - 1f) > 0.04f) Bitmap.createScaledBitmap(source, w, h, true) else source
+            val tess = TessBaseAPI()
+            try {
+                if (tess.init(rootDir.absolutePath, langSpec)) {
+                    tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT)
+                    tess.setImage(work)
+                    tess.getUTF8Text()
+                    val iter = tess.getResultIterator()
+                    if (iter != null) {
+                        iter.begin()
+                        val lvl = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE
+                        do {
+                            val txt = iter.getUTF8Text(lvl)?.trim().orEmpty()
+                            val conf = iter.confidence(lvl)
+                            val box = iter.getBoundingRect(lvl)
+                            val valid = txt.count { it.isLetterOrDigit() || it.code in 0x0590..0x0DFF }
+                            if (box != null && valid >= 1 && conf >= 20f) {
+                                val bw = box.width().toFloat() / w
+                                val bh = box.height().toFloat() / h
+                                if (bw >= 0.02f && bh in 0.008f..0.42f) {
+                                    boxes.add(
+                                        RectF(
+                                            (box.left.toFloat() / w).coerceIn(0f, 0.99f),
+                                            (box.top.toFloat() / h).coerceIn(0f, 0.99f),
+                                            (box.right.toFloat() / w).coerceIn(0.01f, 1f),
+                                            (box.bottom.toFloat() / h).coerceIn(0.01f, 1f)
+                                        )
+                                    )
+                                }
+                            }
+                        } while (iter.next(lvl))
+                        iter.delete()
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { tess.recycle() }
+                if (work !== source && !work.isRecycled) work.recycle()
+            }
+        }
+
+        // 2. OpenCV high-contrast morphological text-stroke detector (catches stylized display typography)
+        if (LumaLabApplication.isOpenCvReady) {
+            val sc = min(1f, 960f / max(source.width, source.height).coerceAtLeast(1).toFloat())
+            val w = (source.width * sc).roundToInt().coerceAtLeast(32)
+            val h = (source.height * sc).roundToInt().coerceAtLeast(32)
+            val work = if (sc < 0.99f) Bitmap.createScaledBitmap(source, w, h, true) else source
+            val rgba = Mat(); val gray = Mat(); val grad = Mat(); val bw = Mat(); val closed = Mat()
+            val morphK = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0))
+            val textK = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(17.0, 5.0))
+            val hierarchy = Mat()
+            val contours = ArrayList<MatOfPoint>()
+            try {
+                Utils.bitmapToMat(work, rgba)
+                Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+                Imgproc.morphologyEx(gray, grad, Imgproc.MORPH_GRADIENT, morphK)
+                Imgproc.threshold(grad, bw, 0.0, 255.0, Imgproc.THRESH_BINARY or Imgproc.THRESH_OTSU)
+                Imgproc.morphologyEx(bw, closed, Imgproc.MORPH_CLOSE, textK)
+                Imgproc.findContours(closed, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+                for (ct in contours) {
+                    val r = Imgproc.boundingRect(ct)
+                    val ar = r.width.toFloat() / max(1, r.height)
+                    val areaFrac = (r.width * r.height).toFloat() / (w * h).coerceAtLeast(1)
+                    if (r.width >= 16 && r.height in 8..(h / 4) && ar >= 1.25f && areaFrac <= 0.25f) {
+                        val nr = RectF(
+                            (r.x.toFloat() / w).coerceIn(0f, 0.99f),
+                            (r.y.toFloat() / h).coerceIn(0f, 0.99f),
+                            ((r.x + r.width).toFloat() / w).coerceIn(0.01f, 1f),
+                            ((r.y + r.height).toFloat() / h).coerceIn(0.01f, 1f)
+                        )
+                        if (boxes.none { rectIoU(it, nr) > 0.65f }) {
+                            boxes.add(nr)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                if (work !== source && !work.isRecycled) work.recycle()
+                contours.forEach { it.release() }
+                rgba.release(); gray.release(); grad.release(); bw.release()
+                closed.release(); morphK.release(); textK.release(); hierarchy.release()
+            }
+        }
+        return boxes
+    }
+
     private fun detectOfflineTexts(
         context: Context,
         source: Bitmap,

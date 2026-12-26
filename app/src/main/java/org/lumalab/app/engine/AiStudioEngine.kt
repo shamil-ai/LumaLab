@@ -85,7 +85,7 @@ enum class AiProvider(
     ),
     CLAUDE(
         "Anthropic Claude", "PAID", "claude-sonnet-4-5",
-        listOf("claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4"),
+        listOf("claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"),
         "https://api.anthropic.com/v1/messages",
         "https://console.anthropic.com/settings/keys"
     ),
@@ -811,14 +811,15 @@ object AiStudioEngine {
         if (billingMode == AiBillingMode.FREE && !AiRouter.isProviderAllowedInMode(prov, prov.defaultModel, AiBillingMode.FREE)) {
             prov = AiProvider.AUTO
         }
-        val defaultImgProv = if (billingMode == AiBillingMode.PAID) AiProvider.GEMINI else AiProvider.POLLINATIONS
-        val defaultImgMdl = if (billingMode == AiBillingMode.PAID) "gemini-nano-banana-3" else "flux"
-        val imgProvRaw = sp.getString("image_provider_$modeKey", defaultImgProv.name)
-        var imgProv = runCatching { AiProvider.valueOf(imgProvRaw ?: defaultImgProv.name) }.getOrDefault(defaultImgProv)
-        if (billingMode == AiBillingMode.FREE && !AiRouter.isProviderAllowedInMode(imgProv, defaultImgMdl, AiBillingMode.FREE)) {
-            imgProv = AiProvider.POLLINATIONS
+        val imgProvRaw = sp.getString("image_provider_$modeKey", AiProvider.AUTO.name)
+        var imgProv = runCatching { AiProvider.valueOf(imgProvRaw ?: AiProvider.AUTO.name) }.getOrDefault(AiProvider.AUTO)
+        if (prov == AiProvider.AUTO && imgProvRaw == null) {
+            imgProv = AiProvider.AUTO
         }
-        val imgMdl = sp.getString("image_model_$modeKey", defaultImgMdl)?.takeIf { it.isNotBlank() } ?: defaultImgMdl
+        val imgMdl = sp.getString("image_model_$modeKey", "")?.trim().orEmpty()
+        if (billingMode == AiBillingMode.FREE && imgProv != AiProvider.AUTO && !AiRouter.isProviderAllowedInMode(imgProv, imgMdl, AiBillingMode.FREE)) {
+            imgProv = AiProvider.AUTO
+        }
         val bgProv = runCatching { BgRemoveProvider.valueOf((sp.getString("bg_provider", BgRemoveProvider.REMOVE_BG.name) ?: BgRemoveProvider.REMOVE_BG.name)) }.getOrDefault(BgRemoveProvider.REMOVE_BG)
         val savedMdl = sp.getString("model_${modeKey}_${prov.name}", null) ?: sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel
         val savedUrl = sp.getString("custom_url_${modeKey}_${prov.name}", null) ?: sp.getString("custom_url_${prov.name}", "") ?: ""
@@ -834,7 +835,7 @@ object AiStudioEngine {
             bgCustomUrl = sp.getString("bg_custom_url", "") ?: "",
             billingMode = billingMode,
             imageProvider = imgProv,
-            imageModel = imgMdl
+            imageModel = if (imgProv == AiProvider.AUTO) "" else imgMdl
         )
     }
 
@@ -852,7 +853,9 @@ object AiStudioEngine {
             provider = prov,
             apiKey = if (prov != AiProvider.AUTO && prov != AiProvider.LOCAL) AiKeyStore.loadProviderKey(context, prov, billingMode) else "",
             model = sanitizeSavedModel(prov, savedMdl, billingMode),
-            customBaseUrl = savedUrl
+            customBaseUrl = savedUrl,
+            imageProvider = if (prov == AiProvider.AUTO) AiProvider.AUTO else cur.imageProvider,
+            imageModel = if (prov == AiProvider.AUTO) "" else cur.imageModel
         )
     }
 
@@ -1766,7 +1769,7 @@ CRITICAL RULES:
                         throw IllegalStateException("Empty Gemini JSON output")
                     }
                     AiProvider.CLAUDE -> callClaudeChat(stepCfg, systemPrompt, userPrompt, firstImg, emptyList())
-                    else -> callOpenAiCompatibleChat(stepCfg, systemPrompt, userPrompt, firstImg, emptyList())
+                    else -> callOpenAiCompatibleChat(stepCfg, systemPrompt, userPrompt, firstImg, emptyList(), allowModelFallback = isAutoMode)
                 }
                 val inTokEst = (userPrompt.length + systemPrompt.length) / 4
                 val outTokEst = rawReply.length / 4
@@ -1798,6 +1801,125 @@ CRITICAL RULES:
             success = false,
             rawText = "",
             telemetry = AiExecutionTelemetry("Fallback", "none", config.billingMode),
+            rateLimitedFree = sawRateLimit && config.billingMode == AiBillingMode.FREE,
+            errorMessage = finalMsg
+        )
+    }
+
+    /**
+     * Plain conversational chat endpoint (NO forced JSON schema, NO silent downgrade).
+     * Replies naturally in English, Malayalam, Urdu, Arabic, or Hindi using ONLY the selected model
+     * (or Auto Chain when AiProvider.AUTO is active).
+     */
+    suspend fun executeConversationalChat(
+        context: Context,
+        config: AiConfig,
+        systemPrompt: String,
+        userPrompt: String,
+        imageB64: String? = null,
+        history: List<AiChatMessage> = emptyList()
+    ): RawStructuredResponse = withContext(Dispatchers.IO) {
+        val isAutoMode = config.provider == AiProvider.AUTO
+        if (config.provider == AiProvider.LOCAL) {
+            val localFile = AiModelDownloader.downloadedFileFor(context, config.model)
+            val err = if (localFile == null) {
+                "Offline model '${config.model}' is not downloaded. Open AI Settings -> Local AI to download it, or select Auto Chain / a Cloud model."
+            } else {
+                "On-device '${config.model}' weights are ready for offline vision/OCR/editing tasks; select a Cloud model in AI Settings for open-ended conversation."
+            }
+            return@withContext RawStructuredResponse(
+                success = false,
+                rawText = "",
+                telemetry = AiExecutionTelemetry("Local", "${config.model} (Local)", AiBillingMode.FREE),
+                errorMessage = err
+            )
+        }
+        val primarySteps = buildExecutionPlan(context, config)
+        val filteredSteps = if (isAutoMode) {
+            primarySteps.filter { it.provider != AiProvider.LOCAL && it.provider != AiProvider.POLLINATIONS }.ifEmpty {
+                AiRouter.buildFreeOrPaidChatChain(
+                    context = context,
+                    mode = config.billingMode,
+                    requireVision = imageB64 != null,
+                    customChain = loadFallbackChain(context)
+                ).filter { it.provider != AiProvider.LOCAL }
+            }
+        } else {
+            primarySteps.filter { it.provider != AiProvider.LOCAL && it.provider != AiProvider.POLLINATIONS }
+        }
+
+        if (filteredSteps.isEmpty()) {
+            val missingReason = if (!isAutoMode && config.provider.needsKey && config.apiKey.isBlank()) {
+                "${config.provider.displayName} (${config.model}): Missing ${config.billingMode.label} API key. Add it in AI Settings."
+            } else {
+                "No ${config.billingMode.label} cloud model configured for ${config.model}."
+            }
+            return@withContext RawStructuredResponse(
+                success = false,
+                rawText = "",
+                telemetry = AiExecutionTelemetry(config.provider.displayName, config.model, config.billingMode),
+                errorMessage = missingReason
+            )
+        }
+
+        var lastErr = "No provider responded"
+        var sawRateLimit = false
+        for (step in filteredSteps) {
+            if (!GitHubAutoUpdater.isNetworkAvailable(context)) {
+                lastErr = "Offline"
+                continue
+            }
+            try {
+                val stepCfg = config.copy(
+                    provider = step.provider,
+                    model = step.model,
+                    apiKey = step.apiKey,
+                    customBaseUrl = step.baseUrl
+                )
+                val rawReply = when (step.provider) {
+                    AiProvider.GEMINI -> callGeminiChat(
+                        config = stepCfg,
+                        sys = systemPrompt,
+                        prompt = userPrompt,
+                        imgB64 = imageB64,
+                        highPrecision = false,
+                        history = history,
+                        allowModelFallback = isAutoMode
+                    )
+                    AiProvider.CLAUDE -> callClaudeChat(stepCfg, systemPrompt, userPrompt, imageB64, history)
+                    else -> callOpenAiCompatibleChat(stepCfg, systemPrompt, userPrompt, imageB64, history, allowModelFallback = isAutoMode)
+                }.trim()
+                val inTokEst = (userPrompt.length + systemPrompt.length) / 4
+                val outTokEst = rawReply.length / 4
+                val desc = AiRouter.modelRegistry.firstOrNull { it.provider == step.provider && it.modelId == step.model }
+                val cost = if (config.billingMode == AiBillingMode.FREE) 0.0 else {
+                    (inTokEst / 1000.0) * (desc?.estInputUsdPer1k ?: 0.0) + (outTokEst / 1000.0) * (desc?.estOutputUsdPer1k ?: 0.0)
+                }
+                if (rawReply.isNotBlank()) {
+                    return@withContext RawStructuredResponse(
+                        success = true,
+                        rawText = rawReply,
+                        telemetry = AiExecutionTelemetry(step.provider.displayName, step.model, config.billingMode, inTokEst, outTokEst, cost)
+                    )
+                }
+                lastErr = "${step.label}: Empty reply"
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                if (msg.contains("429") || msg.contains("quota", ignoreCase = true) || msg.contains("rate limit", ignoreCase = true)) {
+                    sawRateLimit = true
+                }
+                lastErr = "${step.label}: ${msg.take(140)}"
+            }
+        }
+        val finalMsg = if (sawRateLimit && config.billingMode == AiBillingMode.FREE) {
+            "Free tier rate limit reached ($lastErr). Try another Free provider or add an API key in AI Settings."
+        } else lastErr
+        RawStructuredResponse(
+            success = false,
+            rawText = "",
+            telemetry = AiExecutionTelemetry(config.provider.displayName, config.model, config.billingMode),
             rateLimitedFree = sawRateLimit && config.billingMode == AiBillingMode.FREE,
             errorMessage = finalMsg
         )
@@ -1909,6 +2031,12 @@ CRITICAL RULES:
         error("OpenAI returned no image payload")
     }
 
+    data class AiImageExecutionResult(
+        val bitmap: Bitmap,
+        val fulfilledProvider: AiProvider,
+        val modelUsed: String
+    )
+
     suspend fun generateAiImage(
         config: AiConfig,
         prompt: String,
@@ -1917,74 +2045,133 @@ CRITICAL RULES:
         context: Context? = null,
         transparentBackground: Boolean = false,
         aspectRatio: String? = null,
-        resolution: String? = null
-    ): Result<Bitmap> = withContext(Dispatchers.IO) {
+        resolution: String? = null,
+        allowImageAutoChain: Boolean = false
+    ): Result<Bitmap> = generateAiImageDetailed(
+        config = config,
+        prompt = prompt,
+        targetW = targetW,
+        targetH = targetH,
+        context = context,
+        transparentBackground = transparentBackground,
+        aspectRatio = aspectRatio,
+        resolution = resolution,
+        allowImageAutoChain = allowImageAutoChain
+    ).map { it.bitmap }
+
+    suspend fun generateAiImageDetailed(
+        config: AiConfig,
+        prompt: String,
+        targetW: Int = 1024,
+        targetH: Int = 1024,
+        context: Context? = null,
+        transparentBackground: Boolean = false,
+        aspectRatio: String? = null,
+        resolution: String? = null,
+        allowImageAutoChain: Boolean = false
+    ): Result<AiImageExecutionResult> = withContext(Dispatchers.IO) {
         runCatching {
             val allowPaid = config.billingMode == AiBillingMode.PAID
-            val explicitProv = config.imageProvider.takeIf { it != AiProvider.AUTO }
-                ?: config.provider.takeIf { it != AiProvider.AUTO }
+            val hasExplicitImg = config.imageProvider != AiProvider.AUTO && config.imageModel.isNotBlank()
+            val explicitProv = if (hasExplicitImg) {
+                config.imageProvider
+            } else {
+                config.provider.takeIf { it != AiProvider.AUTO }
+            }
             val imgProv = explicitProv ?: AiProvider.AUTO
-            val imgMdl = config.imageModel.ifBlank { config.model }
+            val imgMdl = if (hasExplicitImg) config.imageModel else config.model
+
+            fun isImageCapableSelection(prov: AiProvider, mdl: String): Boolean {
+                val low = mdl.lowercase()
+                return when (prov) {
+                    AiProvider.POLLINATIONS, AiProvider.CUSTOM -> true
+                    AiProvider.LOCAL -> low.contains("sd15")
+                    AiProvider.HUGGINGFACE -> low.contains("flux")
+                    AiProvider.OPENAI -> low.contains("image") || low.contains("dall-e")
+                    AiProvider.GEMINI -> low.contains("banana") || low.contains("image") || low.contains("imagen")
+                    else -> false
+                }
+            }
 
             // Exact Model Fidelity when user chose a specific Paid or Free image model
             if (imgProv != AiProvider.AUTO) {
-                when (imgProv) {
-                    AiProvider.OPENAI -> {
-                        val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
-                        val exactMdl = imgMdl.ifBlank { "gpt-image-1" }
-                        if (oaiKey.isBlank()) error("$exactMdl: Missing OpenAI Paid API key in AI Settings.")
-                        return@runCatching generateOpenAiImage(oaiKey, exactMdl, prompt, targetW, targetH, transparentBackground)
-                    }
-                    AiProvider.GEMINI -> {
-                        val gemKey = resolveEffectiveImageKey(context, config, AiProvider.GEMINI)
-                        val exactMdl = imgMdl.takeIf {
-                            it.contains("banana", true) || it.contains("image", true) || it.contains("imagen", true)
-                        } ?: "gemini-nano-banana-3"
-                        if (gemKey.isBlank()) error("$exactMdl: Missing Google AI Studio Paid API key in AI Settings.")
-                        val gemBaseUrl = if (config.provider == AiProvider.GEMINI && config.customBaseUrl.isNotBlank()) {
-                            config.customBaseUrl
-                        } else {
-                            context?.let { loadConfigForProvider(it, AiProvider.GEMINI, config.billingMode).customBaseUrl }
-                                .orEmpty().ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
+                val supportsImg = isImageCapableSelection(imgProv, imgMdl)
+                if (!supportsImg && !allowImageAutoChain) {
+                    error("Selected model '$imgMdl' (${imgProv.displayName}) is text/vision only. Choose an image model (Nano Banana 3, GPT Image 1, FLUX.1, Pollinations, or Auto Chain) for Generate Image.")
+                }
+                if (supportsImg) {
+                    when (imgProv) {
+                        AiProvider.LOCAL -> {
+                            val sdFile = context?.let { AiModelDownloader.downloadedFileFor(it, "sd15-mobile-npu") }
+                            if (sdFile == null) {
+                                error("SD 1.5 Local (sd15-mobile-npu) is not downloaded. Open AI Settings → Local AI to download it.")
+                            }
+                            error("SD 1.5 Local weights are verified (${sdFile.name}), but QNN/ONNX SD 1.5 native runtime is not bundled in this APK.")
                         }
-                        return@runCatching GeminiApiClient.generateOrEditImageNative(
-                            apiKey = gemKey,
-                            prompt = prompt,
-                            transparentBackground = transparentBackground,
-                            aspectRatio = aspectRatio,
-                            resolution = resolution,
-                            baseUrl = gemBaseUrl,
-                            preferredModel = exactMdl,
-                            allowFallback = false
-                        ).getOrThrow()
-                    }
-                    AiProvider.HUGGINGFACE -> {
-                        val hfKey = resolveEffectiveImageKey(context, config, AiProvider.HUGGINGFACE)
-                        val exactMdl = imgMdl.ifBlank { "black-forest-labs/FLUX.1-schnell" }
-                        if (hfKey.isBlank()) error("$exactMdl: Missing Hugging Face Free API token in AI Settings.")
-                        return@runCatching generateHfFluxImage(prompt, hfKey, exactMdl)
-                    }
-                    AiProvider.POLLINATIONS -> {
-                        val polKey = resolveEffectiveImageKey(context, config, AiProvider.POLLINATIONS)
-                        return@runCatching downloadPollinationsImage(prompt, targetW, targetH, imgMdl.ifBlank { "flux" }, polKey)
-                    }
-                    AiProvider.CUSTOM -> {
-                        if (config.customBaseUrl.isBlank()) error("${imgMdl.ifBlank { "Custom Image" }}: Missing Custom Endpoint URL.")
-                        val customKey = resolveEffectiveImageKey(context, config, AiProvider.CUSTOM)
-                        val body = JSONObject().apply {
-                            put("model", imgMdl.ifBlank { "gpt-image-1" })
-                            put("prompt", prompt)
-                            put("n", 1)
-                            put("size", "1024x1024")
-                            put("response_format", "b64_json")
+                        AiProvider.OPENAI -> {
+                            val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
+                            val exactMdl = imgMdl.ifBlank { "gpt-image-1" }
+                            if (oaiKey.isBlank()) error("$exactMdl: Missing OpenAI Paid API key in AI Settings.")
+                            val bmp = generateOpenAiImage(oaiKey, exactMdl, prompt, targetW, targetH, transparentBackground)
+                            return@runCatching AiImageExecutionResult(bmp, AiProvider.OPENAI, exactMdl)
                         }
-                        val ep = config.customBaseUrl.trimEnd('/')
-                        val url = URL(if (ep.endsWith("/images/generations")) ep else "$ep/images/generations")
-                        val resp = postJson(url, body.toString(), if (customKey.isNotBlank()) mapOf("Authorization" to "Bearer $customKey") else emptyMap())
-                        val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
-                        return@runCatching decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("Decode failed")
+                        AiProvider.GEMINI -> {
+                            val gemKey = resolveEffectiveImageKey(context, config, AiProvider.GEMINI)
+                            val exactMdl = imgMdl.takeIf {
+                                it.contains("banana", true) || it.contains("image", true) || it.contains("imagen", true)
+                            } ?: "gemini-nano-banana-3"
+                            if (gemKey.isBlank()) error("$exactMdl: Missing Google AI Studio Paid API key in AI Settings.")
+                            val gemBaseUrl = if (config.provider == AiProvider.GEMINI && config.customBaseUrl.isNotBlank()) {
+                                config.customBaseUrl
+                            } else {
+                                context?.let { loadConfigForProvider(it, AiProvider.GEMINI, config.billingMode).customBaseUrl }
+                                    .orEmpty().ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
+                            }
+                            val bmp = GeminiApiClient.generateOrEditImageNative(
+                                apiKey = gemKey,
+                                prompt = prompt,
+                                transparentBackground = transparentBackground,
+                                aspectRatio = aspectRatio,
+                                resolution = resolution,
+                                baseUrl = gemBaseUrl,
+                                preferredModel = exactMdl,
+                                allowFallback = false
+                            ).getOrThrow()
+                            return@runCatching AiImageExecutionResult(bmp, AiProvider.GEMINI, exactMdl)
+                        }
+                        AiProvider.HUGGINGFACE -> {
+                            val hfKey = resolveEffectiveImageKey(context, config, AiProvider.HUGGINGFACE)
+                            val exactMdl = imgMdl.ifBlank { "black-forest-labs/FLUX.1-schnell" }
+                            if (hfKey.isBlank()) error("$exactMdl: Missing Hugging Face Free API token in AI Settings.")
+                            val bmp = generateHfFluxImage(prompt, hfKey, exactMdl)
+                            return@runCatching AiImageExecutionResult(bmp, AiProvider.HUGGINGFACE, exactMdl)
+                        }
+                        AiProvider.POLLINATIONS -> {
+                            val polKey = resolveEffectiveImageKey(context, config, AiProvider.POLLINATIONS)
+                            val exactMdl = imgMdl.ifBlank { "flux" }
+                            val bmp = downloadPollinationsImage(prompt, targetW, targetH, exactMdl, polKey)
+                            return@runCatching AiImageExecutionResult(bmp, AiProvider.POLLINATIONS, exactMdl)
+                        }
+                        AiProvider.CUSTOM -> {
+                            if (config.customBaseUrl.isBlank()) error("${imgMdl.ifBlank { "Custom Image" }}: Missing Custom Endpoint URL.")
+                            val customKey = resolveEffectiveImageKey(context, config, AiProvider.CUSTOM)
+                            val exactMdl = imgMdl.ifBlank { "gpt-image-1" }
+                            val body = JSONObject().apply {
+                                put("model", exactMdl)
+                                put("prompt", prompt)
+                                put("n", 1)
+                                put("size", "1024x1024")
+                                put("response_format", "b64_json")
+                            }
+                            val ep = config.customBaseUrl.trimEnd('/')
+                            val url = URL(if (ep.endsWith("/images/generations")) ep else "$ep/images/generations")
+                            val resp = postJson(url, body.toString(), if (customKey.isNotBlank()) mapOf("Authorization" to "Bearer $customKey") else emptyMap())
+                            val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
+                            val bmp = decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("Decode failed")
+                            return@runCatching AiImageExecutionResult(bmp, AiProvider.CUSTOM, exactMdl)
+                        }
+                        else -> {}
                     }
-                    else -> {}
                 }
             }
 
@@ -1993,7 +2180,7 @@ CRITICAL RULES:
                 val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
                 when {
                     gemKey.isNotBlank() -> {
-                        return@runCatching GeminiApiClient.generateOrEditImageNative(
+                        val bmp = GeminiApiClient.generateOrEditImageNative(
                             apiKey = gemKey,
                             prompt = prompt,
                             transparentBackground = transparentBackground,
@@ -2002,32 +2189,32 @@ CRITICAL RULES:
                             preferredModel = "gemini-nano-banana-3",
                             allowFallback = true
                         ).getOrThrow()
+                        return@runCatching AiImageExecutionResult(bmp, AiProvider.GEMINI, "gemini-nano-banana-3")
                     }
                     oaiKey.isNotBlank() -> {
-                        return@runCatching generateOpenAiImage(oaiKey, "gpt-image-1", prompt, targetW, targetH, transparentBackground)
+                        val bmp = generateOpenAiImage(oaiKey, "gpt-image-1", prompt, targetW, targetH, transparentBackground)
+                        return@runCatching AiImageExecutionResult(bmp, AiProvider.OPENAI, "gpt-image-1")
                     }
                     else -> error("No Paid image API key saved. Add a Gemini or OpenAI key in AI Settings -> Paid API Keys.")
                 }
             }
 
-            // FREE MODE IMAGE CHAIN (Pollinations Free Key -> HF Free FLUX -> Pollinations Classic Zero-Key)
+            // FREE MODE IMAGE AUTO CHAIN (Pollinations Free Key -> HF Free FLUX -> Together -> Pollinations Classic Zero-Key)
             val polFreeKey = context?.let { AiKeyStore.loadProviderKey(it, AiProvider.POLLINATIONS, AiBillingMode.FREE) }.orEmpty()
-            val hfFreeKey = if (imgProv == AiProvider.HUGGINGFACE && config.apiKey.isNotBlank()) config.apiKey.trim()
-            else context?.let { AiKeyStore.loadProviderKey(it, AiProvider.HUGGINGFACE, AiBillingMode.FREE) }.orEmpty()
+            val hfFreeKey = context?.let { AiKeyStore.loadProviderKey(it, AiProvider.HUGGINGFACE, AiBillingMode.FREE) }.orEmpty()
             val togKey = context?.let { AiKeyStore.loadProviderKey(it, AiProvider.TOGETHER, AiBillingMode.FREE) }.orEmpty()
 
-            val attempts = ArrayList<() -> Bitmap>()
-            if (imgProv == AiProvider.HUGGINGFACE && hfFreeKey.isNotBlank()) {
-                attempts.add { generateHfFluxImage(prompt, hfFreeKey, imgMdl) }
-            }
+            val attempts = ArrayList<Pair<Pair<AiProvider, String>, () -> Bitmap>>()
             if (polFreeKey.isNotBlank()) {
-                attempts.add { downloadPollinationsImage(prompt, targetW, targetH, "flux", polFreeKey) }
+                attempts.add((AiProvider.POLLINATIONS to "flux") to { downloadPollinationsImage(prompt, targetW, targetH, "flux", polFreeKey) })
             }
-            if (imgProv != AiProvider.HUGGINGFACE && hfFreeKey.isNotBlank()) {
-                attempts.add { generateHfFluxImage(prompt, hfFreeKey, "black-forest-labs/FLUX.1-schnell") }
+            if (hfFreeKey.isNotBlank()) {
+                attempts.add((AiProvider.HUGGINGFACE to "black-forest-labs/FLUX.1-schnell") to {
+                    generateHfFluxImage(prompt, hfFreeKey, "black-forest-labs/FLUX.1-schnell")
+                })
             }
             if (togKey.isNotBlank()) {
-                attempts.add {
+                attempts.add((AiProvider.TOGETHER to "black-forest-labs/FLUX.1-schnell-Free") to {
                     val body = JSONObject().apply {
                         put("model", "black-forest-labs/FLUX.1-schnell-Free")
                         put("prompt", prompt)
@@ -2038,15 +2225,16 @@ CRITICAL RULES:
                     val resp = postJson(URL("https://api.together.xyz/v1/images/generations"), body.toString(), mapOf("Authorization" to "Bearer $togKey"))
                     val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
                     decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("Together decode failed")
-                }
+                })
             }
-            // Zero-key Pollinations Classic always available as reliable final Free fallback
-            attempts.add { downloadPollinationsImage(prompt, targetW, targetH, "flux", "") }
+            // Zero-key Pollinations Classic always available as reliable final Free Auto-Chain fallback
+            attempts.add((AiProvider.POLLINATIONS to "flux (zero-key)") to { downloadPollinationsImage(prompt, targetW, targetH, "flux", "") })
 
             var lastErr: Throwable? = null
-            for (fn in attempts) {
+            for ((meta, fn) in attempts) {
                 try {
-                    return@runCatching fn()
+                    val bmp = fn()
+                    return@runCatching AiImageExecutionResult(bmp, meta.first, meta.second)
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
@@ -2062,10 +2250,18 @@ CRITICAL RULES:
         config: AiConfig,
         source: Bitmap,
         instruction: String
-    ): Result<Bitmap> = withContext(Dispatchers.IO) {
+    ): Result<Bitmap> = editAiImageDetailed(context, config, source, instruction).map { it.bitmap }
+
+    suspend fun editAiImageDetailed(
+        context: Context,
+        config: AiConfig,
+        source: Bitmap,
+        instruction: String
+    ): Result<AiImageExecutionResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val imgProv = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
-            val imgMdl = config.imageModel.ifBlank { config.model }
+            val hasExplicitImg = config.imageProvider != AiProvider.AUTO && config.imageModel.isNotBlank()
+            val imgProv = if (hasExplicitImg) config.imageProvider else config.provider
+            val imgMdl = if (hasExplicitImg) config.imageModel else config.model
 
             if (config.billingMode == AiBillingMode.PAID) {
                 val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
@@ -2097,22 +2293,24 @@ CRITICAL RULES:
                     val item = JSONObject(respText).getJSONArray("data").getJSONObject(0)
                     val b64 = item.optString("b64_json", "")
                     if (b64.isNotBlank()) {
-                        return@runCatching decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("$exactMdl edit decode failed")
+                        val bmp = decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("$exactMdl edit decode failed")
+                        return@runCatching AiImageExecutionResult(bmp, AiProvider.OPENAI, exactMdl)
                     }
                     error("$exactMdl edit returned empty image")
                 }
                 if (imgProv == AiProvider.GEMINI && gemKey.isBlank()) {
                     error("${imgMdl.ifBlank { "Gemini Image" }}: Missing Google AI Studio Paid API key in AI Settings.")
                 }
-                if (gemKey.isNotBlank()) {
-                    val pref = imgMdl.takeIf { it.contains("banana", true) || it.contains("image", true) } ?: "gemini-nano-banana-3"
+                if (gemKey.isNotBlank() && (imgProv == AiProvider.GEMINI || imgProv == AiProvider.AUTO)) {
+                    val pref = imgMdl.takeIf { it.contains("banana", true) || it.contains("image", true) || it.contains("imagen", true) }
+                        ?: "gemini-nano-banana-3"
                     val gemBaseUrl = if (config.provider == AiProvider.GEMINI && config.customBaseUrl.isNotBlank()) {
                         config.customBaseUrl
                     } else {
                         loadConfigForProvider(context, AiProvider.GEMINI, config.billingMode).customBaseUrl
                             .ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
                     }
-                    return@runCatching GeminiApiClient.generateOrEditImageNative(
+                    val bmp = GeminiApiClient.generateOrEditImageNative(
                         apiKey = gemKey,
                         prompt = instruction,
                         sourceBitmap = source,
@@ -2120,14 +2318,38 @@ CRITICAL RULES:
                         preferredModel = pref,
                         allowFallback = (imgProv == AiProvider.AUTO)
                     ).getOrThrow()
+                    return@runCatching AiImageExecutionResult(bmp, AiProvider.GEMINI, pref)
                 }
-                error("${imgMdl.ifBlank { "Paid Image Edit" }}: Add a Paid Gemini or OpenAI API key in AI Settings -> Paid API Keys.")
+                error("${imgMdl.ifBlank { "Paid Image Edit" }}: Add a Paid Gemini or OpenAI API key in AI Settings -> Paid API Keys (or choose Nano Banana 3 / GPT Image 1).")
             }
 
             // FREE MODE IMAGE EDITING:
-            // 1) Try HF image-to-image if Free HF token exists
+            if (imgProv == AiProvider.HUGGINGFACE) {
+                val hfToken = resolveEffectiveImageKey(context, config, AiProvider.HUGGINGFACE)
+                if (hfToken.isBlank()) error("FLUX Edit: Missing Hugging Face Free API token in AI Settings.")
+                val b64Src = bitmapToBase64Jpeg(source, 768f, 84)
+                val url = URL("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-Kontext-dev")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"; doOutput = true; connectTimeout = 14_000; readTimeout = 35_000
+                    setRequestProperty("Authorization", "Bearer $hfToken")
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val payload = JSONObject().apply {
+                    put("inputs", instruction)
+                    put("parameters", JSONObject().put("image", b64Src))
+                }.toString()
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val bytes = (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+                conn.disconnect()
+                if (code !in 200..299) error("HF FLUX.1-Kontext-dev HTTP $code: ${String(bytes).take(140)}")
+                val bmp = decodeAiBytesSafe(bytes) ?: error("HF edit decode failed")
+                return@runCatching AiImageExecutionResult(bmp, AiProvider.HUGGINGFACE, "black-forest-labs/FLUX.1-Kontext-dev")
+            }
+
+            // 1) When Auto Chain or HF not explicit: try HF image-to-image if Free HF token exists
             val hfToken = AiKeyStore.loadProviderKey(context, AiProvider.HUGGINGFACE, AiBillingMode.FREE)
-            if (hfToken.isNotBlank()) {
+            if (imgProv == AiProvider.AUTO && hfToken.isNotBlank()) {
                 val hfImgTry = runCatching {
                     val b64Src = bitmapToBase64Jpeg(source, 768f, 84)
                     val url = URL("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-Kontext-dev")
@@ -2147,10 +2369,12 @@ CRITICAL RULES:
                     if (code !in 200..299) error("HF edit HTTP $code")
                     decodeAiBytesSafe(bytes) ?: error("HF edit decode failed")
                 }.getOrNull()
-                if (hfImgTry != null && !hfImgTry.isRecycled) return@runCatching hfImgTry
+                if (hfImgTry != null && !hfImgTry.isRecycled) {
+                    return@runCatching AiImageExecutionResult(hfImgTry, AiProvider.HUGGINGFACE, "black-forest-labs/FLUX.1-Kontext-dev")
+                }
             }
 
-            // 2) Guided Vision + Free Re-generation (analyzes source image via Free Vision LLM, applies edit instruction, regenerates cleanly)
+            // 2) Guided Vision + Free Re-generation
             val srcB64 = bitmapToBase64Jpeg(source, 512f, 80)
             val visionPromptRes = executeStructuredPrompt(
                 context = context,
@@ -2165,12 +2389,13 @@ CRITICAL RULES:
                     ?.takeIf { it.isNotBlank() } ?: instruction
             } else instruction
 
-            generateAiImage(
+            generateAiImageDetailed(
                 config = config.copy(billingMode = AiBillingMode.FREE),
                 prompt = guidedPrompt,
                 targetW = source.width.coerceIn(512, 1024),
                 targetH = source.height.coerceIn(512, 1024),
-                context = context
+                context = context,
+                allowImageAutoChain = true
             ).getOrThrow()
         }
     }

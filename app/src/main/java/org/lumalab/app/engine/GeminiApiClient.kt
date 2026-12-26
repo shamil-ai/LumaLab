@@ -339,7 +339,10 @@ object GeminiApiClient {
             val base = baseUrl.ifBlank { DEFAULT_BASE_URL }.trimEnd('/')
             val pref = exactName.orEmpty()
             // Dedicated Imagen 4 Fast / Ultra (:predict endpoint) when selected & no source image
-            if (pref.contains("imagen", ignoreCase = true) && sourceBitmap == null) {
+            if (pref.contains("imagen", ignoreCase = true)) {
+                if (sourceBitmap != null) {
+                    error("$pref only supports text-to-image generation, not image editing. Select Nano Banana 3 or Gemini 2.5 Flash Image.")
+                }
                 val predictBody = JSONObject().apply {
                     put("instances", JSONArray().put(JSONObject().put("prompt", prompt.trim())))
                     put(
