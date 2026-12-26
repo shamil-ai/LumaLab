@@ -313,6 +313,7 @@ object BitmapUtils {
     private val svgCache = LruCache<String, SVG>(if (memoryBudget.isLowRamDevice) 24 else 64)
     private val pendingSvgLoads = ConcurrentHashMap<String, Job>()
     private val alphaTightBoundsCache = ConcurrentHashMap<String, RectF>()
+    private val renderedTightBoundsCache = LruCache<String, RectF>(256)
     private val pendingAlphaScans = ConcurrentHashMap<String, Job>()
 
     private val zoomTileCache: LruCache<String, ZoomTileEntry> by lazy {
@@ -937,6 +938,28 @@ object BitmapUtils {
         return cropped to Rect(l, t, r, b)
     }
 
+    fun getCachedRenderedTightBounds(renderKey: String): RectF? {
+        if (renderKey.isBlank()) return null
+        return renderedTightBoundsCache.get(renderKey)?.let { RectF(it) }
+    }
+
+    fun putCachedRenderedTightBounds(renderKey: String, bounds: RectF) {
+        if (renderKey.isNotBlank()) {
+            renderedTightBoundsCache.put(renderKey, RectF(bounds))
+        }
+    }
+
+    fun computeAndCacheRenderedTightBounds(renderKey: String, bitmap: Bitmap): RectF {
+        if (renderKey.isNotBlank()) {
+            renderedTightBoundsCache.get(renderKey)?.let { return RectF(it) }
+        }
+        val bounds = computeAlphaTightBoundsSync(bitmap)
+        if (renderKey.isNotBlank()) {
+            renderedTightBoundsCache.put(renderKey, RectF(bounds))
+        }
+        return bounds
+    }
+
     fun putCachedAlphaTightBounds(path: String, bounds: RectF) {
         if (path.isNotBlank()) {
             alphaTightBoundsCache[path] = RectF(bounds)
@@ -946,22 +969,26 @@ object BitmapUtils {
     fun getCachedAlphaTightBounds(path: String, allowAsync: Boolean = true): RectF? {
         if (path.isBlank()) return null
         alphaTightBoundsCache[path]?.let { return it }
-        if (!allowAsync) return null
-        if (pendingAlphaScans.containsKey(path)) return null
 
-        // Check if any proxy for this path is already decoded in memory to avoid extra disk I/O
+        // Check if any proxy for this path is already decoded in memory to avoid async wait & compute instantaneously
         val existing = pinnedProjectProxies.findBestByPrefix("$path@")
             ?: memoryCache.get("$path@$MAX_PREVIEW_DIM")
             ?: memoryCache.get("$path@$MAX_DISPLAY_PROXY_DIM")
+        if (existing != null && !existing.isRecycled && existing.width > 0 && existing.height > 0) {
+            val norm = computeAlphaTightBoundsSync(existing)
+            alphaTightBoundsCache[path] = norm
+            return norm
+        }
+
+        if (!allowAsync) return null
+        if (pendingAlphaScans.containsKey(path)) return null
 
         pendingAlphaScans[path] = decodeScope.launch(DeviceTierManager.effectWorkerDispatcher) {
             try {
-                val targetBmp = if (existing != null && !existing.isRecycled && existing.width > 0 && existing.height > 0) {
-                    existing
-                } else if (path.startsWith(ASSET_PREFIX)) {
-                    decodeAssetSafe(path.removePrefix(ASSET_PREFIX), 256)
+                val targetBmp = if (path.startsWith(ASSET_PREFIX)) {
+                    decodeAssetSafe(path.removePrefix(ASSET_PREFIX), 192)
                 } else {
-                    decodeFileSafe(path, 256)
+                    decodeFileSafe(path, 192)
                 }
                 if (targetBmp != null && !targetBmp.isRecycled) {
                     val norm = computeAlphaTightBoundsSync(targetBmp)

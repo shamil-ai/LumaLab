@@ -1074,13 +1074,84 @@ object MyProjectsRepository {
                 fileKey.startsWith(PRESET_LUMALAB_PREFIX) -> {
                     val lumFile = File(fileKey.removePrefix(PRESET_LUMALAB_PREFIX))
                     if (!lumFile.exists() || !lumFile.isFile) return@withContext null
-                    ProjectSerializer.parseProjectFromFile(context, lumFile)
+                    val parsed = ProjectSerializer.parseProjectFromFile(context, lumFile) ?: return@withContext null
+                    resolvePresetDirectoryPaths(parsed, lumFile.parentFile ?: PixelLabStorage.LUMALAB_ROOT_DIR)
                 }
-                else -> ProjectSerializer.loadInternalFallback(context, fileKey)
+                else -> {
+                    val parsed = ProjectSerializer.loadInternalFallback(context, fileKey) ?: return@withContext null
+                    resolvePresetDirectoryPaths(parsed, File(context.filesDir, "projects"))
+                }
             }
         } catch (t: Throwable) {
             PsdAiImporter.lastImportDiagnostic = "Failed opening preset '$fileKey': ${t.message}"
             null
+        }
+    }
+
+    fun upsertSavedProjectInMemory(
+        context: Context,
+        fileKey: String,
+        state: ProjectState,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        runCatching {
+            val cleanTitle = state.projectName.trim().ifBlank { "Untitled Project" }
+            val (sourcePath, thumbFile) = when {
+                fileKey.startsWith(PRESET_DIR_PREFIX) -> {
+                    val dir = File(fileKey.removePrefix(PRESET_DIR_PREFIX))
+                    dir.absolutePath to File(dir, "thumb").takeIf { it.exists() && it.isFile }
+                }
+                fileKey.startsWith(PRESET_LUMALAB_PREFIX) -> {
+                    val f = File(fileKey.removePrefix(PRESET_LUMALAB_PREFIX))
+                    f.absolutePath to null
+                }
+                fileKey.startsWith(PRESET_PLP_PREFIX) -> {
+                    val f = File(fileKey.removePrefix(PRESET_PLP_PREFIX))
+                    f.absolutePath to null
+                }
+                fileKey.startsWith(PRESET_DESIGN_PREFIX) -> {
+                    val f = File(fileKey.removePrefix(PRESET_DESIGN_PREFIX))
+                    f.absolutePath to null
+                }
+                else -> {
+                    val f = ProjectSerializer.getInternalFallbackFile(context, fileKey)
+                    val t = File(f.parentFile ?: File(context.filesDir, "projects"), "${f.nameWithoutExtension}.thumb.png")
+                        .takeIf { it.exists() && it.isFile }
+                    f.absolutePath to t
+                }
+            }
+            val meta = SavedProjectMeta(
+                fileName = fileKey,
+                projectName = cleanTitle,
+                updatedAtMs = updatedAtMs,
+                canvasWidth = state.canvasWidth,
+                canvasHeight = state.canvasHeight,
+                layerCount = state.layers.size,
+                thumbPath = thumbFile?.absolutePath,
+                isExternalPlab = false,
+                source = ProjectSource.LUMALAB,
+                sourcePath = sourcePath,
+                formattedDate = formatProjectDate(updatedAtMs)
+            )
+            val cacheKey = thumbCacheKey(meta)
+            missingThumbKeys.remove(cacheKey)
+            if (thumbFile != null && thumbFile.exists()) {
+                val bmp = BitmapFactory.decodeFile(thumbFile.absolutePath)
+                if (bmp != null && !bmp.isRecycled) {
+                    projectThumbnailCache.put(cacheKey, bmp.asImageBitmap())
+                }
+            }
+            val prev = _projectsFlow.value
+            val next = buildList(prev.size + 1) {
+                add(meta)
+                prev.forEach { item ->
+                    if (item.fileName != fileKey && item.path != sourcePath) {
+                        add(item)
+                    }
+                }
+            }
+            _projectsFlow.value = next
+            saveCachedPresetsIndex(context, next)
         }
     }
 
@@ -1105,7 +1176,9 @@ object MyProjectsRepository {
         saveStateIntoPresetDir(namedState, presetDir)
         invalidateThumbForPath(presetDir.absolutePath)
         parsedPresetCache.evictAll()
-        "$PRESET_DIR_PREFIX${presetDir.absolutePath}"
+        val key = "$PRESET_DIR_PREFIX${presetDir.absolutePath}"
+        upsertSavedProjectInMemory(context, key, namedState, System.currentTimeMillis())
+        key
     }
 
     suspend fun savePresetInPlace(context: Context, state: ProjectState, sourceKey: String): String? =
@@ -1117,6 +1190,7 @@ object MyProjectsRepository {
                     saveStateIntoPresetDir(state, dir)
                     invalidateThumbForPath(dir.absolutePath)
                     parsedPresetCache.evictAll()
+                    upsertSavedProjectInMemory(context, sourceKey, state, System.currentTimeMillis())
                     return@withContext sourceKey
                 }
             }
@@ -1126,9 +1200,9 @@ object MyProjectsRepository {
     private fun resolvePresetDirectoryPaths(state: ProjectState, presetDir: File): ProjectState {
         fun resolvePath(raw: String): String {
             if (raw.isBlank() || raw.startsWith(BitmapUtils.ASSET_PREFIX)) return raw
-            val direct = File(raw)
-            if (direct.exists() && direct.isFile) return raw
-            return PixelLabStorage.resolvePixelLabResourceFile(raw, presetDir)?.absolutePath ?: raw
+            val norm = ProjectSerializer.normalizeLegacyMediaPath(raw, presetDir)
+            if (File(norm).exists()) return norm
+            return PixelLabStorage.resolvePixelLabResourceFile(norm, presetDir)?.absolutePath ?: norm
         }
         fun resolveBg(bg: org.lumalab.app.model.CanvasBackground): org.lumalab.app.model.CanvasBackground =
             if (bg is org.lumalab.app.model.CanvasBackground.Image) {

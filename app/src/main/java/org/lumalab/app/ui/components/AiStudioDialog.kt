@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -60,6 +61,7 @@ import org.lumalab.app.assets.DesignerVectorIcon
 import org.lumalab.app.engine.*
 import org.lumalab.app.model.*
 import org.lumalab.app.state.LumaUiState
+import org.lumalab.app.ui.icons.LumaLabIcons
 
 @Composable
 fun AiStudioDialog(
@@ -69,6 +71,9 @@ fun AiStudioDialog(
     selectedLayer: CanvasLayer? = null,
     onDismiss: () -> Unit,
     onRunDesignPrompt: (String, AiConfig, Bitmap?, Boolean) -> Unit,
+    onRunAiChipCommand: (String, AiConfig, AiActiveChip, List<AiReferenceAttachment>, String, Int, Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    onApplyLayoutBlueprint: (String, List<AiReferenceAttachment>) -> Unit = { _, _ -> },
+    onMagicResize: (Int, Int) -> Unit = { _, _ -> },
     onGenerateImage: (String, AiConfig) -> Unit,
     onRemoveBgApi: (AiConfig) -> Unit,
     onApplyBlur: (Int) -> Unit = {},
@@ -88,10 +93,38 @@ fun AiStudioDialog(
     val scope = rememberCoroutineScope()
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.toFloat().coerceAtLeast(600f)
 
-    var cfg by remember { mutableStateOf(AiStudioEngine.loadConfig(ctx)) }
-    var savedSlots by remember { mutableStateOf(AiStudioEngine.loadSavedSlots(ctx)) }
-    var fallbackChain by remember { mutableStateOf(AiStudioEngine.loadFallbackChain(ctx)) }
-    var chatHistory by remember(ui.aiChatMessages.size) { mutableStateOf(AiStudioEngine.loadChatSessions(ctx)) }
+    var cfg by remember { mutableStateOf(org.lumalab.app.engine.AiConfig()) }
+    var savedSlots by remember { mutableStateOf<List<org.lumalab.app.engine.CustomApiSlot>>(emptyList()) }
+    var fallbackChain by remember { mutableStateOf<List<org.lumalab.app.engine.FallbackStep>>(emptyList()) }
+    var chatHistory by remember { mutableStateOf<List<AiChatSession>>(emptyList()) }
+    var deviceProfile by remember { mutableStateOf<AiDeviceProfile?>(null) }
+    var activeBrandProfile by remember { mutableStateOf<BrandKitProfile?>(null) }
+
+    LaunchedEffect(Unit) {
+        val (loadedCfg, loadedSlots, loadedChain, prof) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            listOf(
+                AiStudioEngine.loadConfig(ctx),
+                AiStudioEngine.loadSavedSlots(ctx),
+                AiStudioEngine.loadFallbackChain(ctx),
+                AiDeviceProfiler.probe(ctx)
+            )
+        }
+        @Suppress("UNCHECKED_CAST")
+        run {
+            cfg = loadedCfg as AiConfig
+            savedSlots = loadedSlots as List<CustomApiSlot>
+            fallbackChain = loadedChain as List<FallbackStep>
+            deviceProfile = prof as AiDeviceProfile
+        }
+        activeBrandProfile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            BrandKitManager.getActiveProfile(ctx)
+        }
+    }
+    LaunchedEffect(ui.aiChatMessages.size) {
+        chatHistory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            AiStudioEngine.loadChatSessions(ctx)
+        }
+    }
 
     var showDrawer by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -100,6 +133,13 @@ fun AiStudioDialog(
     var settingsTab by remember { mutableIntStateOf(0) }
 
     var prompt by remember { mutableStateOf("") }
+    var activeChip by remember { mutableStateOf(AiActiveChip.DESIGN_AGENT) }
+    var selectedAspectRatio by remember { mutableStateOf("Canvas") }
+    var variationsCount by remember { mutableIntStateOf(1) }
+    var generateThreeLayouts by remember { mutableStateOf(false) }
+    var attachedRefs by remember { mutableStateOf<List<AiReferenceAttachment>>(emptyList()) }
+    var pendingPaidCostConfirm by remember { mutableStateOf<Pair<PaidCostEstimate, () -> Unit>?>(null) }
+
     var slotName by remember { mutableStateOf("") }
     var customLocalName by remember { mutableStateOf("") }
     var customLocalUrl by remember { mutableStateOf("") }
@@ -112,8 +152,12 @@ fun AiStudioDialog(
     }
     val activeAutoLayer = selectedLayer?.takeIf { it.id != dismissedAutoLayerId }
     val autoSelectedImage = activeAutoLayer as? ImageLayer
-    val autoSelectedThumb = remember(autoSelectedImage?.imagePath) {
-        autoSelectedImage?.imagePath?.let { path ->
+    val autoSelectedThumb by produceState<Bitmap?>(
+        initialValue = autoSelectedImage?.imagePath?.let { BitmapUtils.getCachedBitmap(it, 220, allowSyncDecode = false) },
+        key1 = autoSelectedImage?.imagePath
+    ) {
+        val path = autoSelectedImage?.imagePath ?: run { value = null; return@produceState }
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             BitmapUtils.getCachedBitmap(path, 220, allowSyncDecode = true)
         }
     }
@@ -138,6 +182,12 @@ fun AiStudioDialog(
     var diagResults by remember { mutableStateOf<List<AiHealthCheckItem>>(emptyList()) }
     var geminiTesting by remember { mutableStateOf(false) }
     var geminiReport by remember { mutableStateOf<GeminiConnectionReport?>(null) }
+    val onDemandDownloads by AiModelDownloader.activeDownloads.collectAsState()
+    var benchmarkRunning by remember { mutableStateOf(false) }
+    var benchmarkProgressText by remember { mutableStateOf("") }
+    var benchmarkReport by remember { mutableStateOf<BenchmarkReport?>(null) }
+    var acceptanceRunning by remember { mutableStateOf(false) }
+    var acceptanceReport by remember { mutableStateOf<AcceptanceCheckReport?>(null) }
 
     var showBackConfirm by remember { mutableStateOf(false) }
 
@@ -163,6 +213,40 @@ fun AiStudioDialog(
     }
 
     val pickerScope = rememberCoroutineScope()
+    val multiImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val remaining = (6 - attachedRefs.size).coerceAtLeast(0)
+            if (remaining == 0) {
+                Toast.makeText(ctx, "Max 6 reference images attached", Toast.LENGTH_SHORT).show()
+                return@rememberLauncherForActivityResult
+            }
+            pickerScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val added = ArrayList<AiReferenceAttachment>()
+                for ((idx, u) in uris.take(remaining).withIndex()) {
+                    val decoded = org.lumalab.app.engine.BitmapUtils.decodeBoundedUri(
+                        ctx,
+                        u,
+                        minOf(1440, org.lumalab.app.engine.DeviceTierManager.maxEffectEdgePx)
+                    )
+                    if (decoded != null) {
+                        added.add(
+                            AiReferenceAttachment(
+                                tag = AiRefTag.PHOTO,
+                                bitmap = decoded,
+                                label = "Photo ${attachedRefs.size + idx + 1}"
+                            )
+                        )
+                    }
+                }
+                if (added.isNotEmpty()) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        attachedRefs = (attachedRefs + added).take(6)
+                        if (manualAttachedBitmap == null) manualAttachedBitmap = added.first().bitmap
+                    }
+                }
+            }
+        }
+    }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
             pickerScope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -306,9 +390,9 @@ fun AiStudioDialog(
                                     else -> cfg.provider.displayName.replace("Google ", "").replace("Anthropic ", "")
                                 }
                                 Text(
-                                    text = "$shortProv • ${cfg.effortLevel}",
+                                    text = "$shortProv • ${cfg.billingMode.label} • ${cfg.effortLevel}",
                                     color = Color.White,
-                                    fontSize = 15.sp,
+                                    fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -320,11 +404,44 @@ fun AiStudioDialog(
                                 expanded = showModelMenu,
                                 onDismissRequest = { showModelMenu = false },
                                 containerColor = Color(0xFF171921),
-                                modifier = Modifier.widthIn(min = 250.dp, max = 310.dp)
+                                modifier = Modifier.widthIn(min = 265.dp, max = 330.dp)
                             ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    // Free | Paid Parity Switch (strict billing isolation)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF12141B)).padding(3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        AiBillingMode.entries.forEach { mode ->
+                                            val sel = cfg.billingMode == mode
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (sel) Color(0xFF262626) else Color.Transparent)
+                                                    .border(1.dp, if (sel) Color.White else Color.Transparent, RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        AiRouter.saveBillingMode(ctx, mode)
+                                                        var nextCfg = cfg.copy(billingMode = mode)
+                                                        if (mode == AiBillingMode.FREE && !AiRouter.isProviderAllowedInMode(nextCfg.provider, nextCfg.model, mode)) {
+                                                            nextCfg = AiStudioEngine.loadConfigForProvider(ctx, AiProvider.AUTO).copy(billingMode = mode, effortLevel = cfg.effortLevel, autoFailover = true)
+                                                        }
+                                                        cfg = nextCfg
+                                                        AiStudioEngine.saveConfig(ctx, nextCfg)
+                                                    }
+                                                    .padding(vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(mode.label, color = if (sel) Color.White else mutedText, fontSize = 12.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = if (cfg.billingMode == AiBillingMode.FREE) "Free mode: Local & free-tier endpoints only (never auto-billed)" else "Paid mode: Uses your encrypted API keys",
+                                        color = Color(0xFF9CA3AF),
+                                        fontSize = 10.sp
+                                    )
                                     Text("Mode / Effort", color = mutedText, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
-                                    Spacer(Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         listOf("Low", "Medium", "High").forEach { lvl ->
                                             val sel = cfg.effortLevel == lvl
@@ -342,34 +459,49 @@ fun AiStudioDialog(
                                     }
                                 }
                                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(borderSubtle))
+                                val prof = deviceProfile ?: AiDeviceProfiler.probe(ctx)
                                 DropdownMenuItem(
                                     text = {
                                         val active = cfg.provider == AiProvider.AUTO
-                                        Text((if (active) "● " else "") + "⚡ Auto Chain (More Settings)", color = geminiCyan, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                        Text((if (active) "● " else "") + "⚡ Auto Chain (${cfg.billingMode.label})", color = geminiCyan, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                     },
-                                    onClick = { cfg = AiStudioEngine.loadConfigForProvider(ctx, AiProvider.AUTO).copy(effortLevel = cfg.effortLevel, autoFailover = true); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
+                                    onClick = { cfg = AiStudioEngine.loadConfigForProvider(ctx, AiProvider.AUTO).copy(billingMode = cfg.billingMode, effortLevel = cfg.effortLevel, autoFailover = true); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
                                 )
-                                LocalAiManager.allModels(ctx).forEach { loc ->
-                                    val dl = LocalAiManager.isDownloaded(ctx, loc)
+                                AiRouter.modelsForModeAndChip(cfg.billingMode, activeChip, prof).filter { it.provider == AiProvider.LOCAL }.forEach { locDesc ->
+                                    val dl = AiModelDownloader.downloadedFileFor(ctx, locDesc.modelId) != null
+                                    val isSel = cfg.provider == AiProvider.LOCAL && cfg.model == locDesc.modelId
                                     DropdownMenuItem(
-                                        text = { Text("📱 ${loc.name}" + if (dl) " ✓" else "", color = if (dl) Color(0xFF34D399) else Color(0xFFD1D5DB), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        onClick = { cfg = cfg.copy(provider = AiProvider.LOCAL, model = loc.id); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
+                                        text = { Text((if (isSel) "● " else "📱 ") + locDesc.displayName + if (dl) " ✓" else "", color = if (dl) Color(0xFF34D399) else Color(0xFFD1D5DB), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        onClick = { cfg = cfg.copy(provider = AiProvider.LOCAL, model = locDesc.modelId); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
                                     )
                                 }
-                                savedSlots.forEach { slot ->
+                                savedSlots.filter { AiRouter.isProviderAllowedInMode(it.provider, it.model, cfg.billingMode) }.forEach { slot ->
+                                    val capable = AiRouter.isProviderCapable(slot.provider, cfg.billingMode, activeChip, prof)
                                     DropdownMenuItem(
-                                        text = { Text("★ ${slot.name} (${slot.provider.displayName})", color = Color(0xFFFDE047), fontSize = 12.sp) },
+                                        enabled = capable,
+                                        text = { Text("★ ${slot.name} (${slot.provider.displayName})", color = if (capable) Color(0xFFFDE047) else Color(0xFF525866), fontSize = 12.sp) },
                                         onClick = { cfg = cfg.copy(provider = slot.provider, apiKey = slot.apiKey, model = slot.model, customBaseUrl = slot.baseUrl); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
                                     )
                                 }
                                 AiProvider.entries.filter { it != AiProvider.AUTO && it != AiProvider.LOCAL }.forEach { prov ->
                                     val ready = !prov.needsKey || AiStudioEngine.loadConfigForProvider(ctx, prov).apiKey.isNotBlank()
+                                    val allowedInMode = AiRouter.isProviderAllowedInMode(prov, prov.defaultModel, cfg.billingMode)
+                                    val capableForChip = AiRouter.isProviderCapable(prov, cfg.billingMode, activeChip, prof)
+                                    val isEnabled = allowedInMode && capableForChip
                                     val isSelectedProv = cfg.provider == prov
                                     DropdownMenuItem(
+                                        enabled = isEnabled,
                                         text = {
+                                            val suffix = when {
+                                                !allowedInMode -> " (Paid Only)"
+                                                !capableForChip -> " (N/A for ${activeChip.label})"
+                                                ready -> " ✓"
+                                                else -> ""
+                                            }
                                             Text(
-                                                (if (isSelectedProv) "● " else "☁ ") + "${prov.displayName} (${prov.badge})" + if (ready) " ✓" else "",
+                                                (if (isSelectedProv) "● " else "☁ ") + "${prov.displayName}$suffix",
                                                 color = when {
+                                                    !isEnabled -> Color(0xFF525866)
                                                     isSelectedProv -> geminiCyan
                                                     ready -> Color.White
                                                     else -> mutedText
@@ -380,6 +512,7 @@ fun AiStudioDialog(
                                         },
                                         onClick = {
                                             cfg = AiStudioEngine.loadConfigForProvider(ctx, prov).copy(
+                                                billingMode = cfg.billingMode,
                                                 effortLevel = cfg.effortLevel,
                                                 autoFailover = false
                                             )
@@ -649,46 +782,129 @@ fun AiStudioDialog(
                                 }
 
                                 1 -> {
-                                    Text("Local AI Models (Download any size on demand)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    val hw = deviceProfile ?: AiDeviceProfiler.probe(ctx)
+                                    // Hardware RAM Tier Probe Card
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                            .background(Color(0xFF151821)).border(1.dp, borderSubtle, RoundedCornerShape(12.dp)).padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(hw.tierDisplayBadge, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                        Text(hw.localRamTier.summary, color = Color(0xFF9CA3AF), fontSize = 11.sp, lineHeight = 15.sp)
+                                        Text(
+                                            "Free RAM: ${hw.availRamMb} MB • Free Storage: ${hw.freeStorageMb} MB • SoC: ${hw.socModel}",
+                                            color = mutedText, fontSize = 10.sp
+                                        )
+                                    }
+
+                                    Text("On-Demand Local Weights (filesDir/ai_models • Zero APK Bloat)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     @Suppress("UNUSED_EXPRESSION")
                                     localRefreshKey
-                                    LocalAiManager.allModels(ctx).forEach { opt ->
-                                        val isDone = LocalAiManager.isDownloaded(ctx, opt)
-                                        val isDl = downloadingId == opt.id
-                                        val isSelected = cfg.provider == AiProvider.LOCAL && cfg.model == opt.id
+                                    val availableWeights = AiModelDownloader.availableForProfile(hw)
+                                    availableWeights.forEach { m ->
+                                        val isDone = AiModelDownloader.isDownloaded(ctx, m)
+                                        val dlState = onDemandDownloads[m.id]
+                                        val isDl = dlState != null
+                                        val isSelected = cfg.provider == AiProvider.LOCAL && cfg.model == m.id
                                         Column(
                                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                                .background(if (isSelected) Color(0xFF13223D) else bgSurface)
-                                                .border(1.dp, if (isSelected) geminiCyan else borderSubtle, RoundedCornerShape(12.dp))
-                                                .clickable { cfg = cfg.copy(provider = AiProvider.LOCAL, model = opt.id); AiStudioEngine.saveConfig(ctx, cfg); Toast.makeText(ctx, "Selected ${opt.name}", Toast.LENGTH_SHORT).show() }
+                                                .background(if (isSelected) Color(0xFF222222) else bgSurface)
+                                                .border(1.dp, if (isSelected) Color.White else borderSubtle, RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    cfg = cfg.copy(provider = AiProvider.LOCAL, model = m.id)
+                                                    AiStudioEngine.saveConfig(ctx, cfg)
+                                                }
                                                 .padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text(opt.name + if (isSelected) " (Active)" else "", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                                    Text(if (isDone) "Downloaded • Ready Offline" else opt.sizeLabel, color = if (isDone) Color(0xFF34D399) else mutedText, fontSize = 11.sp)
+                                                    val expTag = if (m.isExperimental) " [Experimental]" else ""
+                                                    Text(m.name + expTag, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                    Text(
+                                                        if (isDone) "Downloaded & Verified • ${m.sizeLabel}" else "${m.sizeLabel} • ${m.backendNote}",
+                                                        color = if (isDone) Color(0xFF34D399) else mutedText, fontSize = 10.5.sp
+                                                    )
+                                                    Text(m.licenseNote, color = Color(0xFF6B7280), fontSize = 9.5.sp)
                                                 }
-                                                if (isDl) Text(downloadLabel.ifBlank { "0%" }, color = geminiCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                else if (isDone) Text("Delete", color = Color(0xFFF87171), fontSize = 11.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { LocalAiManager.deleteModel(ctx, opt); localRefreshKey++ }.padding(4.dp))
-                                                else Box(
-                                                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF059669))
-                                                        .clickable(enabled = downloadingId == null) {
-                                                            downloadingId = opt.id; downloadFrac = 0f; downloadLabel = "0%"
-                                                            scope.launch {
-                                                                val r = LocalAiManager.downloadModel(ctx, opt) { f, lbl -> downloadFrac = f; downloadLabel = lbl }
-                                                                downloadingId = null; localRefreshKey++
-                                                                if (r.isSuccess) Toast.makeText(ctx, "Downloaded ${opt.name}!", Toast.LENGTH_SHORT).show()
-                                                                else Toast.makeText(ctx, "Error: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
-                                                            }
-                                                        }.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                ) { Text("↓ Download", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+                                                if (isDl && dlState != null) {
+                                                    Text(dlState.statusText, color = geminiCyan, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                                } else if (isDone) {
+                                                    Text("Delete", color = Color(0xFFF87171), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable {
+                                                        AiModelDownloader.deleteModel(ctx, m); localRefreshKey++
+                                                    }.padding(4.dp))
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF262626)).border(1.dp, Color(0xFF525252), RoundedCornerShape(14.dp))
+                                                            .clickable(enabled = !isDl) {
+                                                                scope.launch {
+                                                                    val r = AiModelDownloader.downloadModel(ctx, m)
+                                                                    localRefreshKey++
+                                                                    if (r.isSuccess) Toast.makeText(ctx, "Downloaded ${m.name}", Toast.LENGTH_SHORT).show()
+                                                                    else Toast.makeText(ctx, "Error: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                                                                }
+                                                            }.padding(horizontal = 11.dp, vertical = 6.dp)
+                                                    ) { Text("↓ Download", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                                }
                                             }
-                                            if (isDl) LinearProgressIndicator(progress = { downloadFrac }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)), color = geminiCyan, trackColor = Color(0xFF1F2433))
+                                            if (isDl && dlState != null) {
+                                                LinearProgressIndicator(progress = { dlState.progress }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)), color = Color.White, trackColor = Color(0xFF262626))
+                                            }
                                         }
                                     }
-                                    GeminiDarkField("Custom Model Name", customLocalName, "e.g. Gemma 2 9B") { customLocalName = it }
-                                    GeminiDarkField("Direct GGUF URL (Any GB)", customLocalUrl, "https://huggingface.co/.../model.gguf") { customLocalUrl = it }
+
+                                    // 20-Command Benchmark & Phase 4 Acceptance Test Harness
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                            .background(Color(0xFF141720)).border(1.dp, borderSubtle, RoundedCornerShape(12.dp)).padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("AI Verification & Diagnostics", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(
+                                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF262626)).border(1.dp, Color(0xFF404040), RoundedCornerShape(10.dp))
+                                                    .clickable(enabled = !benchmarkRunning) {
+                                                        benchmarkRunning = true; benchmarkReport = null
+                                                        scope.launch {
+                                                            val fonts = ui.userCustomFonts + ui.bundledFonts
+                                                            benchmarkReport = AiLocalBenchmark.run20CommandBenchmark(ctx, fonts) { done, tot ->
+                                                                benchmarkProgressText = "$done/$tot"
+                                                            }
+                                                            benchmarkRunning = false
+                                                        }
+                                                    }.padding(vertical = 9.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(if (benchmarkRunning) "Running $benchmarkProgressText..." else "Run 20-Cmd Benchmark", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            Box(
+                                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Color(0xFF262626)).border(1.dp, Color(0xFF404040), RoundedCornerShape(10.dp))
+                                                    .clickable(enabled = !acceptanceRunning) {
+                                                        acceptanceRunning = true; acceptanceReport = null
+                                                        scope.launch {
+                                                            val fonts = ui.userCustomFonts + ui.bundledFonts
+                                                            acceptanceReport = AiAcceptanceValidator.runAcceptanceCheck(ctx, fonts)
+                                                            acceptanceRunning = false
+                                                        }
+                                                    }.padding(vertical = 9.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(if (acceptanceRunning) "Verifying..." else "Acceptance Test", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                        benchmarkReport?.let { br ->
+                                            Text("${br.passedCount}/${br.totalCount} • ${br.summary}", color = if (br.ranRealModel) Color(0xFF86EFAC) else Color(0xFFFDE047), fontSize = 10.5.sp)
+                                        }
+                                        acceptanceReport?.let { ar ->
+                                            Text(ar.summary, color = if (ar.allPassed) Color(0xFF86EFAC) else Color(0xFFFCA5A5), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            ar.checks.forEach { (lbl, ok) ->
+                                                Text((if (ok) "✓ " else "✕ ") + lbl, color = if (ok) Color(0xFF86EFAC) else Color(0xFFFCA5A5), fontSize = 10.sp)
+                                            }
+                                        }
+                                    }
+
+                                    GeminiDarkField("Custom GGUF Model Name", customLocalName, "e.g. Gemma 4 Custom") { customLocalName = it }
+                                    GeminiDarkField("Direct GGUF URL", customLocalUrl, "https://huggingface.co/.../model.gguf") { customLocalUrl = it }
                                     Box(
                                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(geminiBlue)
                                             .clickable {
@@ -826,11 +1042,53 @@ fun AiStudioDialog(
                                     ) {
                                         Text("✦ Hello!", color = geminiCyan, fontSize = if (isFullScreen) 24.sp else 19.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            "Ask in English, മലയാളം, العربية, हिन्दी — tap any image above to auto-attach, or use the quick tools below:",
+                                            "Ask in English, മലയാളം, العربية, हिन्दी — attach up to 6 Photo/Style refs, or tap a quick starter:",
                                             color = Color(0xFF9CA3AF),
                                             fontSize = 12.5.sp,
                                             lineHeight = 17.sp
                                         )
+                                        // Monochrome Empty-Chat Suggestion Chips with matching LumaLab icons
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            listOf(
+                                                Triple("Festival Offer Poster", LumaLabIcons.TemplateStore) {
+                                                    activeChip = AiActiveChip.DESIGN_AGENT
+                                                    prompt = "Christmas offer poster, 2160x2700, heading ക്രിസ്മസ് പാപ്പ തിരക്കിലാണ്, Posters starting at ₹500, with Instagram and phone at the bottom."
+                                                },
+                                                Triple("Remove BG + Studio Look", LumaLabIcons.Eraser) {
+                                                    activeChip = AiActiveChip.EDIT_IMAGE
+                                                    if (autoSelectedImage != null || attachedRefs.isNotEmpty()) {
+                                                        onRunAiChipCommand("remove background cleanly", cfg, AiActiveChip.EDIT_IMAGE, attachedRefs, selectedAspectRatio, 1, false)
+                                                    } else {
+                                                        prompt = "remove background cleanly"
+                                                    }
+                                                },
+                                                Triple("Magic Resize to Story", LumaLabIcons.ResizeMagic) {
+                                                    onMagicResize(1080, 1920)
+                                                    Toast.makeText(ctx, "Resized canvas to Story 1080×1920 (1 Undo)", Toast.LENGTH_SHORT).show()
+                                                },
+                                                Triple("4K Upscale Selected", LumaLabIcons.FullSizeArrows) {
+                                                    activeChip = AiActiveChip.UPSCALE_4K
+                                                    onRunAiChipCommand("4K Tiled Upscale", cfg, AiActiveChip.UPSCALE_4K, attachedRefs, selectedAspectRatio, 1, false)
+                                                }
+                                            ).forEach { (chipLabel, chipIcon, onTap) ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(Color(0xFF1F1F1F))
+                                                        .border(1.dp, Color(0xFF3F3F3F), RoundedCornerShape(12.dp))
+                                                        .clickable(onClick = onTap)
+                                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(imageVector = chipIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                    Text(chipLabel, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -856,8 +1114,52 @@ fun AiStudioDialog(
                                                 modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF141720)).padding(horizontal = 9.dp, vertical = 4.dp),
                                                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
-                                                Text("✦ ${st.label}", color = geminiCyan, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                                Text("${if (st.done) "✓" else "✦"} ${st.label}", color = if (st.done) Color(0xFF86EFAC) else geminiCyan, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                                 Text(st.durationSec, color = mutedText, fontSize = 10.sp)
+                                            }
+                                        }
+                                        msg.telemetryBadge?.takeIf { it.isNotBlank() }?.let { badge ->
+                                            Text(
+                                                text = badge,
+                                                color = Color(0xFF9CA3AF),
+                                                fontSize = 10.sp,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color(0xFF161616))
+                                                    .border(0.5.dp, Color(0xFF333333), RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        msg.layoutOptionsJson?.takeIf { it.isNotBlank() }?.let { rawOpt ->
+                                            val optsArr = remember(rawOpt) { runCatching { org.json.JSONArray(rawOpt) }.getOrNull() }
+                                            if (optsArr != null && optsArr.length() > 0) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    for (oi in 0 until optsArr.length()) {
+                                                        val obj = optsArr.optJSONObject(oi) ?: continue
+                                                        val title = obj.optString("title", "Layout ${oi + 1}")
+                                                        val sub = obj.optString("subtitle", "Editable layers")
+                                                        val pJson = obj.optString("planJson", "")
+                                                        Column(
+                                                            modifier = Modifier
+                                                                .width(148.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(Color(0xFF1D1D1D))
+                                                                .border(1.dp, Color(0xFF444444), RoundedCornerShape(10.dp))
+                                                                .clickable(enabled = pJson.isNotBlank() && !ui.aiBusy) {
+                                                                    onApplyLayoutBlueprint(pJson, attachedRefs)
+                                                                }
+                                                                .padding(9.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                                        ) {
+                                                            Text(title, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            Text(sub, color = Color(0xFF9CA3AF), fontSize = 10.sp, maxLines = 2)
+                                                            Text("Apply Blueprint →", color = Color(0xFFE5E5E5), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         val cleanMsgText = if (msg.isError) {
@@ -964,19 +1266,47 @@ fun AiStudioDialog(
 
                             if (ui.aiBusy) {
                                 item {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-                                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = geminiCyan)
-                                        Text(
-                                            text = ui.aiStatusMessage?.takeIf { it.isNotBlank() } ?: "Thinking...",
-                                            color = geminiCyan.copy(alpha = pulseAlpha),
-                                            fontSize = 13.sp
-                                        )
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = geminiCyan)
+                                            Text(
+                                                text = ui.aiStatusMessage?.takeIf { it.isNotBlank() } ?: "Thinking...",
+                                                color = geminiCyan.copy(alpha = pulseAlpha),
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                        if (ui.aiTileProgressText != null) {
+                                            Text(ui.aiTileProgressText, color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                        }
+                                        if (ui.aiLiveSteps.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                ui.aiLiveSteps.forEach { step ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(if (step.done) Color(0xFF1A2920) else Color(0xFF1C1C1C))
+                                                            .border(1.dp, if (step.done) Color(0xFF34D399) else Color(0xFF404040), RoundedCornerShape(8.dp))
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text(
+                                                            "${if (step.done) "✓" else "◌"} ${step.label}",
+                                                            color = if (step.done) Color(0xFF86EFAC) else Color(0xFFD1D5DB),
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        // BOTTOM GEMINI PILL COMPOSER WITH AUTO-ATTACHED SELECTED IMAGE / LAYER!
+                        // BOTTOM GEMINI PILL COMPOSER WITH UP TO 6 TAGGED REFS & AUTO-SELECTED LAYER!
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -987,9 +1317,59 @@ fun AiStudioDialog(
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            // Show Manual Attachment OR Auto-Attached Selected Canvas Layer inside the Typing Box!
-                            val shownThumb = manualAttachedBitmap?.takeIf { !it.isRecycled } ?: autoSelectedThumb?.takeIf { !it.isRecycled }
-                            if (manualAttachedBitmap != null || activeAutoLayer != null) {
+                            // Up to 6 Reference Images (each toggleable Photo | Style)
+                            if (attachedRefs.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    attachedRefs.forEach { ref ->
+                                        Box(modifier = Modifier.size(width = 56.dp, height = 62.dp)) {
+                                            Image(
+                                                bitmap = ref.bitmap.asImageBitmap(),
+                                                contentDescription = ref.label,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .border(1.dp, Color(0xFF525252), RoundedCornerShape(10.dp))
+                                            )
+                                            // Tap bottom pill to switch Photo <-> Style
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth()
+                                                    .background(Color(0xCC121212))
+                                                    .clickable {
+                                                        val nextTag = if (ref.tag == AiRefTag.PHOTO) AiRefTag.STYLE else AiRefTag.PHOTO
+                                                        attachedRefs = attachedRefs.map { if (it.id == ref.id) it.copy(tag = nextTag) else it }
+                                                    }
+                                                    .padding(vertical = 2.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(ref.tag.label, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xCC000000))
+                                                    .clickable {
+                                                        attachedRefs = attachedRefs.filterNot { it.id == ref.id }
+                                                        if (attachedRefs.isEmpty()) manualAttachedBitmap = null
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) { Text("✕", color = Color.White, fontSize = 10.sp) }
+                                        }
+                                    }
+                                    Text("${attachedRefs.size}/6", color = mutedText, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 4.dp))
+                                }
+                            }
+                            // Show Auto-Attached Selected Canvas Layer inside the Typing Box!
+                            val shownThumb = autoSelectedThumb?.takeIf { !it.isRecycled }
+                            if (activeAutoLayer != null) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1075,33 +1455,85 @@ fun AiStudioDialog(
                             } else {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    listOf(
-                                        "Design Agent" to "Design a clean modern poster layout",
-                                        "Generate Image" to "Generate image: ",
-                                        "Edit Image" to "Edit selected image: ",
-                                        "4K Upscale" to "upscale 4k"
-                                    ).forEach { (lbl, p) ->
+                                    AiActiveChip.entries.forEach { chip ->
+                                        val sel = activeChip == chip
                                         Text(
-                                            lbl,
-                                            color = Color.White,
+                                            chip.label,
+                                            color = if (sel) Color.Black else Color.White,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (sel) Color.White else Color(0xFF262626))
+                                                .border(1.dp, if (sel) Color.White else Color(0xFF404040), RoundedCornerShape(8.dp))
+                                                .clickable { activeChip = chip }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    if (activeChip == AiActiveChip.DESIGN_AGENT) {
+                                        Text(
+                                            if (generateThreeLayouts) "✓ 3 Layouts" else "3 Layouts",
+                                            color = if (generateThreeLayouts) Color(0xFF86EFAC) else Color(0xFFD1D5DB),
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0xFF262626))
-                                                .border(1.dp, Color(0xFF404040), RoundedCornerShape(8.dp))
-                                                .clickable {
-                                                    if (p == "upscale 4k") {
-                                                        AiStudioEngine.saveConfig(ctx, cfg)
-                                                        onRunDesignPrompt("upscale 4k", cfg, manualAttachedBitmap, autoSelectedImage != null)
-                                                    } else {
-                                                        prompt = p
-                                                    }
-                                                }
+                                                .background(Color(0xFF1A1A1A))
+                                                .border(1.dp, if (generateThreeLayouts) Color(0xFF34D399) else Color(0xFF404040), RoundedCornerShape(8.dp))
+                                                .clickable { generateThreeLayouts = !generateThreeLayouts }
                                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
+                                    }
+                                    if (activeBrandProfile?.injectIntoAi == true) {
+                                        Text(
+                                            "Kit: ${activeBrandProfile?.brandName}",
+                                            color = Color(0xFFFDE047),
+                                            fontSize = 10.sp,
+                                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFF181818)).padding(horizontal = 6.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                if (activeChip == AiActiveChip.GENERATE_IMAGE) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Ratio:", color = mutedText, fontSize = 10.sp)
+                                        listOf("Canvas", "1:1", "4:5", "9:16", "16:9", "A3").forEach { ar ->
+                                            val selAr = selectedAspectRatio == ar
+                                            Text(
+                                                ar,
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (selAr) FontWeight.Bold else FontWeight.Normal,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (selAr) Color(0xFF404040) else Color(0xFF181818))
+                                                    .border(0.5.dp, if (selAr) Color.White else Color(0xFF333333), RoundedCornerShape(6.dp))
+                                                    .clickable { selectedAspectRatio = ar }
+                                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                        Text("Var:", color = mutedText, fontSize = 10.sp, modifier = Modifier.padding(start = 4.dp))
+                                        listOf(1, 2, 3, 4).forEach { v ->
+                                            val selV = variationsCount == v
+                                            Text(
+                                                "${v}x",
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (selV) FontWeight.Bold else FontWeight.Normal,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (selV) Color(0xFF404040) else Color(0xFF181818))
+                                                    .border(0.5.dp, if (selV) Color.White else Color(0xFF333333), RoundedCornerShape(6.dp))
+                                                    .clickable { variationsCount = v }
+                                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1112,7 +1544,7 @@ fun AiStudioDialog(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Box(
-                                    modifier = Modifier.size(32.dp).clip(CircleShape).clickable { imagePicker.launch("image/*") },
+                                    modifier = Modifier.size(32.dp).clip(CircleShape).clickable { multiImagePicker.launch("image/*") },
                                     contentAlignment = Alignment.Center
                                 ) { Text("+", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.Light) }
 
@@ -1122,9 +1554,14 @@ fun AiStudioDialog(
                                 ) {
                                     if (prompt.isEmpty()) {
                                         Text(
-                                            text = if (autoSelectedImage != null) "Edit '${autoSelectedImage.name}'..." else "Ask LumaLab AI",
+                                            text = when (activeChip) {
+                                                AiActiveChip.DESIGN_AGENT -> "Describe your poster or edit (Malayalam / English)..."
+                                                AiActiveChip.GENERATE_IMAGE -> "Describe image to generate ($selectedAspectRatio)..."
+                                                AiActiveChip.EDIT_IMAGE -> if (autoSelectedImage != null) "Edit '${autoSelectedImage.name}' or type 'remove bg'..." else "Instruction to edit selected layer..."
+                                                AiActiveChip.UPSCALE_4K -> "Tap ↑ to run Tiled 4K Upscale..."
+                                            },
                                             color = Color(0xFF8E94A4),
-                                            fontSize = 14.5.sp,
+                                            fontSize = 13.5.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1138,7 +1575,7 @@ fun AiStudioDialog(
                                     )
                                 }
 
-                                val canSend = !ui.aiBusy && (prompt.isNotBlank() || manualAttachedBitmap != null)
+                                val canSend = !ui.aiBusy && (prompt.isNotBlank() || attachedRefs.isNotEmpty() || manualAttachedBitmap != null || activeChip == AiActiveChip.UPSCALE_4K || activeChip == AiActiveChip.EDIT_IMAGE)
                                 if (ui.aiBusy) {
                                     Box(
                                         modifier = Modifier
@@ -1154,14 +1591,35 @@ fun AiStudioDialog(
                                             .background(if (canSend) geminiBlue else Color(0xFF282C38))
                                             .clickable(enabled = canSend) {
                                                 AiStudioEngine.saveConfig(ctx, cfg)
-                                                val pText = prompt.trim().ifBlank { "Full editable akkuka" }
-                                                val isFromSelectedLayer = manualAttachedBitmap == null && autoSelectedImage != null
-                                                val imgToSend = manualAttachedBitmap ?: autoSelectedImage?.imagePath?.let { path ->
-                                                    BitmapUtils.getCachedBitmap(path, 1280, allowSyncDecode = true)
+                                                val pText = prompt.trim()
+                                                val refsSnapshot = attachedRefs.toList()
+                                                val runAction: () -> Unit = {
+                                                    prompt = ""
+                                                    onRunAiChipCommand(
+                                                        pText,
+                                                        cfg,
+                                                        activeChip,
+                                                        refsSnapshot,
+                                                        selectedAspectRatio,
+                                                        variationsCount,
+                                                        generateThreeLayouts
+                                                    )
                                                 }
-                                                prompt = ""
-                                                manualAttachedBitmap = null
-                                                onRunDesignPrompt(pText, cfg, imgToSend, isFromSelectedLayer)
+                                                val needsPaidConfirm = cfg.billingMode == AiBillingMode.PAID && (
+                                                    activeChip == AiActiveChip.GENERATE_IMAGE ||
+                                                        (activeChip == AiActiveChip.EDIT_IMAGE && !pText.contains("remove bg", true) && !pText.contains("cutout", true))
+                                                    )
+                                                if (needsPaidConfirm) {
+                                                    val est = AiRouter.estimatePaidImageCost(
+                                                        provider = cfg.provider,
+                                                        modelId = cfg.model.ifBlank { cfg.provider.defaultModel },
+                                                        variations = if (activeChip == AiActiveChip.GENERATE_IMAGE) variationsCount else 1,
+                                                        isEdit = activeChip == AiActiveChip.EDIT_IMAGE
+                                                    )
+                                                    pendingPaidCostConfirm = est to runAction
+                                                } else {
+                                                    runAction()
+                                                }
                                             },
                                         contentAlignment = Alignment.Center
                                     ) { Text("↑", color = if (canSend) Color.White else mutedText, fontSize = 17.sp, fontWeight = FontWeight.Bold) }
@@ -1258,6 +1716,40 @@ fun AiStudioDialog(
             onConfirmBack = {
                 showBackConfirm = false
                 onDismiss()
+            }
+        )
+    }
+
+    pendingPaidCostConfirm?.let { (est, onProceed) ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingPaidCostConfirm = null },
+            containerColor = Color(0xFF121212),
+            title = { Text("Confirmation :", color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Text(
+                    "Paid API call (${est.provider.displayName} • ${est.modelId}):\n${est.formattedSummary}\n\nProceed with Paid API request?",
+                    color = Color.White,
+                    fontSize = 13.sp
+                )
+            },
+            dismissButton = {
+                Text(
+                    "CANCEL",
+                    color = Color(0xFFCBD5E1),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { pendingPaidCostConfirm = null }.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            },
+            confirmButton = {
+                Text(
+                    "OK",
+                    color = Color(0xFFFBBF24),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable {
+                        pendingPaidCostConfirm = null
+                        onProceed()
+                    }.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
             }
         )
     }

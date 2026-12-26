@@ -223,6 +223,8 @@ fun FullScreenEraserEditor(
     var showSmoothFinishBar by remember { mutableStateOf(false) }
     var finalSmoothLevel by remember { mutableIntStateOf(0) }
     var smoothPreviewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var smoothPreviewLevel by remember { mutableIntStateOf(-1) }
+    var smoothCheckerLight by remember { mutableStateOf(false) }
 
     // Live interactive Lasso / Object-Rect preview geometry
     var lassoPoints by remember { mutableStateOf<List<PointF>>(emptyList()) }
@@ -302,16 +304,15 @@ fun FullScreenEraserEditor(
 
     LaunchedEffect(showSmoothFinishBar, finalSmoothLevel, frameTick) {
         if (showSmoothFinishBar) {
+            val targetLevel = finalSmoothLevel
             val bmp = withContext(Dispatchers.Default) {
-                OpenCvEraseEngine.applyFinalSmoothEdges(originalPixels, alphaMask, w, h, finalSmoothLevel)
+                OpenCvEraseEngine.applyFinalSmoothEdges(originalPixels, alphaMask, w, h, targetLevel)
             }
-            val old = smoothPreviewBmp
             smoothPreviewBmp = bmp
-            if (old != null && old !== bmp && !old.isRecycled) old.recycle()
+            smoothPreviewLevel = targetLevel
         } else {
-            val old = smoothPreviewBmp
             smoothPreviewBmp = null
-            if (old != null && !old.isRecycled) old.recycle()
+            smoothPreviewLevel = -1
         }
     }
 
@@ -477,6 +478,7 @@ fun FullScreenEraserEditor(
                     .border(1.dp, if (showSmoothFinishBar) studioActiveBorder else Color.Transparent, RoundedCornerShape(4.dp))
                     .clickable {
                         finalSmoothLevel = 0
+                        smoothCheckerLight = (bgStyle == EraserBgStyle.LIGHT_CHECK || bgStyle == EraserBgStyle.WHITE)
                         showSmoothFinishBar = true
                     }
                     .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1137,14 +1139,20 @@ fun FullScreenEraserEditor(
                 @Suppress("UNUSED_EXPRESSION")
                 frameTick
 
-                // Background preview style strictly clipped inside image bounds
+                // Background preview style strictly clipped inside image bounds.
+                // Never show flat Red Mask while Smooth Edges previewing; always preview crisp transparency checkerboard.
+                val effectiveBgStyle = if (showSmoothFinishBar) {
+                    if (smoothCheckerLight) EraserBgStyle.LIGHT_CHECK else EraserBgStyle.DARK_CHECK
+                } else {
+                    bgStyle
+                }
                 clipRect(
                     left = imgOrigin.x,
                     top = imgOrigin.y,
                     right = imgOrigin.x + imgW,
                     bottom = imgOrigin.y + imgH
                 ) {
-                    when (bgStyle) {
+                    when (effectiveBgStyle) {
                         EraserBgStyle.DARK_CHECK -> drawIntoCanvas { c ->
                             c.nativeCanvas.drawRect(imgOrigin.x, imgOrigin.y, imgOrigin.x + imgW, imgOrigin.y + imgH, darkCheckerPaint)
                         }
@@ -1465,27 +1473,43 @@ fun FullScreenEraserEditor(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
+                    .height(72.dp)
                     .background(Color(0xFF212121))
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Smooth Edges", color = Color(0xFFBDBDBD), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Smooth Edges", color = Color(0xFFBDBDBD), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (smoothCheckerLight) "Light BG" else "Dark BG",
+                            color = Color.White,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF333333))
+                                .clickable { smoothCheckerLight = !smoothCheckerLight }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         (0..5).forEach { lvl ->
                             val sel = finalSmoothLevel == lvl
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .background(if (sel) studioActive else Color(0xFF222222))
                                     .border(1.dp, if (sel) Color.White else Color.Transparent, CircleShape)
                                     .clickable { finalSmoothLevel = lvl },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("$lvl", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text("$lvl", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1496,12 +1520,12 @@ fun FullScreenEraserEditor(
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color(0xFF3A3A3A))
                         .clickable { showSmoothFinishBar = false }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 9.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(LumaLabIcons.Close, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text("Back", color = Color.White, fontSize = 12.sp)
+                    Icon(LumaLabIcons.Close, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Text("Back", color = Color.White, fontSize = 11.5.sp)
                 }
 
                 Row(
@@ -1509,18 +1533,28 @@ fun FullScreenEraserEditor(
                         .clip(RoundedCornerShape(4.dp))
                         .background(studioActive)
                         .border(1.dp, studioActiveBorder, RoundedCornerShape(4.dp))
-                        .clickable {
-                            val finalOut = smoothPreviewBmp?.let {
-                                if (!it.isRecycled) it.copy(Bitmap.Config.ARGB_8888, true) else null
-                            } ?: OpenCvEraseEngine.applyFinalSmoothEdges(originalPixels, alphaMask, w, h, finalSmoothLevel)
-                            onDone(finalOut)
+                        .clickable(enabled = !isProcessing) {
+                            scope.launch {
+                                isProcessing = true
+                                val lvl = finalSmoothLevel
+                                val snap = smoothPreviewBmp
+                                val finalOut = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    if (snap != null && !snap.isRecycled && smoothPreviewLevel == lvl) {
+                                        snap.copy(Bitmap.Config.ARGB_8888, true)
+                                    } else {
+                                        OpenCvEraseEngine.applyFinalSmoothEdges(originalPixels, alphaMask, w, h, lvl)
+                                    }
+                                }
+                                isProcessing = false
+                                onDone(finalOut)
+                            }
                         }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(LumaLabIcons.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text("Save", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Icon(LumaLabIcons.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Text("Save", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         } else {

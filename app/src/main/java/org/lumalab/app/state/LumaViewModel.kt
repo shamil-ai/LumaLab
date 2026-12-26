@@ -7,6 +7,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -91,6 +92,7 @@ enum class BatchToolMode {
 @Immutable
 data class LumaUiState(
     val isSplashFinished: Boolean = false,
+    val isStartupReady: Boolean = false,
     val activeTab: BottomTab = BottomTab.TEXT,
     val activeTool: ToolKey = ToolKey.NONE,
     val isZoomMode: Boolean = false,
@@ -151,6 +153,8 @@ data class LumaUiState(
     val showAiStudioDialog: Boolean = false,
     val aiBusy: Boolean = false,
     val aiStatusMessage: String? = null,
+    val aiLiveSteps: List<AiChatStep> = emptyList(),
+    val aiTileProgressText: String? = null,
     val aiChatMessages: List<AiChatMessage> = emptyList(),
     val currentAiSessionId: String = java.util.UUID.randomUUID().toString().take(8),
     val showRecoverSessionDialog: Boolean = false,
@@ -312,6 +316,19 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { it.copy(savedProjects = cached) }
                 }
             }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            runCatching {
+                BitmapUtils.getCachedBitmap(
+                    path = "asset:presets/new_project_cover.webp",
+                    maxDim = DeviceTierManager.maxWorkingProxyEdgePx,
+                    allowSyncDecode = true,
+                    preferRgb565 = true
+                )
+                AssetCacheManager.initPreferences(ctx)
+            }
+            _ui.update { it.copy(isStartupReady = true) }
         }
     }
 
@@ -1432,8 +1449,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val temp = l.copy(fontSize = nextFs)
                         val minWordW = CanvasRenderer.measureMinWordWidth(temp)
                         val targetW = if (width != null) width else (l.width * fsRatio)
-                        val nextW = maxOf(targetW, minWordW, 48f)
-                        val nextAreaH = areaHeight?.coerceAtLeast(nextFs * 1.4f) ?: l.areaHeight
+                        val nextW = maxOf(targetW, minWordW, 56f)
+                        val nextAreaH = when {
+                            areaHeight != null && areaHeight <= 0f -> 0f
+                            areaHeight != null -> areaHeight.coerceAtLeast(nextFs * 1.4f)
+                            l.flowGroupId.isNullOrBlank() -> 0f
+                            else -> l.areaHeight
+                        }
                         val updated = temp.copy(width = nextW, areaHeight = nextAreaH)
                         val measured = updated.copy(height = CanvasRenderer.measureTextLayerHeight(updated))
                         if (fontSize != null) {
@@ -1805,6 +1827,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                BitmapUtils.getCachedBitmap(
+                    path = "asset:presets/new_project_cover.webp",
+                    maxDim = DeviceTierManager.maxWorkingProxyEdgePx,
+                    allowSyncDecode = true,
+                    preferRgb565 = true
+                )
+            }
             runCatching { AutoSaveManager.clearRecovery(ctx) }
             runCatching {
                 File(ctx.filesDir, "autosave.lb").delete()
@@ -1915,7 +1945,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 text = clean,
                                 name = clean.lineSequence().firstOrNull()?.take(18) ?: l.name,
                                 fontSpans = clampedFontSpans,
-                                colorSpans = clampedColorSpans
+                                colorSpans = clampedColorSpans,
+                                areaHeight = if (l.flowGroupId.isNullOrBlank()) 0f else l.areaHeight
                             )
                             val unwrappedW = CanvasRenderer.measureMinUnwrappedTextWidth(temp)
                             val maxBoxW = (state.canvasWidth * 0.90f).coerceAtLeast(320f)
@@ -2222,8 +2253,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         _ui.update { it.copy(isBusy = true) }
         viewModelScope.launch {
-            val newPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, editedBitmap)
+            val (newPath, tightNorm) = withContext(Dispatchers.IO) {
+                val p = BitmapUtils.saveBitmapAsProjectAsset(ctx, editedBitmap)
+                val b = if (p != null) BitmapUtils.computeAlphaTightBoundsSync(editedBitmap) else null
+                p to b
+            }
             if (newPath != null) {
+                if (tightNorm != null) {
+                    BitmapUtils.putCachedAlphaTightBounds(newPath, tightNorm)
+                }
                 commitProjectChange { state ->
                     state.copy(
                         layers = state.layers.map { l ->
@@ -2252,10 +2290,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         _ui.update { it.copy(isBusy = true) }
         viewModelScope.launch {
-            val out = OpenCvEraseEngine.applyColorRemove(bmp, targetColor, tolerance, smoothEdges)
-            val newPath = BitmapUtils.saveBitmapAsProjectAsset(ctx, out)
-            if (!out.isRecycled) out.recycle()
+            val (newPath, tightNorm) = withContext(Dispatchers.IO) {
+                val out = OpenCvEraseEngine.applyColorRemove(bmp, targetColor, tolerance, smoothEdges)
+                val p = BitmapUtils.saveBitmapAsProjectAsset(ctx, out)
+                val b = if (p != null) BitmapUtils.computeAlphaTightBoundsSync(out) else null
+                if (!out.isRecycled) out.recycle()
+                p to b
+            }
             if (newPath != null) {
+                if (tightNorm != null) {
+                    BitmapUtils.putCachedAlphaTightBounds(newPath, tightNorm)
+                }
                 commitProjectChange { state ->
                     state.copy(
                         layers = state.layers.map { l ->
@@ -2708,7 +2753,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSelectedText(recordHistory: Boolean = true, updater: (TextLayer) -> TextLayer) {
-        updateSelectedLayer(recordHistory) { l -> if (l is TextLayer) updater(l) else l }
+        updateSelectedLayer(recordHistory) { l ->
+            if (l is TextLayer) {
+                val next = updater(l)
+                if (next.flowGroupId.isNullOrBlank() && next.areaHeight <= 0f) {
+                    next.copy(height = CanvasRenderer.measureTextLayerHeight(next))
+                } else next
+            } else l
+        }
     }
 
     fun updateSelectedShape(recordHistory: Boolean = true, updater: (ShapeLayer) -> ShapeLayer) {
@@ -4441,10 +4493,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(isBusy = true) }
         viewModelScope.launch {
             val ok = ProjectSerializer.saveProjectInPlace(ctx, syncedState, src)
-            refreshLibraries(force = true)
+            val liveProjects = MyProjectsRepository.projectsFlow.value
+            if (ok) lastProjectsScanCompletedMs = System.currentTimeMillis()
             _ui.update {
                 it.copy(
                     isBusy = false,
+                    savedProjects = if (liveProjects.isNotEmpty()) liveProjects else it.savedProjects,
                     snackbarMessage = if (ok) "Updated project '${syncedState.projectName}'" else "Failed to update project"
                 )
             }
@@ -4457,15 +4511,19 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val cleanName = projectName.trim().ifBlank { _project.value.projectName }
         val syncedState = _project.value.withSyncedActivePage().copy(projectName = cleanName)
         _project.value = syncedState
+        _ui.update { it.copy(isBusy = true) }
         viewModelScope.launch {
             val savedFile = ProjectSerializer.saveProject(ctx, syncedState, cleanName)
-            refreshLibraries(force = true)
+            val liveProjects = MyProjectsRepository.projectsFlow.value
+            if (savedFile != null) lastProjectsScanCompletedMs = System.currentTimeMillis()
             _ui.update {
                 it.copy(
+                    isBusy = false,
                     showSaveProjectDialog = false,
+                    savedProjects = if (liveProjects.isNotEmpty()) liveProjects else it.savedProjects,
                     currentProjectSource = savedFile ?: it.currentProjectSource,
                     currentProjectDisplayName = if (savedFile != null) cleanName else it.currentProjectDisplayName,
-                    snackbarMessage = if (savedFile != null) "Saved $savedFile" else "Failed to save project"
+                    snackbarMessage = if (savedFile != null) "Saved '$cleanName'" else "Failed to save project"
                 )
             }
         }
@@ -6128,21 +6186,512 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startNewAiChat() {
-        _ui.update { it.copy(aiChatMessages = emptyList(), currentAiSessionId = java.util.UUID.randomUUID().toString().take(8), aiStatusMessage = null) }
+        _ui.update { it.copy(aiChatMessages = emptyList(), currentAiSessionId = java.util.UUID.randomUUID().toString().take(8), aiStatusMessage = null, aiLiveSteps = emptyList(), aiTileProgressText = null) }
     }
 
     fun loadAiChatSession(session: AiChatSession) {
-        _ui.update { it.copy(aiChatMessages = session.messages, currentAiSessionId = session.id, aiStatusMessage = null) }
+        _ui.update { it.copy(aiChatMessages = session.messages, currentAiSessionId = session.id, aiStatusMessage = null, aiLiveSteps = emptyList(), aiTileProgressText = null) }
     }
 
     private var activeAiJob: kotlinx.coroutines.Job? = null
+    private var aiBatchSnapshot: ProjectState? = null
+
+    fun beginAiBatch() {
+        if (aiBatchSnapshot == null) aiBatchSnapshot = _project.value
+    }
+
+    fun commitAiBatch(finalState: ProjectState) {
+        val snap = aiBatchSnapshot ?: _project.value
+        aiBatchSnapshot = null
+        if (finalState != snap) {
+            pushHistory(snap)
+            _project.value = finalState
+            syncUndoFlags()
+        }
+    }
+
+    fun cancelAiBatch() {
+        val snap = aiBatchSnapshot ?: return
+        aiBatchSnapshot = null
+        _project.value = snap
+        syncUndoFlags()
+    }
 
     fun cancelAiCommand() {
         activeAiJob?.cancel()
         activeAiJob = null
+        cancelAiBatch()
         if (_ui.value.aiBusy) {
             appendAiChat(AiChatMessage(isUser = false, text = "Stopped.", isError = false))
-            _ui.update { it.copy(aiBusy = false, aiStatusMessage = "Stopped") }
+            _ui.update { it.copy(aiBusy = false, aiStatusMessage = "Stopped", aiLiveSteps = emptyList(), aiTileProgressText = null) }
+        }
+    }
+
+    fun applyAiLayoutBlueprint(planJson: String, attachments: List<AiReferenceAttachment> = emptyList()) {
+        val ctx = getApplication<Application>()
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _ui.update { it.copy(aiBusy = true, aiStatusMessage = "Applying blueprint layout...") }
+            beginAiBatch()
+            try {
+                val allFonts = _ui.value.userCustomFonts + _ui.value.bundledFonts
+                val photoRefs = attachments.filter { it.tag == AiRefTag.PHOTO }
+                val exec = AiToolExecutor.executePlanJson(
+                    context = ctx,
+                    initialProject = _project.value,
+                    planJsonText = planJson,
+                    installedFonts = allFonts,
+                    photoRefs = photoRefs,
+                    billingConfig = AiStudioEngine.loadConfig(ctx),
+                    allowImageGeneration = false
+                )
+                val clean = AiToolExecutor.enforceLayoutGeometry(exec.state)
+                commitAiBatch(clean)
+                BitmapUtils.notifyAsyncUpdate()
+                appendAiChat(
+                    AiChatMessage(
+                        isUser = false,
+                        text = "Applied editable blueprint (${clean.layers.size} layers). Tap Undo once to revert.",
+                        canUndoEdit = true,
+                        actionType = "ai_design_edit"
+                    )
+                )
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, snackbarMessage = "Blueprint applied!") }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancelAiBatch()
+                throw ce
+            } catch (t: Throwable) {
+                cancelAiBatch()
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, snackbarMessage = t.message ?: "Blueprint failed") }
+            }
+        }
+    }
+
+    private fun scaleAiBitmap(src: Bitmap, maxDim: Int): Bitmap {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val maxSide = maxOf(w, h)
+        if (maxSide <= maxDim) return src.copy(Bitmap.Config.ARGB_8888, false)
+        val s = maxDim.toFloat() / maxSide.toFloat()
+        val tw = (w * s).toInt().coerceAtLeast(1)
+        val th = (h * s).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(src, tw, th, true)
+    }
+
+    /**
+     * Unified Phases 1-4 AI Chip Runner:
+     * Handles DESIGN_AGENT (editable layers + 3 layout options + vision pass + 6 refs + atomic undo),
+     * GENERATE_IMAGE (aspect ratio + 1..4 variations, Free|Paid isolation),
+     * EDIT_IMAGE (non-destructive original hidden + edited layer above + offline BG removal),
+     * and UPSCALE_4K (crash-proof overlapping tiled Real-ESRGAN/OpenCV 4K upscale with cancel).
+     */
+    fun runAiChipCommand(
+        promptText: String,
+        config: AiConfig,
+        chip: AiActiveChip,
+        attachments: List<AiReferenceAttachment> = emptyList(),
+        aspectRatioLabel: String = "Canvas",
+        variations: Int = 1,
+        generateThreeLayouts: Boolean = false
+    ) {
+        val ctx = getApplication<Application>()
+        val cleanPrompt = promptText.trim()
+        if (cleanPrompt.isBlank() && attachments.isEmpty() && chip != AiActiveChip.UPSCALE_4K) return
+
+        val previewThumb: Bitmap? = attachments.firstOrNull()?.bitmap?.let { b: Bitmap ->
+            runCatching { scaleAiBitmap(b, 320) }.getOrNull()
+        }
+        val chipLabel = when (chip) {
+            AiActiveChip.DESIGN_AGENT -> cleanPrompt
+            AiActiveChip.GENERATE_IMAGE -> "[Generate $aspectRatioLabel ×${variations.coerceIn(1, 4)}] $cleanPrompt"
+            AiActiveChip.EDIT_IMAGE -> "[Edit Layer] $cleanPrompt"
+            AiActiveChip.UPSCALE_4K -> cleanPrompt.ifBlank { "4K Tiled Upscale" }
+        }
+        appendAiChat(AiChatMessage(isUser = true, text = chipLabel, previewBitmap = previewThumb))
+
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    aiBusy = true,
+                    aiStatusMessage = "Starting ${chip.label}...",
+                    aiLiveSteps = emptyList(),
+                    aiTileProgressText = null
+                )
+            }
+            val t0 = System.currentTimeMillis()
+            try {
+                when (chip) {
+                    AiActiveChip.DESIGN_AGENT -> {
+                        if (!AiRouter.isProviderAllowedInMode(config.provider, config.model, config.billingMode) && config.provider != AiProvider.AUTO) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = "${config.provider.displayName} is a Paid model. Switch to Paid mode or choose a Free / Local model.",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        beginAiBatch()
+                        val installedFonts = _ui.value.userCustomFonts + _ui.value.bundledFonts
+                        val activeBrand = withContext(Dispatchers.IO) {
+                            BrandKitManager.getActiveProfile(ctx).takeIf { it.injectIntoAi }
+                        }
+                        val runRes = AiDesignAgent.runEditablePosterAgent(
+                            context = ctx,
+                            prompt = cleanPrompt.ifBlank { "Create a balanced graphic poster using the attached reference images" },
+                            config = config,
+                            initialProject = _project.value,
+                            installedFonts = installedFonts,
+                            attachments = attachments.take(6),
+                            brandKit = activeBrand,
+                            generateThreeLayouts = generateThreeLayouts,
+                            onChecklistUpdate = { liveSteps, statusTxt ->
+                                _ui.update { it.copy(aiLiveSteps = liveSteps, aiStatusMessage = statusTxt) }
+                            }
+                        )
+                        if (!runRes.success) {
+                            cancelAiBatch()
+                            appendAiChat(AiChatMessage(isUser = false, text = runRes.errorMessage ?: runRes.replyText, isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiLiveSteps = emptyList()) }
+                            return@launch
+                        }
+                        commitAiBatch(runRes.projectState)
+                        BitmapUtils.notifyAsyncUpdate()
+
+                        val optJson = if (runRes.layoutOptions.isNotEmpty()) {
+                            org.json.JSONArray().apply {
+                                runRes.layoutOptions.forEach { opt ->
+                                    put(
+                                        org.json.JSONObject().apply {
+                                            put("id", opt.id)
+                                            put("title", opt.title)
+                                            put("subtitle", opt.subtitle)
+                                            put("planJson", opt.planJson)
+                                        }
+                                    )
+                                }
+                            }.toString()
+                        } else null
+
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = runRes.replyText,
+                                steps = runRes.steps,
+                                previewBitmap = runRes.previewBitmap,
+                                actionType = "ai_design_edit",
+                                canUndoEdit = true,
+                                telemetryBadge = runRes.telemetry.formatBadge(),
+                                layoutOptionsJson = optJson
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiLiveSteps = emptyList()) }
+                    }
+
+                    AiActiveChip.GENERATE_IMAGE -> {
+                        if (!AiRouter.isProviderAllowedInMode(config.provider, config.model, config.billingMode) && config.provider != AiProvider.AUTO) {
+                            appendAiChat(
+                                AiChatMessage(
+                                    isUser = false,
+                                    text = "Paid image generation blocked in Free mode. Switch the model toggle to Paid or select Pollinations FLUX / HF FLUX Free.",
+                                    isError = true
+                                )
+                            )
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        val state = _project.value
+                        val cw = state.canvasWidth.toFloat()
+                        val ch = state.canvasHeight.toFloat()
+                        val tierCap = DeviceTierManager.maxEffectEdgePx.coerceIn(768, 1280)
+                        val (reqW, reqH) = when (aspectRatioLabel) {
+                            "1:1" -> tierCap to tierCap
+                            "4:5" -> (tierCap * 0.8f).toInt() to tierCap
+                            "9:16" -> (tierCap * 9f / 16f).toInt() to tierCap
+                            "16:9" -> tierCap to (tierCap * 9f / 16f).toInt()
+                            "A3" -> (tierCap * 0.707f).toInt() to tierCap
+                            else -> {
+                                val r = cw / ch.coerceAtLeast(1f)
+                                if (r >= 1f) tierCap to (tierCap / r).toInt().coerceAtLeast(512)
+                                else (tierCap * r).toInt().coerceAtLeast(512) to tierCap
+                            }
+                        }
+                        val count = variations.coerceIn(1, 4)
+                        val addedLayers = ArrayList<ImageLayer>(count)
+                        var lastThumb: Bitmap? = null
+                        var firstErr: String? = null
+                        for (idx in 0 until count) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            _ui.update { it.copy(aiStatusMessage = "Generating image ${idx + 1}/$count...") }
+                            val varPrompt = if (count == 1) cleanPrompt else "$cleanPrompt, distinct composition variation ${idx + 1}"
+                            val res = AiStudioEngine.generateAiImage(config, varPrompt, reqW, reqH)
+                            val bmp = res.getOrNull()
+                            if (bmp != null && !bmp.isRecycled) {
+                                val savedPath = withContext(Dispatchers.IO) {
+                                    val capped = scaleAiBitmap(bmp, tierCap)
+                                    val path = BitmapUtils.saveBitmapAsProjectAsset(ctx, capped)
+                                    if (idx == 0) lastThumb = scaleAiBitmap(capped, 360)
+                                    if (capped !== bmp && !capped.isRecycled) capped.recycle()
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                    path
+                                }
+                                if (savedPath != null) {
+                                    val scaleFit = minOf((cw * 0.82f) / reqW.coerceAtLeast(1), (ch * 0.82f) / reqH.coerceAtLeast(1))
+                                    val lw = reqW * scaleFit
+                                    val lh = reqH * scaleFit
+                                    val offset = idx * (cw * 0.03f)
+                                    addedLayers.add(
+                                        ImageLayer(
+                                            name = if (count == 1) "AI Generated" else "AI Option ${idx + 1}",
+                                            x = (cw * 0.5f + offset).coerceIn(lw * 0.35f, cw - lw * 0.35f),
+                                            y = (ch * 0.5f + offset).coerceIn(lh * 0.35f, ch - lh * 0.35f),
+                                            width = lw,
+                                            height = lh,
+                                            imagePath = savedPath
+                                        )
+                                    )
+                                }
+                            } else {
+                                firstErr = res.exceptionOrNull()?.message ?: "Image generation failed"
+                                if (idx == 0) break
+                            }
+                        }
+                        if (addedLayers.isEmpty()) {
+                            val rateHint = if (config.billingMode == AiBillingMode.FREE && firstErr?.contains("rate", true) == true) {
+                                "\nFree provider hit rate limit. Try Hugging Face FLUX or Local mode."
+                            } else ""
+                            appendAiChat(AiChatMessage(isUser = false, text = (firstErr ?: "Generation failed") + rateHint, isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        beginAiBatch()
+                        val nextState = _project.value.copy(
+                            layers = _project.value.layers + addedLayers,
+                            selectedLayerId = addedLayers.last().id
+                        )
+                        commitAiBatch(nextState)
+                        BitmapUtils.notifyAsyncUpdate()
+                        val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+                        val estCost = if (config.billingMode == AiBillingMode.FREE) 0.0 else {
+                            AiRouter.estimatePaidImageCost(config.provider, config.model, addedLayers.size, isEdit = false).estimatedTotalUsd
+                        }
+                        val badge = AiExecutionTelemetry(
+                            fulfilledBy = config.provider.displayName,
+                            modelUsed = config.model.ifBlank { "default" },
+                            billingMode = config.billingMode,
+                            estimatedCostUsd = estCost
+                        ).formatBadge()
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = "Added ${addedLayers.size} generated image layer${if (addedLayers.size > 1) "s" else ""} ($aspectRatioLabel).",
+                                steps = listOf(AiChatStep("Generated ${addedLayers.size} variation(s)", elapsed, done = true)),
+                                previewBitmap = lastThumb,
+                                canUndoEdit = true,
+                                actionType = "ai_design_edit",
+                                telemetryBadge = badge
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                    }
+
+                    AiActiveChip.EDIT_IMAGE -> {
+                        val targetLayer = (_project.value.selectedLayer as? ImageLayer)
+                            ?: (_project.value.layers.lastOrNull { it is ImageLayer && it.isVisible } as? ImageLayer)
+                            ?: (_project.value.layers.lastOrNull { it is ImageLayer } as? ImageLayer)
+                        val srcBmp: Bitmap? = targetLayer?.let { l ->
+                            withContext(Dispatchers.IO) { BitmapUtils.getCachedBitmap(l.imagePath, 1440, allowSyncDecode = true) }
+                        } ?: attachments.firstOrNull()?.bitmap
+                        if (srcBmp == null) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Select an Image Layer on the canvas or attach an image to edit.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+                        val isBgRemoveIntent = cleanPrompt.isBlank() ||
+                            cleanPrompt.contains("remove bg", true) ||
+                            cleanPrompt.contains("remove background", true) ||
+                            cleanPrompt.contains("cutout", true) ||
+                            cleanPrompt.contains("transparent", true)
+
+                        val editedBmp: Bitmap?
+                        val usedModeLabel: String
+                        var errNote: String? = null
+                        if (isBgRemoveIntent && targetLayer != null && (config.billingMode == AiBillingMode.FREE || cleanPrompt.contains("bg", true) || cleanPrompt.contains("cutout", true))) {
+                            _ui.update { it.copy(aiStatusMessage = "Removing background on-device (clean edge feather)...") }
+                            usedModeLabel = "On-Device Subject Cutout"
+                            editedBmp = withContext(Dispatchers.Default) {
+                                val cap = DeviceTierManager.maxEffectEdgePx.coerceIn(720, 1440)
+                                val safe = scaleAiBitmap(srcBmp, cap)
+                                val mask = SubjectCutoutEngine.extractAlphaMask(safe, AiCutoutMode.AUTO_SUBJECT, edgeRefine = 3)
+                                val w = safe.width.coerceAtLeast(1)
+                                val h = safe.height.coerceAtLeast(1)
+                                val px = IntArray(w * h)
+                                safe.getPixels(px, 0, w, 0, 0, w, h)
+                                for (i in px.indices) {
+                                    val origA = (px[i] ushr 24) and 0xFF
+                                    val maskA = mask[i].toInt() and 0xFF
+                                    val finalA = (origA * maskA) / 255
+                                    px[i] = (finalA shl 24) or (px[i] and 0x00FFFFFF)
+                                }
+                                if (safe !== srcBmp && !safe.isRecycled) safe.recycle()
+                                Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+                            }
+                        } else {
+                            if (config.billingMode == AiBillingMode.FREE) {
+                                appendAiChat(
+                                    AiChatMessage(
+                                        isUser = false,
+                                        text = "Generative pixel-level image editing requires Paid mode (Gemini Nano Banana 3 / OpenAI). For Free mode, ask to 'remove bg' (on-device cutout) or use Design Agent for editable layer restyling.",
+                                        isError = true
+                                    )
+                                )
+                                _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                                return@launch
+                            }
+                            _ui.update { it.copy(aiStatusMessage = "Editing selected layer with ${config.provider.displayName}...") }
+                            val gemCfg = if (config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank()) config
+                            else AiStudioEngine.loadConfigForProvider(ctx, AiProvider.GEMINI)
+                            val editRes = AiStudioEngine.editImageWithGemini(gemCfg, srcBmp, cleanPrompt)
+                            editedBmp = editRes.getOrNull()
+                            errNote = editRes.exceptionOrNull()?.message
+                            usedModeLabel = "${gemCfg.provider.displayName} (${gemCfg.model})"
+                        }
+
+                        if (editedBmp == null || editedBmp.isRecycled) {
+                            appendAiChat(AiChatMessage(isUser = false, text = errNote ?: "Image edit failed", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        val savedPath = withContext(Dispatchers.IO) { BitmapUtils.saveBitmapAsProjectAsset(ctx, editedBmp) }
+                        val chatThumb = scaleAiBitmap(editedBmp, 360)
+                        if (!editedBmp.isRecycled) editedBmp.recycle()
+
+                        if (savedPath == null) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Could not save edited layer bitmap", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                            return@launch
+                        }
+
+                        // Non-destructive insertion: keep original hidden (`isVisible = false`) and insert edited right above it
+                        beginAiBatch()
+                        val cur = _project.value
+                        val mutable = cur.layers.toMutableList()
+                        val editedLayer: ImageLayer
+                        if (targetLayer != null) {
+                            val idx = mutable.indexOfFirst { it.id == targetLayer.id }
+                            editedLayer = targetLayer.copy(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = "${targetLayer.name} (Edited)",
+                                imagePath = savedPath,
+                                isVisible = true
+                            )
+                            if (idx >= 0) {
+                                mutable[idx] = targetLayer.copy(isVisible = false)
+                                mutable.add(idx + 1, editedLayer)
+                            } else {
+                                mutable.add(editedLayer)
+                            }
+                        } else {
+                            editedLayer = ImageLayer(
+                                name = "AI Edited Layer",
+                                x = cur.canvasWidth * 0.5f,
+                                y = cur.canvasHeight * 0.5f,
+                                width = cur.canvasWidth * 0.85f,
+                                height = cur.canvasHeight * 0.85f,
+                                imagePath = savedPath
+                            )
+                            mutable.add(editedLayer)
+                        }
+                        commitAiBatch(cur.copy(layers = mutable, selectedLayerId = editedLayer.id))
+                        BitmapUtils.notifyAsyncUpdate()
+                        val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = "Created non-destructive edited layer above original (original safely preserved hidden).",
+                                steps = listOf(AiChatStep("Edited non-destructively", elapsed, done = true)),
+                                previewBitmap = chatThumb,
+                                canUndoEdit = true,
+                                actionType = "ai_design_edit",
+                                telemetryBadge = AiExecutionTelemetry(
+                                    fulfilledBy = usedModeLabel,
+                                    modelUsed = if (isBgRemoveIntent) "On-Device Cutout" else config.model,
+                                    billingMode = if (isBgRemoveIntent) AiBillingMode.FREE else config.billingMode,
+                                    estimatedCostUsd = if (isBgRemoveIntent || config.billingMode == AiBillingMode.FREE) 0.0 else 0.039
+                                ).formatBadge()
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
+                    }
+
+                    AiActiveChip.UPSCALE_4K -> {
+                        val targetLayer = (_project.value.selectedLayer as? ImageLayer)
+                            ?: (_project.value.layers.lastOrNull { it is ImageLayer } as? ImageLayer)
+                        val srcBmp: Bitmap? = attachments.firstOrNull()?.bitmap ?: targetLayer?.let { l ->
+                            withContext(Dispatchers.IO) { BitmapUtils.getCachedBitmap(l.imagePath, 2048, allowSyncDecode = true) }
+                        }
+                        if (srcBmp == null) {
+                            appendAiChat(AiChatMessage(isUser = false, text = "Select an Image Layer on canvas or attach an image to upscale to 4K.", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiTileProgressText = null) }
+                            return@launch
+                        }
+                        val upRes = AiUpscaler.upscaleTiled4K(
+                            context = ctx,
+                            source = srcBmp,
+                            targetLongEdge = 3840
+                        ) { prog ->
+                            _ui.update {
+                                it.copy(
+                                    aiStatusMessage = prog.statusText,
+                                    aiTileProgressText = "${(prog.progress * 100f).toInt()}% (${prog.currentTile}/${prog.totalTiles} tiles)"
+                                )
+                            }
+                        }
+                        val data = upRes.getOrNull()
+                        if (data == null || data.bitmap.isRecycled) {
+                            appendAiChat(AiChatMessage(isUser = false, text = upRes.exceptionOrNull()?.message ?: "4K Upscale failed", isError = true))
+                            _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiTileProgressText = null) }
+                            return@launch
+                        }
+                        val outPath = withContext(Dispatchers.IO) {
+                            val dir = java.io.File(ctx.filesDir, "ai_upscale").apply { mkdirs() }
+                            val f = java.io.File(dir, "upscale_4k_${System.currentTimeMillis()}.png")
+                            f.outputStream().use { data.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            f.absolutePath
+                        }
+                        val thumb = scaleAiBitmap(data.bitmap, 420)
+                        val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
+                        val outSizeLabel = "${data.bitmap.width}×${data.bitmap.height}"
+                        if (!data.bitmap.isRecycled) data.bitmap.recycle()
+                        appendAiChat(
+                            AiChatMessage(
+                                isUser = false,
+                                text = "4K Upscale Ready ($outSizeLabel) • ${data.note}",
+                                steps = listOf(AiChatStep("Tiled 4K Upscale (${data.totalTiles} tiles)", elapsed, done = true)),
+                                previewBitmap = thumb,
+                                actionType = "upscale_4k",
+                                actionBitmapPath = outPath,
+                                actionTargetLayerId = targetLayer?.id,
+                                telemetryBadge = "Free (On-Device Tiled 4K)"
+                            )
+                        )
+                        _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiTileProgressText = null) }
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancelAiBatch()
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = "Cancelled", aiLiveSteps = emptyList(), aiTileProgressText = null) }
+                throw ce
+            } catch (t: Throwable) {
+                cancelAiBatch()
+                val errMsg = t.message ?: "Unexpected AI error"
+                appendAiChat(AiChatMessage(isUser = false, text = errMsg, isError = true))
+                _ui.update { it.copy(aiBusy = false, aiStatusMessage = null, aiLiveSteps = emptyList(), aiTileProgressText = null) }
+            }
         }
     }
 

@@ -1666,9 +1666,30 @@ object CanvasRenderer {
         return bmp to RectF(minX, minY, maxX, maxY)
     }
 
+    private fun imageRenderTightKey(layer: ImageLayer, crop: NormalizedRect): String =
+        buildString(96) {
+            append("img_r|").append(layer.id).append('|').append(layer.imagePath).append('|')
+            append(crop.left).append(',').append(crop.top).append(',').append(crop.right).append(',').append(crop.bottom).append('|')
+            append(layer.eraseColorEnabled).append('|')
+            if (layer.eraseColorEnabled) append(layer.eraseColorRules.hashCode()).append('|')
+            append(layer.emboss.enabled).append('|')
+            if (layer.emboss.enabled) append(layer.emboss.hashCode()).append('|')
+            append(layer.psFilter.isActive()).append('|')
+            if (layer.psFilter.isActive()) append(layer.psFilter.hashCode())
+        }
+
+    private fun textRenderTightKey(layer: TextLayer): String =
+        "txt_r|${layer.id}|${textVisualKey(layer, 0, 0)}|${layer.emboss.hashCode()}|${layer.psFilter.hashCode()}"
+
+    fun hasCachedText3DTightBounds(layer: TextLayer): Boolean {
+        if (!layer.psFilter.isActive() && !layer.emboss.enabled && !layer.is3dTextEnabled) return false
+        return BitmapUtils.getCachedRenderedTightBounds(textRenderTightKey(layer)) != null
+    }
+
     /**
      * Computes exact tight visible local bounds (before layer scaleX/scaleY and rotation, centered at layer.x/y)
-     * across ALL layer types by trimming transparent image margins (`alpha > 0`), vector/bezier vertices, and stroke widths.
+     * across ALL layer types by trimming transparent image margins (`alpha > 12`), rendered 3D/effect outputs,
+     * vector/bezier vertices, and stroke widths.
      */
     fun computeLocalTightBounds(layer: CanvasLayer): RectF {
         val hw = (layer.width.coerceAtLeast(1f)) / 2f
@@ -1676,7 +1697,11 @@ object CanvasRenderer {
         return when (layer) {
             is ImageLayer -> {
                 val crop = layer.cropRect.clamped()
-                val rawAlpha = BitmapUtils.getCachedAlphaTightBounds(layer.imagePath, allowAsync = true)
+                val hasRenderEffects = layer.eraseColorEnabled || layer.emboss.enabled || layer.psFilter.isActive()
+                val renderAlpha = if (hasRenderEffects) {
+                    BitmapUtils.getCachedRenderedTightBounds(imageRenderTightKey(layer, crop))
+                } else null
+                val rawAlpha = renderAlpha ?: BitmapUtils.getCachedAlphaTightBounds(layer.imagePath, allowAsync = true)
                 var u0 = 0f
                 var v0 = 0f
                 var u1 = 1f
@@ -1708,14 +1733,17 @@ object CanvasRenderer {
                 var t = -hh + v0 * h
                 var r = -hw + u1 * w
                 var b = -hh + v1 * h
-                val mat3dCfg = layer.psFilter.resolveEffectiveMaterial3D()
-                if (mat3dCfg != null) {
-                    val bevelPad = (mat3dCfg.bevelDepth * 0.22f).coerceIn(2f, 16f)
-                    val extPad = (mat3dCfg.extrusionDepth * 0.42f + bevelPad).coerceIn(4f, 44f)
-                    l -= bevelPad
-                    t -= bevelPad
-                    r += extPad
-                    b += extPad
+                // Only add compact fallback margin while first 3D frame hasn't cached alpha bounds yet
+                if (renderAlpha == null) {
+                    val mat3dCfg = layer.psFilter.resolveEffectiveMaterial3D()
+                    if (mat3dCfg != null) {
+                        val bevelPad = (mat3dCfg.bevelDepth * 0.12f).coerceIn(1f, 6f)
+                        val extPad = (mat3dCfg.extrusionDepth * 0.18f + bevelPad).coerceIn(2f, 14f)
+                        l -= bevelPad
+                        t -= bevelPad
+                        r += extPad
+                        b += extPad
+                    }
                 }
                 if (layer.stroke.enabled && layer.stroke.width > 0f) {
                     val sp = layer.stroke.width.coerceAtLeast(0f)
@@ -1838,7 +1866,12 @@ object CanvasRenderer {
                     if (hasAny && union.width() >= 4f && union.height() >= 4f) union else RectF(-hw, -hh, hw, hh)
                 }
             }
-            is TextLayer -> computeTextLocalTightBounds(layer, hw, hh)
+            is TextLayer -> {
+                if (layer.psFilter.isActive() || layer.emboss.enabled || layer.is3dTextEnabled) {
+                    BitmapUtils.getCachedRenderedTightBounds(textRenderTightKey(layer))?.let { return it }
+                }
+                computeTextLocalTightBounds(layer, hw, hh)
+            }
             else -> RectF(-hw, -hh, hw, hh)
         }
     }
@@ -1892,6 +1925,12 @@ object CanvasRenderer {
                 append(layer.fontSpans.hashCode())
             }
         }
+    }
+
+    fun computeTextBaseTightBounds(layer: TextLayer): RectF {
+        val hw = (layer.width.coerceAtLeast(1f)) / 2f
+        val hh = (maxOf(layer.height, measureTextLayerHeight(layer)).coerceAtLeast(1f)) / 2f
+        return computeTextLocalTightBounds(layer, hw, hh)
     }
 
     private fun computeTextLocalTightBounds(layer: TextLayer, hw: Float, hh: Float): RectF {
@@ -2038,11 +2077,15 @@ object CanvasRenderer {
                 }
                 val scaledContentH = unscaledHeight * vScale
                 val boxH = if (layer.areaHeight > 0f) {
-                    layer.areaHeight.coerceAtLeast(lineHeight + layer.paddingV * 2f)
+                    val naturalAutoH = (scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                        .coerceAtLeast(lineHeight + layer.paddingV * 2f)
+                    if (layer.flowGroupId.isNullOrBlank()) maxOf(layer.areaHeight, naturalAutoH)
+                    else layer.areaHeight.coerceAtLeast(lineHeight + layer.paddingV * 2f)
                 } else if (layer.columnCount > 1) {
                     measureTextLayerHeight(layer)
                 } else {
-                    val baseH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                    val baseH = (scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                        .coerceAtLeast(lineHeight + layer.paddingV * 2f)
                     if (layer.wrapInEnabled) maxOf(layer.width * 0.85f, baseH) else baseH
                 }
                 val availTop = -boxH / 2f + layer.paddingV + layer.spaceBefore
@@ -2468,10 +2511,11 @@ object CanvasRenderer {
             }
             is CanvasBackground.Image -> {
                 val bgDim = if (synchronous) bitmapMaxDim else minOf(bitmapMaxDim, DeviceTierManager.maxWorkingProxyEdgePx)
+                val shouldSyncAsset = synchronous || bg.imagePath.startsWith(BitmapUtils.ASSET_PREFIX)
                 val bmp = BitmapUtils.getCachedBitmap(
                     path = bg.imagePath,
                     maxDim = bgDim,
-                    allowSyncDecode = synchronous,
+                    allowSyncDecode = shouldSyncAsset,
                     preferRgb565 = !synchronous
                 )
                 if (bmp != null && !bmp.isRecycled) {
@@ -2488,8 +2532,10 @@ object CanvasRenderer {
                         flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
                     }
                     canvas.drawBitmap(bmp, null, dst, p)
+                } else if (bg.imagePath.contains("new_project_cover", ignoreCase = true)) {
+                    canvas.drawColor(0xFFFFFFFF.toInt())
                 } else {
-                    canvas.drawColor(0xFF0D0E12.toInt())
+                    canvas.drawColor(0xFF161616.toInt())
                 }
             }
         }
@@ -3125,7 +3171,14 @@ object CanvasRenderer {
             }
         }
         if (layer.areaHeight > 0f) {
-            return layer.areaHeight.coerceAtLeast(layer.fontSize * 1.25f)
+            val layoutH = builder.build().height
+            val naturalH = (layoutH * vScale + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                .coerceAtLeast(layer.fontSize * 1.25f)
+            return if (layer.flowGroupId.isNullOrBlank()) {
+                maxOf(layer.areaHeight.coerceAtLeast(layer.fontSize * 1.25f), naturalH)
+            } else {
+                layer.areaHeight.coerceAtLeast(layer.fontSize * 1.25f)
+            }
         }
         if (layer.columnCount > 1) {
             val cols = layer.columnCount.coerceIn(1, 20)
@@ -3407,8 +3460,8 @@ object CanvasRenderer {
                     layer.stroke.width.finiteOr(0f) * 2.0f + bgPad + extPad + glyphPad
             ).coerceAtMost(280f)
 
-            // Tight Glyph Bounding Box ONLY (never allocate a giant full-canvas or empty text-box bitmap)
-            val tight = computeLocalTightBounds(layer)
+            // Tight Glyph Bounding Box ONLY (never recursive 3D bounds or giant full-canvas box)
+            val tight = computeTextBaseTightBounds(layer)
             val measuredH = maxOf(layer.height.finiteOr(64f), measureTextLayerHeight(layer)).coerceAtLeast(48f)
             val extraRefH = if (layer.reflectionEnabled) measuredH * 0.75f + abs(layer.reflectionOffsetY.finiteOr(0f)) + 32f else 0f
             val tightCx = (tight.left + tight.right) * 0.5f
@@ -3521,6 +3574,21 @@ object CanvasRenderer {
             val scratch = scratchDraw.get() ?: ScratchDrawObjects()
             val dst = scratch.rectF.apply {
                 set(tightCx - totalW / 2f, tightCy - totalH / 2f, tightCx + totalW / 2f, tightCy + totalH / 2f)
+            }
+            if ((layer.psFilter.isActive() || layer.emboss.enabled || layer.is3dTextEnabled) && !processed.isRecycled) {
+                val rKey = textRenderTightKey(layer)
+                val readyForScan = mat3dCfg == null || processed !== offBmp
+                if (readyForScan && BitmapUtils.getCachedRenderedTightBounds(rKey) == null) {
+                    val norm = BitmapUtils.computeAlphaTightBoundsSync(processed)
+                    val tl = (dst.left + norm.left * totalW - 1.5f)
+                    val tt = (dst.top + norm.top * totalH - 1.5f)
+                    val tr = (dst.left + norm.right * totalW + 1.5f)
+                    val tb = (dst.top + norm.bottom * totalH + 1.5f)
+                    if (tr > tl + 4f && tb > tt + 4f) {
+                        BitmapUtils.putCachedRenderedTightBounds(rKey, RectF(tl, tt, tr, tb))
+                        BitmapUtils.notifyAsyncUpdate()
+                    }
+                }
             }
             val p = scratch.paint.apply {
                 reset()
@@ -5004,6 +5072,13 @@ object CanvasRenderer {
             }
 
             val crop = layer.cropRect.clamped()
+            if ((hasErase || layer.emboss.enabled || layer.psFilter.isActive()) && bmp !== raw && !bmp.isRecycled) {
+                val rKey = imageRenderTightKey(layer, crop)
+                if (BitmapUtils.getCachedRenderedTightBounds(rKey) == null) {
+                    BitmapUtils.computeAndCacheRenderedTightBounds(rKey, bmp)
+                    BitmapUtils.notifyAsyncUpdate()
+                }
+            }
             val src = scratch.rect.apply {
                 set(
                     (crop.left * bmp.width).roundToInt().coerceIn(0, bmp.width - 1),

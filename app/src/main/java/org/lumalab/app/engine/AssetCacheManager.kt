@@ -101,6 +101,37 @@ data class CloudAssetDownloadState(
     val downloadedRevision: Int = 0
 )
 
+@Immutable
+data class DownloadedFolderSummary(
+    val categoryId: String,
+    val categoryName: String,
+    val folder: CloudStickerFolder,
+    val downloadedCount: Int,
+    val totalCount: Int,
+    val storageBytes: Long,
+    val folderSegs: List<String>
+)
+
+@Immutable
+data class DownloadedCategorySummary(
+    val category: CloudStickerCategory,
+    val downloadedCount: Int,
+    val totalCount: Int,
+    val downloadedFolders: List<DownloadedFolderSummary>,
+    val storageBytes: Long
+)
+
+@Immutable
+data class DownloadedAssetsSnapshot(
+    val categories: List<DownloadedCategorySummary> = emptyList(),
+    val totalStickersBytes: Long = 0L,
+    val tempThumbsCacheBytes: Long = 0L,
+    val downloadsOtherBytes: Long = 0L,
+    val customStickersBytes: Long = 0L,
+    val customStickersCount: Int = 0,
+    val totalDownloadedStickers: Int = 0
+)
+
 /**
  * Unified non-blocking cloud asset & temp-thumbnail cache engine.
  * - Loads manifest & 128px WebP temp thumbnails into `cacheDir/asset_thumbs/` on Dispatchers.IO (max 2 concurrent)
@@ -116,6 +147,7 @@ object AssetCacheManager {
 
     private const val PREFS_NAME = "lumalab_asset_cache_prefs"
     private const val KEY_AUTO_DOWNLOAD = "auto_download_enabled"
+    private const val KEY_WIFI_ONLY = "auto_download_wifi_only"
     private const val MANIFEST_CACHE_FILE = "stickers_manifest_v1.json"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -139,6 +171,9 @@ object AssetCacheManager {
     private val _autoDownloadEnabled = MutableStateFlow(true)
     val autoDownloadEnabled: StateFlow<Boolean> = _autoDownloadEnabled.asStateFlow()
 
+    private val _wifiOnlyAutoDownload = MutableStateFlow(true)
+    val wifiOnlyAutoDownload: StateFlow<Boolean> = _wifiOnlyAutoDownload.asStateFlow()
+
     @Volatile private var prefsInitialized = false
     @Volatile private var autoDownloadJob: Job? = null
     @Volatile private var allDownloadJob: Job? = null
@@ -148,6 +183,25 @@ object AssetCacheManager {
         prefsInitialized = true
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _autoDownloadEnabled.value = prefs.getBoolean(KEY_AUTO_DOWNLOAD, true)
+        _wifiOnlyAutoDownload.value = prefs.getBoolean(KEY_WIFI_ONLY, true)
+    }
+
+    fun initPreferencesAsync(context: Context) {
+        if (prefsInitialized) return
+        val appCtx = context.applicationContext
+        scope.launch {
+            initPreferences(appCtx)
+        }
+    }
+
+    fun setWifiOnlyAutoDownload(context: Context, wifiOnly: Boolean) {
+        val appCtx = context.applicationContext
+        initPreferences(appCtx)
+        _wifiOnlyAutoDownload.value = wifiOnly
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_WIFI_ONLY, wifiOnly)
+            .apply()
     }
 
     fun setAutoDownloadEnabled(context: Context, enabled: Boolean) {
@@ -835,10 +889,205 @@ object AssetCacheManager {
             val isUnmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (_wifiOnlyAutoDownload.value) return isUnmetered
             val isFastCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
                 caps.linkDownstreamBandwidthKbps >= 5000
             isUnmetered || isFastCellular
         }.getOrDefault(false)
+    }
+
+    private fun dirSizeBytes(root: File): Pair<Long, Int> {
+        if (!root.exists()) return 0L to 0
+        var bytes = 0L
+        var count = 0
+        root.walkTopDown().forEach { f ->
+            if (f.isFile) {
+                bytes += f.length()
+                count++
+            }
+        }
+        return bytes to count
+    }
+
+    suspend fun loadDownloadedAssetsSnapshot(context: Context): DownloadedAssetsSnapshot = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        initPreferences(appCtx)
+        val catList = _catalog.value?.categories ?: run {
+            val cached = runCatching {
+                val f = File(appCtx.filesDir, MANIFEST_CACHE_FILE)
+                if (f.exists()) parseManifestJson(f.readText()) else null
+            }.getOrNull()
+            if (cached != null && _catalog.value == null) _catalog.value = cached
+            cached?.categories.orEmpty()
+        }
+
+        val summaries = ArrayList<DownloadedCategorySummary>(catList.size)
+        var totalDownloadedStickers = 0
+        var totalCatBytes = 0L
+
+        for (cat in catList) {
+            val folderSummaries = ArrayList<DownloadedFolderSummary>()
+            var catDownloadedCount = 0
+            var catBytes = 0L
+            for (folder in cat.folders) {
+                var fDl = 0
+                var fBytes = 0L
+                for (it in folder.items) {
+                    val f = localStickerFile(appCtx, it.relPath)
+                    if (f.exists() && f.length() > 32L) {
+                        localExistCache[it.relPath] = true
+                        fDl++
+                        fBytes += f.length()
+                    }
+                }
+                if (fDl > 0) {
+                    val rawSegs = folder.rawPath.split('/').map { s -> s.trim() }.filter { s -> s.isNotBlank() }
+                    val relSegs = when {
+                        rawSegs.isNotEmpty() &&
+                            (rawSegs.first().equals(cat.name, ignoreCase = true) ||
+                                rawSegs.first().equals(cat.id, ignoreCase = true)) -> rawSegs.drop(1)
+                        rawSegs.isNotEmpty() -> rawSegs
+                        else -> folder.displayName.split('/').map { s -> s.trim() }.filter { s -> s.isNotBlank() }
+                    }
+                    folderSummaries.add(
+                        DownloadedFolderSummary(
+                            categoryId = cat.id,
+                            categoryName = cat.name,
+                            folder = folder,
+                            downloadedCount = fDl,
+                            totalCount = folder.items.size,
+                            storageBytes = fBytes,
+                            folderSegs = relSegs
+                        )
+                    )
+                    catDownloadedCount += fDl
+                    catBytes += fBytes
+                }
+            }
+            if (folderSummaries.isNotEmpty()) {
+                totalDownloadedStickers += catDownloadedCount
+                totalCatBytes += catBytes
+                summaries.add(
+                    DownloadedCategorySummary(
+                        category = cat,
+                        downloadedCount = catDownloadedCount,
+                        totalCount = cat.totalCount,
+                        downloadedFolders = folderSummaries.sortedBy { it.folder.displayName.lowercase() },
+                        storageBytes = catBytes
+                    )
+                )
+            }
+        }
+
+        val (rawStickersDirBytes, _) = dirSizeBytes(stickersRootDir(appCtx))
+        val totalStickersBytes = maxOf(totalCatBytes, rawStickersDirBytes)
+        val (tempThumbsBytes, _) = dirSizeBytes(tempThumbsRootDir(appCtx))
+        val (downloadsOtherBytes, _) = dirSizeBytes(File(appCtx.filesDir, "downloads"))
+        val customList = runCatching { CustomAssetLibrary.listStickers(appCtx) }.getOrDefault(emptyList())
+        val customBytes = customList.sumOf { st ->
+            runCatching { File(st.path).takeIf { it.exists() }?.length() ?: 0L }.getOrDefault(0L)
+        }
+
+        DownloadedAssetsSnapshot(
+            categories = summaries,
+            totalStickersBytes = totalStickersBytes,
+            tempThumbsCacheBytes = tempThumbsBytes,
+            downloadsOtherBytes = downloadsOtherBytes,
+            customStickersBytes = customBytes,
+            customStickersCount = customList.size,
+            totalDownloadedStickers = totalDownloadedStickers
+        )
+    }
+
+    suspend fun deleteDownloadedFolder(context: Context, folder: CloudStickerFolder): Boolean = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        var deletedAny = false
+        for (it in folder.items) {
+            localExistCache.remove(it.relPath)
+            val f = localStickerFile(appCtx, it.relPath)
+            if (f.exists() && f.delete()) deletedAny = true
+            f.parentFile?.let { p ->
+                if (p.exists() && p.isDirectory && p.listFiles().isNullOrEmpty()) runCatching { p.delete() }
+            }
+        }
+        _downloadState.update { it.copy(downloadedRevision = it.downloadedRevision + 1) }
+        deletedAny
+    }
+
+    suspend fun deleteDownloadedCategory(context: Context, category: CloudStickerCategory): Boolean = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        var deletedAny = false
+        for (folder in category.folders) {
+            for (it in folder.items) {
+                localExistCache.remove(it.relPath)
+                val f = localStickerFile(appCtx, it.relPath)
+                if (f.exists() && f.delete()) deletedAny = true
+            }
+        }
+        val catDirCandidates = listOf(category.name, category.id).distinct()
+        for (dirName in catDirCandidates) {
+            val d = File(stickersRootDir(appCtx), dirName)
+            if (d.exists() && d.isDirectory) {
+                if (d.deleteRecursively()) deletedAny = true
+            }
+        }
+        _downloadState.update { it.copy(downloadedRevision = it.downloadedRevision + 1) }
+        deletedAny
+    }
+
+    suspend fun clearAllDownloadedAssets(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        autoDownloadJob?.cancel()
+        allDownloadJob?.cancel()
+        localExistCache.clear()
+        val sDir = stickersRootDir(appCtx)
+        val ok1 = !sDir.exists() || sDir.deleteRecursively()
+        sDir.mkdirs()
+        val dDir = File(appCtx.filesDir, "downloads")
+        if (dDir.exists()) dDir.deleteRecursively()
+        _downloadState.update {
+            it.copy(
+                folderProgress = emptyMap(),
+                categoryProgress = emptyMap(),
+                isDownloadingAll = false,
+                downloadAllProgress = 0f,
+                downloadedRevision = it.downloadedRevision + 1
+            )
+        }
+        ok1
+    }
+
+    suspend fun clearTempThumbsCache(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        thumbMemoryCache.evictAll()
+        val tDir = tempThumbsRootDir(appCtx)
+        val ok = !tDir.exists() || tDir.deleteRecursively()
+        tDir.mkdirs()
+        _downloadState.update { it.copy(downloadedRevision = it.downloadedRevision + 1) }
+        ok
+    }
+
+    fun redownloadFolder(context: Context, folder: CloudStickerFolder) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            deleteDownloadedFolder(appCtx, folder)
+            downloadFolderPack(appCtx, folder)
+        }
+    }
+
+    fun redownloadCategory(context: Context, category: CloudStickerCategory) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            deleteDownloadedCategory(appCtx, category)
+            downloadCategoryPack(appCtx, category)
+        }
+    }
+
+    fun refreshCatalogForce(context: Context) {
+        val appCtx = context.applicationContext
+        inFlightFetches.remove("manifest")
+        runCatching { File(appCtx.filesDir, MANIFEST_CACHE_FILE).delete() }
+        ensureCatalogLoadedAsync(appCtx)
     }
 
     private fun downloadAndExtractZip(

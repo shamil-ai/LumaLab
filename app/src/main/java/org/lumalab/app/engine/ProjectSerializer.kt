@@ -36,7 +36,84 @@ object ProjectSerializer {
         val outFile = File(dir, fileName)
         writeTextAtomic(outFile, toJson(synced).toString(2))
         renderProjectThumb(synced, File(dir, "${outFile.nameWithoutExtension}.thumb.png"))
+        MyProjectsRepository.upsertSavedProjectInMemory(context, fileName, synced, System.currentTimeMillis())
         return fileName
+    }
+
+    internal fun decodeLegacyBitmapStringToFile(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val isDataUri = trimmed.startsWith("data:image", ignoreCase = true) && trimmed.contains("base64,")
+        val pureB64 = if (isDataUri) trimmed.substringAfter("base64,").trim() else trimmed
+        val looksLikeBase64 = isDataUri || (pureB64.length > 220 && !pureB64.contains('/') && !pureB64.contains('\\'))
+        if (!looksLikeBase64) return null
+        return runCatching {
+            val ctx = org.lumalab.app.LumaLabApplication.instance
+            val bytes = android.util.Base64.decode(pureB64, android.util.Base64.DEFAULT)
+            if (bytes.size < 32) return null
+            val md = java.security.MessageDigest.getInstance("MD5").digest(bytes)
+            val hash = md.joinToString("") { "%02x".format(it) }.take(16)
+            val outDir = File(ctx.filesDir, "images").apply { mkdirs() }
+            val ext = PixelLabStorage.detectResourceExtension(bytes).ifBlank { "png" }
+            val outFile = File(outDir, "legacy_$hash.$ext")
+            if (!outFile.exists() || outFile.length() == 0L) {
+                outFile.writeBytes(bytes)
+            }
+            outFile.absolutePath
+        }.getOrNull()
+    }
+
+    internal fun normalizeLegacyMediaPath(raw: String, baseDir: File? = null): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith(BitmapUtils.ASSET_PREFIX)) return trimmed
+        if (trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
+            val fPath = if (trimmed.startsWith("file://")) android.net.Uri.parse(trimmed).path else null
+            if (!fPath.isNullOrBlank() && File(fPath).exists()) return fPath
+            return trimmed
+        }
+        decodeLegacyBitmapStringToFile(trimmed)?.let { return it }
+
+        val direct = File(trimmed)
+        if (direct.exists() && direct.isFile) return direct.absolutePath
+
+        if (baseDir != null) {
+            val rel = File(baseDir, trimmed)
+            if (rel.exists() && rel.isFile) return rel.absolutePath
+        }
+
+        PixelLabStorage.resolvePixelLabResourceFile(trimmed, baseDir)?.let { return it.absolutePath }
+
+        val sdMapped = when {
+            trimmed.startsWith("/sdcard/") -> "/storage/emulated/0/" + trimmed.removePrefix("/sdcard/")
+            trimmed.startsWith("sdcard/") -> "/storage/emulated/0/" + trimmed.removePrefix("sdcard/")
+            else -> null
+        }
+        if (sdMapped != null) {
+            val f = File(sdMapped)
+            if (f.exists() && f.isFile) return f.absolutePath
+        }
+
+        val ctx = runCatching { org.lumalab.app.LumaLabApplication.instance }.getOrNull()
+        if (ctx != null) {
+            val fileName = trimmed.substringAfterLast('/').substringAfterLast('\\')
+            val internalCandidates = listOfNotNull(
+                File(ctx.filesDir, trimmed),
+                if (fileName.isNotBlank()) File(File(ctx.filesDir, "images"), fileName) else null,
+                if (fileName.isNotBlank()) File(File(ctx.filesDir, "custom_stickers"), fileName) else null,
+                if (trimmed.contains("stickers/")) File(ctx.filesDir, "stickers/" + trimmed.substringAfter("stickers/")) else null
+            )
+            for (cand in internalCandidates) {
+                if (cand.exists() && cand.isFile) return cand.absolutePath
+            }
+        }
+        return trimmed
+    }
+
+    private fun coerceLegacyOpaqueBgColor(rawColor: Int): Int = when {
+        rawColor == 0 -> 0xFFFFFFFF.toInt()
+        (rawColor ushr 24) == 0 -> rawColor or 0xFF000000.toInt()
+        else -> rawColor
     }
 
     internal fun loadInternalFallback(context: Context, fileName: String): ProjectState? {
@@ -645,8 +722,12 @@ object ProjectSerializer {
             }
         }
 
-        val topW = (json.optInt("canvasWidth", 0).takeIf { it > 0 } ?: json.optInt("width", 1080)).coerceIn(100, 4096)
-        val topH = (json.optInt("canvasHeight", 0).takeIf { it > 0 } ?: json.optInt("height", 1080)).coerceIn(100, 4096)
+        val topW = (json.optInt("canvasWidth", 0).takeIf { it > 0 }
+            ?: json.optInt("width", 0).takeIf { it > 0 }
+            ?: json.optInt("canvas_width", 1080)).coerceIn(100, 4096)
+        val topH = (json.optInt("canvasHeight", 0).takeIf { it > 0 }
+            ?: json.optInt("height", 0).takeIf { it > 0 }
+            ?: json.optInt("canvas_height", 1080)).coerceIn(100, 4096)
         val topBg = parseBackgroundField(json)
         val topEffects = json.optJSONObject("globalEffects")?.let { jsonToEffects(it) } ?: GlobalEffects()
         val topLayers = parseLayers(json.optJSONArray("layers") ?: json.optJSONArray("objects"))
@@ -714,30 +795,44 @@ object ProjectSerializer {
         if (bgObj != null) return jsonToBackground(bgObj)
         val raw = container.opt("background")
         when (raw) {
-            is Number -> return CanvasBackground.SolidColor(raw.toInt())
+            is Number -> return CanvasBackground.SolidColor(coerceLegacyOpaqueBgColor(raw.toInt()))
             is String -> {
                 val s = raw.trim()
                 if (s.equals("transparent", ignoreCase = true)) return CanvasBackground.Transparent
-                if (s.isNotEmpty()) return CanvasBackground.Image(s)
+                if (s.isNotEmpty()) {
+                    if (s.startsWith("#")) {
+                        val parsed = runCatching { android.graphics.Color.parseColor(s) }.getOrNull()
+                        if (parsed != null) return CanvasBackground.SolidColor(coerceLegacyOpaqueBgColor(parsed))
+                    }
+                    return CanvasBackground.Image(normalizeLegacyMediaPath(s))
+                }
             }
         }
-        if (container.has("backgroundColor")) {
-            val rawBg = container.opt("backgroundColor")
-            val parsedBg = when (rawBg) {
-                is Number -> rawBg.toInt()
-                is String -> runCatching { android.graphics.Color.parseColor(rawBg.trim()) }.getOrDefault(0xFFFFFFFF.toInt())
-                else -> 0xFFFFFFFF.toInt()
+        val legacyImgKeys = arrayOf(
+            "backgroundImagePath", "backgroundBitmap", "bgImage", "bgPath",
+            "backgroundPath", "bgImagePath", "backgroundUri"
+        )
+        for (k in legacyImgKeys) {
+            if (container.has(k)) {
+                val v = container.optString(k).trim()
+                if (v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                    return CanvasBackground.Image(normalizeLegacyMediaPath(v))
+                }
             }
-            return CanvasBackground.SolidColor(parsedBg)
         }
-        if (container.has("bgColor")) {
-            val rawBg = container.opt("bgColor")
-            val parsedBg = when (rawBg) {
-                is Number -> rawBg.toInt()
-                is String -> runCatching { android.graphics.Color.parseColor(rawBg.trim()) }.getOrDefault(0xFFFFFFFF.toInt())
-                else -> 0xFFFFFFFF.toInt()
+        val legacyColorKeys = arrayOf("backgroundColor", "bgColor", "canvasBackgroundColor", "pageColor")
+        for (k in legacyColorKeys) {
+            if (container.has(k)) {
+                val rawBg = container.opt(k)
+                val parsedBg = when (rawBg) {
+                    is Number -> coerceLegacyOpaqueBgColor(rawBg.toInt())
+                    is String -> runCatching {
+                        coerceLegacyOpaqueBgColor(android.graphics.Color.parseColor(rawBg.trim()))
+                    }.getOrDefault(0xFFFFFFFF.toInt())
+                    else -> 0xFFFFFFFF.toInt()
+                }
+                return CanvasBackground.SolidColor(parsedBg)
             }
-            return CanvasBackground.SolidColor(parsedBg)
         }
         return null
     }
@@ -759,31 +854,37 @@ object ProjectSerializer {
 
     private fun jsonToBackground(json: JSONObject): CanvasBackground {
         val normType = json.optString("type").trim().lowercase()
+        val imgCandidate = json.optString("imagePath")
+            .ifBlank { json.optString("backgroundImagePath") }
+            .ifBlank { json.optString("backgroundBitmap") }
+            .ifBlank { json.optString("path") }
+            .ifBlank { json.optString("uri") }
+            .ifBlank { json.optString("bgImage") }
+            .trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
         return when {
-            normType == "solid" || normType == "solidcolor" || normType == "color" ->
-                CanvasBackground.SolidColor(json.optInt("color", 0xFFFFFFFF.toInt()))
+            normType == "transparent" -> CanvasBackground.Transparent
             normType == "gradient" -> CanvasBackground.Gradient(
                 json.optJSONObject("gradient")?.let { jsonToGradient(it) }
                     ?: GradientConfig(0xFF101522.toInt(), 0xFF0A0C12.toInt())
             )
-            normType == "transparent" -> CanvasBackground.Transparent
-            normType == "image" || normType == "bitmap" || normType == "photo" -> {
-                val path = json.optString("imagePath")
-                    .ifBlank { json.optString("path") }
-                    .ifBlank { json.optString("uri") }
-                if (path.isNotBlank()) CanvasBackground.Image(path)
-                else CanvasBackground.SolidColor(json.optInt("color", 0xFFFFFFFF.toInt()))
+            normType == "image" || normType == "bitmap" || normType == "photo" || imgCandidate != null -> {
+                if (imgCandidate != null) CanvasBackground.Image(normalizeLegacyMediaPath(imgCandidate))
+                else CanvasBackground.SolidColor(coerceLegacyOpaqueBgColor(json.optInt("color", 0xFFFFFFFF.toInt())))
+            }
+            normType == "solid" || normType == "solidcolor" || normType == "color" -> {
+                val c = if (json.has("color")) json.optInt("color", 0) else json.optInt("backgroundColor", 0)
+                CanvasBackground.SolidColor(coerceLegacyOpaqueBgColor(c))
             }
             json.has("gradient") -> CanvasBackground.Gradient(
                 json.optJSONObject("gradient")?.let { jsonToGradient(it) }
                     ?: GradientConfig(0xFF101522.toInt(), 0xFF0A0C12.toInt())
             )
-            json.has("imagePath") -> {
-                val path = json.optString("imagePath")
-                if (path.isNotBlank()) CanvasBackground.Image(path)
-                else CanvasBackground.SolidColor(0xFFFFFFFF.toInt())
+            json.has("color") || json.has("backgroundColor") -> {
+                val c = if (json.has("color")) json.optInt("color", 0) else json.optInt("backgroundColor", 0)
+                CanvasBackground.SolidColor(coerceLegacyOpaqueBgColor(c))
             }
-            json.has("color") -> CanvasBackground.SolidColor(json.optInt("color", 0xFFFFFFFF.toInt()))
             else -> CanvasBackground.SolidColor(0xFFFFFFFF.toInt())
         }
     }
@@ -2008,7 +2109,7 @@ object ProjectSerializer {
         val parentGroupId = if (json.has("parentGroupId")) json.optString("parentGroupId").takeIf { it.isNotBlank() } else null
         val linkUrl = if (json.has("linkUrl")) json.optString("linkUrl").takeIf { it.isNotBlank() } else null
 
-        val rawType = json.optString("type").trim().lowercase().removeSuffix("layer")
+        val rawType = json.optString("type").trim().lowercase().replace("_layer", "").removeSuffix("layer")
         val normLayerType = when (rawType) {
             "txt", "label" -> "text"
             "img", "photo", "bitmap", "sticker" -> "image"
@@ -2177,7 +2278,17 @@ object ProjectSerializer {
                 isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
                 perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
                 isClippedToBelow = isClippedToBelow, blendMode = blendMode,
-                imagePath = json.optString("imagePath", ""),
+                imagePath = normalizeLegacyMediaPath(
+                    json.optString("imagePath")
+                        .ifBlank { json.optString("stickerPath") }
+                        .ifBlank { json.optString("path") }
+                        .ifBlank { json.optString("src") }
+                        .ifBlank { json.optString("filePath") }
+                        .ifBlank { json.optString("bitmapPath") }
+                        .ifBlank { json.optString("bitmap") }
+                        .ifBlank { json.optString("imageBitmap") }
+                        .ifBlank { json.optString("imageData") }
+                ),
                 cropRect = NormalizedRect(
                     left = json.optDouble("cropLeft", 0.0).toFloat(),
                     top = json.optDouble("cropTop", 0.0).toFloat(),

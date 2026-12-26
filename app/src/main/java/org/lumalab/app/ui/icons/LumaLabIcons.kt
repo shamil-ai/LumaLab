@@ -1713,4 +1713,44 @@ object LumaLabIcons {
             moveTo(14f, 12f); lineTo(21f, 12f); lineTo(21f, 20f); lineTo(14f, 20f); close()
         }
     }
+
+    val Download: ImageVector by lazy {
+        icon("Download") {
+            moveTo(12f, 4f); lineTo(12f, 15f)
+            moveTo(7.5f, 10.5f); lineTo(12f, 15f); lineTo(16.5f, 10.5f)
+            moveTo(4f, 17f); lineTo(4f, 20f); lineTo(20f, 20f); lineTo(20f, 17f)
+        }
+    }
+
+    val Refresh: ImageVector by lazy {
+        icon("Refresh") {
+            moveTo(20f, 11f)
+            curveTo(19.5f, 7f, 16.1f, 4f, 12f, 4f)
+            curveTo(8.5f, 4f, 5.5f, 6.2f, 4.4f, 9.3f)
+            moveTo(20f, 4.5f); lineTo(20f, 11f); lineTo(13.5f, 11f)
+            moveTo(4f, 13f)
+            curveTo(4.5f, 17f, 7.9f, 20f, 12f, 20f)
+            curveTo(15.5f, 20f, 18.5f, 17.8f, 19.6f, 14.7f)
+            moveTo(4f, 19.5f); lineTo(4f, 13f); lineTo(10.5f, 13f)
+        }
+    }
+
+    val SettingsGear: ImageVector by lazy {
+        icon("SettingsGear") {
+            // Center circle (octagonal smooth approximation) + gear teeth
+            moveTo(12f, 8.8f)
+            curveTo(13.8f, 8.8f, 15.2f, 10.2f, 15.2f, 12f)
+            curveTo(15.2f, 13.8f, 13.8f, 15.2f, 12f, 15.2f)
+            curveTo(10.2f, 15.2f, 8.8f, 13.8f, 8.8f, 12f)
+            curveTo(8.8f, 10.2f, 10.2f, 8.8f, 12f, 8.8f)
+            moveTo(12f, 3f); lineTo(12f, 5.5f)
+            moveTo(12f, 18.5f); lineTo(12f, 21f)
+            moveTo(3f, 12f); lineTo(5.5f, 12f)
+            moveTo(18.5f, 12f); lineTo(21f, 12f)
+            moveTo(5.6f, 5.6f); lineTo(7.4f, 7.4f)
+            moveTo(16.6f, 16.6f); lineTo(18.4f, 18.4f)
+            moveTo(18.4f, 5.6f); lineTo(16.6f, 7.4f)
+            moveTo(7.4f, 16.6f); lineTo(5.6f, 18.4f)
+        }
+    }
 }

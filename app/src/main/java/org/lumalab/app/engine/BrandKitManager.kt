@@ -19,7 +19,10 @@ data class BrandKitProfile(
     val accentColor: Int = 0xFF10B981.toInt(),
     val favoriteFontKeys: List<String> = emptyList(),
     val whatsappLink: String = "",
-    val websiteUrl: String = ""
+    val websiteUrl: String = "",
+    val phoneNumber: String = "",
+    val instagramHandle: String = "",
+    val injectIntoAi: Boolean = true
 )
 
 object BrandKitManager {
@@ -57,7 +60,10 @@ object BrandKitManager {
                     accentColor = o.optInt("accentColor", 0xFF10B981.toInt()),
                     favoriteFontKeys = fonts,
                     whatsappLink = o.optString("whatsappLink", ""),
-                    websiteUrl = o.optString("websiteUrl", "")
+                    websiteUrl = o.optString("websiteUrl", ""),
+                    phoneNumber = o.optString("phoneNumber", ""),
+                    instagramHandle = o.optString("instagramHandle", ""),
+                    injectIntoAi = o.optBoolean("injectIntoAi", true)
                 )
             }
         }.getOrDefault(emptyList())
@@ -101,6 +107,9 @@ object BrandKitManager {
                 put("fonts", JSONArray(p.favoriteFontKeys))
                 put("whatsappLink", p.whatsappLink)
                 put("websiteUrl", p.websiteUrl)
+                put("phoneNumber", p.phoneNumber)
+                put("instagramHandle", p.instagramHandle)
+                put("injectIntoAi", p.injectIntoAi)
             })
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_PROFILES, arr.toString()).apply()

@@ -35,30 +35,28 @@ data class GeminiAgentTurnResult(
 )
 
 /**
- * 2026 Gemini Client featuring:
- * - Android Keystore AES-GCM private key encryption
+ * Gemini Client featuring:
+ * - Android Keystore AES-GCM private key encryption (delegated to AiKeyStore)
  * - Live /v1beta/models connection diagnostics
  * - Multi-turn Function Calling (tools / function_declarations -> functionResponse, up to 6 turns)
- * - Resilient model fallback chain: gemini-4-hydrogen -> gemini-helium -> gemini-3.8-flash -> gemini-3.5-flash-lite
- * - Nano Banana native image generation & editing (gemini-nano-banana-3, gemini-nano-banana-2.1, gemini-3.1-flash-image, gemini-3-pro-image)
+ * - Verified Gemini v1beta model chain: gemini-2.5-flash -> gemini-2.0-flash -> gemini-2.5-pro (Paid)
+ * - Image generation & editing (gemini-nano-banana-3, gemini-2.5-flash-image)
  */
 object GeminiApiClient {
 
     const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-    const val DEFAULT_MODEL = "gemini-4-hydrogen"
+    const val DEFAULT_MODEL = "gemini-2.5-flash"
 
     val CHAT_AGENT_MODELS = listOf(
-        "gemini-4-hydrogen",
-        "gemini-helium",
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite"
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-2.5-pro"
     )
 
     val IMAGE_ENGINE_MODELS = listOf(
         "gemini-nano-banana-3",
-        "gemini-nano-banana-2.1",
-        "gemini-3.1-flash-image",
-        "gemini-3-pro-image"
+        "gemini-2.5-flash-image",
+        "gemini-2.0-flash-preview-image-generation"
     )
 
     private const val SECURE_PREFS = "lumalab_ai_secure_prefs"
@@ -85,35 +83,7 @@ object GeminiApiClient {
         }
     }.getOrNull()
 
-    fun saveGeminiApiKey(context: Context, rawKey: String) {
-        val trimmed = rawKey.trim()
-        val sp = context.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
-        val sk = getOrCreateSecretKey()
-        if (trimmed.isEmpty()) {
-            sp.edit().remove(KEY_CIPHER_ENTRY).remove(KEY_IV_ENTRY).remove("gemini_api_key_plain").apply()
-            context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).edit().remove("api_key_GEMINI").apply()
-            return
-        }
-        val encryptedOk = if (sk != null) {
-            runCatching {
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, sk)
-                val ct = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
-                val iv = cipher.iv
-                sp.edit()
-                    .putString(KEY_CIPHER_ENTRY, Base64.encodeToString(ct, Base64.NO_WRAP))
-                    .putString(KEY_IV_ENTRY, Base64.encodeToString(iv, Base64.NO_WRAP))
-                    .remove("gemini_api_key_plain")
-                    .apply()
-                true
-            }.getOrDefault(false)
-        } else false
-        if (!encryptedOk) {
-            sp.edit().putString("gemini_api_key_plain", trimmed).apply()
-        }
-    }
-
-    fun loadGeminiApiKey(context: Context): String {
+    internal fun loadLegacyKeyOnly(context: Context): String {
         val sp = context.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
         val ctStr = sp.getString(KEY_CIPHER_ENTRY, null)
         val ivStr = sp.getString(KEY_IV_ENTRY, null)
@@ -128,11 +98,15 @@ object GeminiApiClient {
         }
         val plain = sp.getString("gemini_api_key_plain", null)
         if (!plain.isNullOrBlank()) return plain
-        // Migrate legacy key silently if present
-        val legacy = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).getString("api_key_GEMINI", "")?.trim().orEmpty()
-        if (legacy.isNotBlank()) saveGeminiApiKey(context, legacy)
-        return legacy
+        return context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).getString("api_key_GEMINI", "")?.trim().orEmpty()
     }
+
+    fun saveGeminiApiKey(context: Context, rawKey: String) {
+        AiKeyStore.saveProviderKey(context, AiProvider.GEMINI, rawKey)
+    }
+
+    fun loadGeminiApiKey(context: Context): String =
+        AiKeyStore.loadProviderKey(context, AiProvider.GEMINI)
 
     suspend fun testConnectionAndModels(
         apiKey: String,

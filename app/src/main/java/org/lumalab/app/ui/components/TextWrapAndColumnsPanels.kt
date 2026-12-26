@@ -612,7 +612,7 @@ fun TextColumnsDrawerContent(
                     }
                 } else {
                     Text(
-                        text = if (isOverflowing) "Text overflows box. Tap + Link Box or red + badge." else "Tap + Link Box to flow text across boxes (1→2→3).",
+                        text = if (isOverflowing) "Text overflows box. Tap + Link Box to flow into another box." else "Tap + Link Box to flow text across boxes (1→2→3).",
                         color = Color(0xFF94A3B8),
                         fontSize = 10.sp
                     )

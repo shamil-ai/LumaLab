@@ -46,8 +46,8 @@ enum class AiProvider(
         needsKey = false
     ),
     GEMINI(
-        "Google Gemini", "FREE TIER", "gemini-4-hydrogen",
-        listOf("gemini-4-hydrogen", "gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"),
+        "Google Gemini", "FREE TIER", "gemini-2.5-flash",
+        listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro", "gemini-nano-banana-3", "gemini-2.5-flash-image"),
         "https://generativelanguage.googleapis.com/v1beta",
         "https://aistudio.google.com/apikey"
     ),
@@ -439,7 +439,8 @@ data class AiConfig(
     val effortLevel: String = "Medium",
     val bgProvider: BgRemoveProvider = BgRemoveProvider.REMOVE_BG,
     val bgApiKey: String = "",
-    val bgCustomUrl: String = ""
+    val bgCustomUrl: String = "",
+    val billingMode: AiBillingMode = AiBillingMode.FREE
 )
 
 
@@ -450,7 +451,7 @@ data class AiChatSession(
     val messages: List<AiChatMessage> = emptyList()
 )
 
-data class AiChatStep(val label: String, val durationSec: String)
+data class AiChatStep(val label: String, val durationSec: String, val done: Boolean = true)
 
 data class AiChatMessage(
     val id: String = UUID.randomUUID().toString().take(8),
@@ -462,7 +463,9 @@ data class AiChatMessage(
     val actionType: String? = null,
     val actionBitmapPath: String? = null,
     val actionTargetLayerId: String? = null,
-    val canUndoEdit: Boolean = false
+    val canUndoEdit: Boolean = false,
+    val telemetryBadge: String? = null,
+    val layoutOptionsJson: String? = null
 )
 
 sealed interface AiDesignAction {
@@ -543,7 +546,9 @@ data class AiCommandResult(
     val success: Boolean,
     val message: String,
     val actions: List<AiDesignAction> = emptyList(),
-    val stepSummary: String = "Updated design"
+    val stepSummary: String = "Updated design",
+    val telemetry: AiExecutionTelemetry? = null,
+    val rateLimitedFree: Boolean = false
 )
 
 object AiStudioEngine {
@@ -555,7 +560,7 @@ object AiStudioEngine {
         if (m.isBlank()) return prov.defaultModel
         return when {
             prov == AiProvider.OPENROUTER && m.equals("google/gemini-2.0-flash-exp:free", true) -> "openrouter/free"
-            prov == AiProvider.GEMINI && (m.contains("gemini-1.5", true) || m.contains("gemini-2.", true)) -> "gemini-4-hydrogen"
+            prov == AiProvider.GEMINI && (m.contains("hydrogen", true) || m.contains("helium", true)) -> "gemini-2.5-flash"
             else -> m
         }
     }
@@ -712,16 +717,18 @@ object AiStudioEngine {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val prov = runCatching { AiProvider.valueOf((sp.getString("provider", AiProvider.AUTO.name) ?: AiProvider.AUTO.name)) }.getOrDefault(AiProvider.AUTO)
         val bgProv = runCatching { BgRemoveProvider.valueOf((sp.getString("bg_provider", BgRemoveProvider.REMOVE_BG.name) ?: BgRemoveProvider.REMOVE_BG.name)) }.getOrDefault(BgRemoveProvider.REMOVE_BG)
+        val billingMode = AiRouter.loadBillingMode(context)
         return AiConfig(
             provider = prov,
-            apiKey = if (prov == AiProvider.GEMINI) GeminiApiClient.loadGeminiApiKey(context) else sp.getString("api_key_${prov.name}", "") ?: "",
+            apiKey = if (prov.needsKey) AiKeyStore.loadProviderKey(context, prov) else "",
             model = sanitizeSavedModel(prov, sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel),
             customBaseUrl = sp.getString("custom_url_${prov.name}", "") ?: "",
             autoFailover = sp.getBoolean("auto_failover", true),
             effortLevel = sp.getString("effort_level", "Medium") ?: "Medium",
             bgProvider = bgProv,
-            bgApiKey = sp.getString("bg_api_key_${bgProv.name}", "") ?: "",
-            bgCustomUrl = sp.getString("bg_custom_url", "") ?: ""
+            bgApiKey = AiKeyStore.loadBgProviderKey(context, bgProv),
+            bgCustomUrl = sp.getString("bg_custom_url", "") ?: "",
+            billingMode = billingMode
         )
     }
 
@@ -730,29 +737,25 @@ object AiStudioEngine {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return cur.copy(
             provider = prov,
-            apiKey = if (prov == AiProvider.GEMINI) GeminiApiClient.loadGeminiApiKey(context) else sp.getString("api_key_${prov.name}", "") ?: "",
+            apiKey = if (prov.needsKey) AiKeyStore.loadProviderKey(context, prov) else "",
             model = sanitizeSavedModel(prov, sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel),
             customBaseUrl = sp.getString("custom_url_${prov.name}", "") ?: ""
         )
     }
 
     fun saveConfig(context: Context, cfg: AiConfig) {
-        if (cfg.provider == AiProvider.GEMINI) {
-            GeminiApiClient.saveGeminiApiKey(context, cfg.apiKey)
+        AiRouter.saveBillingMode(context, cfg.billingMode)
+        if (cfg.provider != AiProvider.AUTO && cfg.provider != AiProvider.LOCAL && cfg.provider != AiProvider.POLLINATIONS) {
+            AiKeyStore.saveProviderKey(context, cfg.provider, cfg.apiKey)
         }
+        AiKeyStore.saveBgProviderKey(context, cfg.bgProvider, cfg.bgApiKey)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("provider", cfg.provider.name)
-            .apply {
-                if (cfg.provider != AiProvider.GEMINI) {
-                    putString("api_key_${cfg.provider.name}", cfg.apiKey.trim())
-                }
-            }
             .putString("model_${cfg.provider.name}", cfg.model.trim().ifBlank { cfg.provider.defaultModel })
             .putString("custom_url_${cfg.provider.name}", cfg.customBaseUrl.trim())
             .putBoolean("auto_failover", cfg.autoFailover)
             .putString("effort_level", cfg.effortLevel)
             .putString("bg_provider", cfg.bgProvider.name)
-            .putString("bg_api_key_${cfg.bgProvider.name}", cfg.bgApiKey.trim())
             .putString("bg_custom_url", cfg.bgCustomUrl.trim())
             .apply()
     }
@@ -931,14 +934,17 @@ object AiStudioEngine {
     private fun buildExecutionPlan(context: Context, primary: AiConfig): List<FallbackStep> {
         val plan = ArrayList<FallbackStep>()
         val seen = HashSet<String>()
+        val mode = primary.billingMode
         fun addStep(s: FallbackStep) {
+            // Strict Billing Guardrail: NEVER auto-switch Free mode to a Paid API
+            if (!AiRouter.isProviderAllowedInMode(s.provider, s.model, mode)) return
             val resolvedKey = if (s.apiKey.isNotBlank()) s.apiKey else loadConfigForProvider(context, s.provider).apiKey
             if (s.provider.needsKey && resolvedKey.isBlank()) return
             val sig = "${s.provider.name}:${s.model}:${resolvedKey.take(10)}"
             if (seen.add(sig)) plan.add(s.copy(apiKey = resolvedKey))
         }
 
-        // 1. Primary selected AI always goes FIRST (unless AUTO, which starts directly at user's chain)
+        // 1. Primary selected AI always goes FIRST (unless AUTO, which starts directly at user's mode-filtered chain)
         if (primary.provider != AiProvider.AUTO) {
             addStep(
                 FallbackStep(
@@ -951,20 +957,27 @@ object AiStudioEngine {
             )
         }
 
-        // 2. Append fallback chain ONLY when Auto Chain is selected (or user explicitly enabled autoFailover)
+        // 2. Append mode-isolated fallback chain ONLY when Auto Chain is selected (or autoFailover is enabled)
         if (primary.provider == AiProvider.AUTO || primary.autoFailover) {
             loadFallbackChain(context).forEach { addStep(it) }
             loadSavedSlots(context).forEach { slot ->
                 addStep(FallbackStep(label = slot.name, provider = slot.provider, model = slot.model, apiKey = slot.apiKey, baseUrl = slot.baseUrl))
             }
-            val cloudOrder = listOf(
-                AiProvider.GEMINI, AiProvider.GROQ, AiProvider.OPENROUTER,
-                AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.DEEPSEEK,
-                AiProvider.MISTRAL, AiProvider.TOGETHER, AiProvider.XAI, AiProvider.HUGGINGFACE, AiProvider.CUSTOM
-            )
+            val cloudOrder = if (mode == AiBillingMode.FREE) {
+                listOf(
+                    AiProvider.GEMINI, AiProvider.GROQ, AiProvider.OPENROUTER,
+                    AiProvider.MISTRAL, AiProvider.TOGETHER, AiProvider.HUGGINGFACE, AiProvider.CUSTOM
+                )
+            } else {
+                listOf(
+                    AiProvider.GEMINI, AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.OPENROUTER,
+                    AiProvider.GROQ, AiProvider.DEEPSEEK, AiProvider.MISTRAL, AiProvider.TOGETHER,
+                    AiProvider.XAI, AiProvider.HUGGINGFACE, AiProvider.CUSTOM
+                )
+            }
             for (p in cloudOrder) {
                 val c = loadConfigForProvider(context, p)
-                if (c.apiKey.isNotBlank()) {
+                if (!p.needsKey || c.apiKey.isNotBlank()) {
                     // Never allow an image-only FLUX model to hijack chat/vision commands in fallback chains
                     val safeModel = if (p == AiProvider.HUGGINGFACE && c.model.contains("FLUX", true)) p.defaultModel else c.model
                     addStep(FallbackStep(label = p.displayName, provider = p, model = safeModel, apiKey = c.apiKey, baseUrl = c.customBaseUrl.ifBlank { p.defaultBaseUrl }))
@@ -1289,11 +1302,33 @@ CRITICAL RULES:
                         }
                         val parsed = parseDesignJson(rawReply)
                         val tag = if (idx > 0) "Switched → ${step.label}" else "${step.label} • ${parsed.stepSummary}"
-                        return@withContext parsed.copy(stepSummary = tag)
+                        val inTokEst = (effectivePrompt.length / 4 + sysPrompt.length / 4).coerceAtLeast(32)
+                        val outTokEst = (rawReply.length / 4).coerceAtLeast(16)
+                        val desc = AiRouter.modelRegistry.firstOrNull { it.provider == step.provider && it.modelId == step.model }
+                        val estUsd = if (config.billingMode == AiBillingMode.FREE) 0.0 else {
+                            (inTokEst / 1000.0) * (desc?.estInputUsdPer1k ?: 0.0) + (outTokEst / 1000.0) * (desc?.estOutputUsdPer1k ?: 0.0)
+                        }
+                        return@withContext parsed.copy(
+                            stepSummary = tag,
+                            telemetry = AiExecutionTelemetry(
+                                fulfilledBy = step.provider.displayName,
+                                modelUsed = step.model,
+                                billingMode = config.billingMode,
+                                inputTokens = inTokEst,
+                                outputTokens = outTokEst,
+                                estimatedCostUsd = estUsd
+                            )
+                        )
                     } catch (ce: kotlinx.coroutines.CancellationException) {
                         throw ce
                     } catch (t: Throwable) {
-                        lastError = "${step.label}: ${t.message ?: "failed"}"
+                        val msg = t.message.orEmpty()
+                        val isRateLimit = msg.contains("429") || msg.contains("quota", ignoreCase = true) || msg.contains("rate limit", ignoreCase = true)
+                        lastError = if (isRateLimit && config.billingMode == AiBillingMode.FREE) {
+                            "${step.label} reached its Free tier rate limit/quota. Try another Free provider (Groq/OpenRouter/Mistral) or Local mode."
+                        } else {
+                            "${step.label}: ${msg.ifBlank { "failed" }}"
+                        }
                     }
                 }
             }
@@ -1482,17 +1517,163 @@ CRITICAL RULES:
         error(errors.take(2).joinToString(" | ").ifBlank { "${config.provider.displayName} request failed" })
     }
 
+    data class RawStructuredResponse(
+        val success: Boolean,
+        val rawText: String,
+        val telemetry: AiExecutionTelemetry,
+        val rateLimitedFree: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    fun bitmapToJpegB64(bmp: Bitmap, maxSide: Float = 640f, quality: Int = 82): String =
+        bitmapToBase64Jpeg(bmp, maxSide, quality)
+
+    suspend fun executeStructuredPrompt(
+        context: Context,
+        config: AiConfig,
+        systemPrompt: String,
+        userPrompt: String,
+        imageB64List: List<String> = emptyList(),
+        requireVision: Boolean = false
+    ): RawStructuredResponse = withContext(Dispatchers.IO) {
+        val primarySteps = buildExecutionPlan(context, config)
+        val filteredSteps = primarySteps.filter { step ->
+            step.provider != AiProvider.LOCAL &&
+                step.provider != AiProvider.POLLINATIONS &&
+                (!requireVision || AiRouter.modelRegistry.any { it.provider == step.provider && AiCapability.VISION in it.capabilities })
+        }.ifEmpty {
+            AiRouter.buildFreeOrPaidChatChain(
+                context = context,
+                mode = config.billingMode,
+                requireVision = requireVision,
+                customChain = loadFallbackChain(context)
+            ).filter { it.provider != AiProvider.LOCAL }
+        }
+
+        if (filteredSteps.isEmpty()) {
+            return@withContext RawStructuredResponse(
+                success = false,
+                rawText = "",
+                telemetry = AiExecutionTelemetry("Local", "deterministic", config.billingMode),
+                errorMessage = "No ${config.billingMode.label} cloud chat/vision provider configured."
+            )
+        }
+
+        var lastErr = "No provider responded"
+        var sawRateLimit = false
+        for (step in filteredSteps) {
+            if (!GitHubAutoUpdater.isNetworkAvailable(context)) {
+                lastErr = "Offline"
+                continue
+            }
+            try {
+                val stepCfg = config.copy(
+                    provider = step.provider,
+                    model = step.model,
+                    apiKey = step.apiKey,
+                    customBaseUrl = step.baseUrl
+                )
+                val firstImg = imageB64List.firstOrNull()
+                val rawReply = when (step.provider) {
+                    AiProvider.GEMINI -> {
+                        val base = stepCfg.customBaseUrl.ifBlank { AiProvider.GEMINI.defaultBaseUrl }.trimEnd('/')
+                        val userParts = JSONArray().apply {
+                            imageB64List.take(6).forEach { b64 ->
+                                put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64)))
+                            }
+                            put(JSONObject().put("text", userPrompt))
+                        }
+                        val bodyStr = JSONObject().apply {
+                            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", userParts)))
+                            put(
+                                "generationConfig",
+                                JSONObject().apply {
+                                    put("temperature", 0.2)
+                                    put("maxOutputTokens", 4096)
+                                    put("responseMimeType", "application/json")
+                                }
+                            )
+                        }.toString()
+                        val mdl = sanitizeSavedModel(AiProvider.GEMINI, step.model.ifBlank { AiProvider.GEMINI.defaultModel })
+                        val url = URL("$base/models/$mdl:generateContent?key=${step.apiKey.trim()}")
+                        val respJson = JSONObject(postJson(url, bodyStr, emptyMap()))
+                        val parts = respJson.optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts")
+                        val txt = buildString {
+                            if (parts != null) {
+                                for (pi in 0 until parts.length()) {
+                                    val po = parts.optJSONObject(pi) ?: continue
+                                    if (!po.optBoolean("thought", false)) append(po.optString("text", ""))
+                                }
+                            }
+                        }
+                        val usage = respJson.optJSONObject("usageMetadata")
+                        val inTok = usage?.optInt("promptTokenCount", 0) ?: (userPrompt.length / 4 + systemPrompt.length / 4)
+                        val outTok = usage?.optInt("candidatesTokenCount", 0) ?: (txt.length / 4)
+                        val desc = AiRouter.modelRegistry.firstOrNull { it.provider == AiProvider.GEMINI && it.modelId == mdl }
+                        val cost = if (config.billingMode == AiBillingMode.FREE) 0.0 else {
+                            (inTok / 1000.0) * (desc?.estInputUsdPer1k ?: 0.0) + (outTok / 1000.0) * (desc?.estOutputUsdPer1k ?: 0.0)
+                        }
+                        if (txt.isNotBlank()) {
+                            return@withContext RawStructuredResponse(
+                                success = true,
+                                rawText = txt,
+                                telemetry = AiExecutionTelemetry(step.provider.displayName, mdl, config.billingMode, inTok, outTok, cost)
+                            )
+                        }
+                        throw IllegalStateException("Empty Gemini JSON output")
+                    }
+                    AiProvider.CLAUDE -> callClaudeChat(stepCfg, systemPrompt, userPrompt, firstImg, emptyList())
+                    else -> callOpenAiCompatibleChat(stepCfg, systemPrompt, userPrompt, firstImg, emptyList())
+                }
+                val inTokEst = (userPrompt.length + systemPrompt.length) / 4
+                val outTokEst = rawReply.length / 4
+                val desc = AiRouter.modelRegistry.firstOrNull { it.provider == step.provider && it.modelId == step.model }
+                val cost = if (config.billingMode == AiBillingMode.FREE) 0.0 else {
+                    (inTokEst / 1000.0) * (desc?.estInputUsdPer1k ?: 0.0) + (outTokEst / 1000.0) * (desc?.estOutputUsdPer1k ?: 0.0)
+                }
+                if (rawReply.isNotBlank()) {
+                    return@withContext RawStructuredResponse(
+                        success = true,
+                        rawText = rawReply,
+                        telemetry = AiExecutionTelemetry(step.provider.displayName, step.model, config.billingMode, inTokEst, outTokEst, cost)
+                    )
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                if (msg.contains("429") || msg.contains("quota", ignoreCase = true) || msg.contains("rate limit", ignoreCase = true)) {
+                    sawRateLimit = true
+                }
+                lastErr = "${step.label}: ${msg.take(120)}"
+            }
+        }
+        val finalMsg = if (sawRateLimit && config.billingMode == AiBillingMode.FREE) {
+            "Free tier rate limit/quota reached ($lastErr). Try another Free provider (Groq / OpenRouter / Mistral) or Local mode."
+        } else lastErr
+        RawStructuredResponse(
+            success = false,
+            rawText = "",
+            telemetry = AiExecutionTelemetry("Fallback", "none", config.billingMode),
+            rateLimitedFree = sawRateLimit && config.billingMode == AiBillingMode.FREE,
+            errorMessage = finalMsg
+        )
+    }
+
     suspend fun generateAiImage(config: AiConfig, prompt: String, targetW: Int = 1024, targetH: Int = 1024): Result<Bitmap> = withContext(Dispatchers.IO) {
         runCatching {
+            val allowPaid = config.billingMode == AiBillingMode.PAID
             when {
-                config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank() -> {
+                allowPaid && config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank() -> {
                     GeminiApiClient.generateOrEditImageNative(
                         apiKey = config.apiKey,
                         prompt = prompt,
                         baseUrl = config.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
                     ).getOrThrow()
                 }
-                config.provider == AiProvider.OPENAI && config.apiKey.isNotBlank() -> {
+                allowPaid && config.provider == AiProvider.OPENAI && config.apiKey.isNotBlank() -> {
                     val url = URL("https://api.openai.com/v1/images/generations")
                     val body = JSONObject().apply {
                         put("model", "dall-e-3"); put("prompt", prompt); put("n", 1)

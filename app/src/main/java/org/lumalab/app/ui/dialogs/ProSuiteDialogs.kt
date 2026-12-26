@@ -23,6 +23,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -447,6 +449,9 @@ fun BrandKitDialog(
     var active by remember { mutableStateOf(BrandKitManager.getActiveProfile(ctx)) }
     var editName by remember(active.id) { mutableStateOf(active.brandName) }
     var editWa by remember(active.id) { mutableStateOf(active.whatsappLink) }
+    var editPhone by remember(active.id) { mutableStateOf(active.phoneNumber) }
+    var editIg by remember(active.id) { mutableStateOf(active.instagramHandle) }
+    var editInjectAi by remember(active.id) { mutableStateOf(active.injectIntoAi) }
 
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -518,6 +523,38 @@ fun BrandKitDialog(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF171B26))
                             .border(1.dp, Color(0xFF2C3244), RoundedCornerShape(8.dp)).padding(9.dp)
                     )
+                    Text("Phone Number (used in AI Posters)", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                    BasicTextField(
+                        value = editPhone,
+                        onValueChange = { editPhone = it },
+                        textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                        cursorBrush = SolidColor(LumaColors.AccentBlue),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF171B26))
+                            .border(1.dp, Color(0xFF2C3244), RoundedCornerShape(8.dp)).padding(9.dp)
+                    )
+                    Text("Instagram Handle (e.g. @brand)", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                    BasicTextField(
+                        value = editIg,
+                        onValueChange = { editIg = it },
+                        textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                        cursorBrush = SolidColor(LumaColors.AccentBlue),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF171B26))
+                            .border(1.dp, Color(0xFF2C3244), RoundedCornerShape(8.dp)).padding(9.dp)
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF181818))
+                            .border(1.dp, Color(0xFF2E2E2E), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Auto-inject into AI Design Agent", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Switch(
+                            checked = editInjectAi,
+                            onCheckedChange = { editInjectAi = it },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF404040))
+                        )
+                    }
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Brand Colors (Tap to Apply):", color = Color(0xFF94A3B8), fontSize = 10.5.sp)
@@ -541,7 +578,13 @@ fun BrandKitDialog(
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PixelLabFlatButton("Save Kit", true, Modifier.weight(1f)) {
-                            val updated = active.copy(brandName = editName.ifBlank { "Brand" }, whatsappLink = editWa)
+                            val updated = active.copy(
+                                brandName = editName.ifBlank { "Brand" },
+                                whatsappLink = editWa,
+                                phoneNumber = editPhone.trim(),
+                                instagramHandle = editIg.trim(),
+                                injectIntoAi = editInjectAi
+                            )
                             profiles = BrandKitManager.saveProfile(ctx, updated)
                             active = updated
                             Toast.makeText(ctx, "Brand Kit Saved!", Toast.LENGTH_SHORT).show()

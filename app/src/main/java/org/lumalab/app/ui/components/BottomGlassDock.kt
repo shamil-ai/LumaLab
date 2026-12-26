@@ -246,6 +246,9 @@ fun BottomGlassDock(
     val shapeStripState = rememberScrollState()
     val otherElementStripState = rememberScrollState()
     val groupStripState = rememberScrollState()
+    var showStickerDownloadsManager by remember { mutableStateOf(false) }
+    var showStickerAssetSettings by remember { mutableStateOf(false) }
+    var stickerNavRequest by remember { mutableStateOf<AssetNavigateRequest?>(null) }
     val bgStripState = rememberScrollState()
     val fxStripState = rememberScrollState()
 
@@ -477,7 +480,10 @@ fun BottomGlassDock(
                         onTogglePreviewMode = onTogglePreviewMode,
                         onUpdateGridConfig = onUpdateGridConfig,
                         onInsertColumnBreak = onInsertColumnBreak,
-                        onInsertBoxBreak = onInsertBoxBreak
+                        onInsertBoxBreak = onInsertBoxBreak,
+                        stickerNavRequest = stickerNavRequest,
+                        onOpenDownloadsManager = { showStickerDownloadsManager = true },
+                        onOpenAssetSettings = { showStickerAssetSettings = true }
                     )
                             }
                         }
@@ -504,6 +510,23 @@ fun BottomGlassDock(
                                 contentAlignment = Alignment.Center
                             ) {
                                 PixelLabIcon(R.drawable.pl_done, "Apply", Color.White, Modifier.size(18.dp))
+                            }
+                            if (ui.activeTool == ToolKey.STICKER_PICKER) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .background(if (showStickerDownloadsManager) Color(0xFF262626) else Color.Transparent)
+                                        .clickable(onClick = { showStickerDownloadsManager = true }),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    androidx.compose.material3.Icon(
+                                        imageVector = LumaLabIcons.Download,
+                                        contentDescription = "Downloads Manager",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                             }
                             if (ui.activeTool == ToolKey.BEZIER_EDITOR && selectedLayer is BezierLayer) {
                                 Box(
@@ -638,6 +661,30 @@ fun BottomGlassDock(
                 onSelectTab = onSelectTab
             )
         }
+    }
+
+    if (showStickerDownloadsManager) {
+        DownloadedAssetsManagerDialog(
+            onNavigateToFolder = { catId, segs ->
+                stickerNavRequest = AssetNavigateRequest(catId, segs)
+                showStickerDownloadsManager = false
+            },
+            onOpenSettings = {
+                showStickerDownloadsManager = false
+                showStickerAssetSettings = true
+            },
+            onDismiss = { showStickerDownloadsManager = false }
+        )
+    }
+
+    if (showStickerAssetSettings) {
+        AssetCacheSettingsDialog(
+            onOpenDownloadsManager = {
+                showStickerAssetSettings = false
+                showStickerDownloadsManager = true
+            },
+            onDismiss = { showStickerAssetSettings = false }
+        )
     }
 }
 
@@ -2332,6 +2379,9 @@ private fun ToolParameterContent(
     onUpdateGridConfig: ((GridConfig) -> GridConfig) -> Unit = {},
     onInsertColumnBreak: () -> Unit = {},
     onInsertBoxBreak: () -> Unit = {},
+    stickerNavRequest: AssetNavigateRequest? = null,
+    onOpenDownloadsManager: (() -> Unit)? = null,
+    onOpenAssetSettings: (() -> Unit)? = null,
 ) {
     val selected = project.selectedLayer
     val textLayer = selected as? TextLayer
@@ -3188,7 +3238,10 @@ private fun ToolParameterContent(
                 selectedImagePath = (project.selectedLayer as? ImageLayer)?.imagePath,
                 selectedImageName = (project.selectedLayer as? ImageLayer)?.name,
                 onPickCustomSticker = onAddCustomSticker,
-                onPickDesignerIcon = onPickDesignerIcon
+                onPickDesignerIcon = onPickDesignerIcon,
+                externalNavigateRequest = stickerNavRequest,
+                onOpenDownloadsManager = onOpenDownloadsManager,
+                onOpenAssetSettings = onOpenAssetSettings
             )
         }
         ToolKey.BEZIER_EDITOR -> if (selected is BezierLayer) {
@@ -3984,7 +4037,10 @@ private fun StickerEmojiDrawerContent(
     selectedImagePath: String? = null,
     selectedImageName: String? = null,
     onPickCustomSticker: (String, String) -> Unit = { _, _ -> },
-    onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {}
+    onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit = {},
+    externalNavigateRequest: AssetNavigateRequest? = null,
+    onOpenDownloadsManager: (() -> Unit)? = null,
+    onOpenAssetSettings: (() -> Unit)? = null
 ) {
     var expandedFullSheet by remember { mutableStateOf(false) }
     AssetLibraryBrowserBody(
@@ -3998,7 +4054,10 @@ private fun StickerEmojiDrawerContent(
         onPickCustomSticker = onPickCustomSticker,
         onPickDesignerIcon = onPickDesignerIcon,
         compactMode = true,
-        onRequestExpandFull = { expandedFullSheet = true }
+        onRequestExpandFull = { expandedFullSheet = true },
+        externalNavigateRequest = externalNavigateRequest,
+        onOpenDownloadsManager = onOpenDownloadsManager,
+        onOpenAssetSettings = onOpenAssetSettings
     )
     if (expandedFullSheet) {
         StickerEmojiBrowserDialog(
@@ -4017,7 +4076,10 @@ private fun StickerEmojiDrawerContent(
                 onPickDesignerIcon(it)
                 expandedFullSheet = false
             },
-            initialFraction = 0.96f
+            initialFraction = 0.96f,
+            externalNavigateRequest = externalNavigateRequest,
+            onOpenDownloadsManager = onOpenDownloadsManager,
+            onOpenAssetSettings = onOpenAssetSettings
         )
     }
 }

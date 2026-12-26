@@ -745,7 +745,7 @@ fun LumaLabScreen(
     var downloadedApkFile by remember { mutableStateOf<java.io.File?>(null) }
     var pendingInstallPermission by remember { mutableStateOf(false) }
     var updateCheckInFlight by remember { mutableStateOf(false) }
-    var autoCheckUpdatesEnabled by remember { mutableStateOf(GitHubAutoUpdater.isAutoCheckEnabled(context)) }
+    var autoCheckUpdatesEnabled by remember { mutableStateOf(true) }
     var updateCheckStatusText by remember {
         mutableStateOf(
             if (GitHubAutoUpdater.isNetworkAvailable(context)) {
@@ -811,7 +811,9 @@ fun LumaLabScreen(
     fun toggleAutoCheckUpdates() {
         val next = !autoCheckUpdatesEnabled
         autoCheckUpdatesEnabled = next
-        GitHubAutoUpdater.setAutoCheckEnabled(context, next)
+        scope.launch(Dispatchers.IO) {
+            GitHubAutoUpdater.setAutoCheckEnabled(context, next)
+        }
         vm.showMessage(if (next) "Auto-Check Updates ON" else "Auto-Check Updates OFF")
         if (next && GitHubAutoUpdater.isNetworkAvailable(context)) {
             val now = System.currentTimeMillis()
@@ -831,10 +833,15 @@ fun LumaLabScreen(
             )
         )
         updateDownloadJob = scope.launch {
+            var lastUiPushMs = 0L
             val res = GitHubAutoUpdater.downloadUpdateApk(context, update) { progress ->
-                scope.launch(Dispatchers.Main) {
-                    if (updateDialogMode is UpdateDialogMode.Downloading) {
-                        updateDialogMode = UpdateDialogMode.Downloading(progress)
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastUiPushMs >= 65L || (progress.totalBytes > 0L && progress.downloadedBytes >= progress.totalBytes)) {
+                    lastUiPushMs = now
+                    scope.launch(Dispatchers.Main.immediate) {
+                        if (updateDialogMode is UpdateDialogMode.Downloading) {
+                            updateDialogMode = UpdateDialogMode.Downloading(progress)
+                        }
                     }
                 }
             }
@@ -860,8 +867,10 @@ fun LumaLabScreen(
     }
 
     LaunchedEffect(Unit) {
+        val enabled = withContext(Dispatchers.IO) { GitHubAutoUpdater.isAutoCheckEnabled(context) }
+        autoCheckUpdatesEnabled = enabled
         if (GitHubAutoUpdater.isNetworkAvailable(context)) {
-            if (autoCheckUpdatesEnabled) {
+            if (enabled) {
                 runUpdateCheck(manual = false)
             }
         } else {
@@ -1652,39 +1661,14 @@ private fun LumaLabProjectAndAiDialogs(
     }
 
     if (isSplashFinished && ui.showRecoverSessionDialog) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { vm.dismissRecoverSessionDialog(discardAutosave = false) },
-            properties = androidx.compose.ui.window.DialogProperties(
-                dismissOnBackPress = false,
-                dismissOnClickOutside = false
-            ),
-            containerColor = androidx.compose.ui.graphics.Color(0xFF1A1A1E),
-            title = {
-                androidx.compose.material3.Text(
-                    text = "Confirmation",
-                    color = androidx.compose.ui.graphics.Color.White
-                )
-            },
-            text = {
-                androidx.compose.material3.Text(
-                    text = "Would you like to recover your last session?",
-                    color = androidx.compose.ui.graphics.Color(0xFFD6DAE2)
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    vm.recoverAutosave()
-                }) {
-                    androidx.compose.material3.Text("OK", color = androidx.compose.ui.graphics.Color.White)
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    vm.dismissRecoverSessionDialog(discardAutosave = true)
-                }) {
-                    androidx.compose.material3.Text("CANCEL", color = androidx.compose.ui.graphics.Color(0xFF9E9E9E))
-                }
-            }
+        BackConfirmAlertDialog(
+            title = "Confirmation :",
+            message = "An autosave of your last session is available. Do you want to recover it ?",
+            confirmLabel = "OK",
+            cancelLabel = "CANCEL",
+            dismissOnBackPress = false,
+            onDismissCancel = { vm.dismissRecoverSessionDialog(discardAutosave = true) },
+            onConfirmBack = { vm.recoverAutosave() }
         )
     }
     if (ui.showAiStudioDialog) {
@@ -1695,6 +1679,11 @@ private fun LumaLabProjectAndAiDialogs(
             selectedLayer = project.selectedLayer,
             onDismiss = { vm.setDialogFlags(showAiStudioDialog = false) },
             onRunDesignPrompt = { p, cfg, img, fromSel -> vm.runAiDesignCommand(p, cfg, img, fromSel) },
+            onRunAiChipCommand = { p, cfg, chip, refs, ar, vars, threeLayouts ->
+                vm.runAiChipCommand(p, cfg, chip, refs, ar, vars, threeLayouts)
+            },
+            onApplyLayoutBlueprint = { json, refs -> vm.applyAiLayoutBlueprint(json, refs) },
+            onMagicResize = { nw, nh -> vm.applyMagicResize(nw, nh) },
             onGenerateImage = { p, cfg -> vm.generateAiImageLayer(p, cfg) },
             onRemoveBgApi = { cfg -> vm.removeSelectedBgWithApi(cfg) },
             onApplyBlur = { r -> vm.blurSelectedImageForAi(r) },
@@ -2401,6 +2390,7 @@ private fun LumaCanvasWorkspaceHost(
         onTwoFingerUndo = onTwoFingerUndoCb,
         onClickOverflowBadge = onClickOverflowBadgeCb,
         onUpdateWrapEdgePoints = onUpdateWrapEdgePointsCb,
+        isStartupLoading = !ui.isStartupReady,
         modifier = Modifier.fillMaxSize()
     )
 }

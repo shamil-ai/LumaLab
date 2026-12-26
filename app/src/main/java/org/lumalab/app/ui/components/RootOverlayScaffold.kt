@@ -1,27 +1,36 @@
 package org.lumalab.app.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 
@@ -74,8 +83,8 @@ fun RootOverlayHost(content: @Composable () -> Unit) {
 }
 
 /**
- * Reusable English dark confirmation AlertDialog shown whenever system Back is pressed
- * inside any tool, dialog, overlay, or on the main editor canvas.
+ * PixelLab-style dark confirmation dialog card (#121212, 1dp dark-grey border, 5dp corner radius,
+ * bold warm amber/yellow "Confirmation :" title, crisp white message, uppercase right-aligned actions).
  */
 @Composable
 fun BackConfirmAlertDialog(
@@ -83,51 +92,77 @@ fun BackConfirmAlertDialog(
     message: String = "Are you sure you want to go back? Unsaved changes will be lost.",
     confirmLabel: String = "GO BACK",
     cancelLabel: String = "CANCEL",
+    dismissOnBackPress: Boolean = true,
     onDismissCancel: () -> Unit,
     onConfirmBack: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismissCancel,
+    Dialog(
+        onDismissRequest = { if (dismissOnBackPress) onDismissCancel() },
         properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false
-        ),
-        containerColor = Color(0xFF1A1A1E),
-        titleContentColor = Color.White,
-        textContentColor = Color(0xFFD6DAE2),
-        title = {
-            Text(
-                text = title,
-                color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Text(
-                text = message,
-                color = Color(0xFFD6DAE2),
-                fontSize = 13.5.sp
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirmBack) {
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 280.dp, max = 420.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0xFF121212))
+                    .border(1.dp, Color(0xFF333333), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
-                    text = confirmLabel,
-                    color = Color(0xFFEF4444),
+                    text = title,
+                    color = Color(0xFFFBBF24),
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismissCancel) {
                 Text(
-                    text = cancelLabel,
-                    color = Color(0xFF94A3B8)
+                    text = message,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = cancelLabel.uppercase(),
+                        color = Color(0xFFD1D5DB),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onDismissCancel)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                    Text(
+                        text = confirmLabel.uppercase(),
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onConfirmBack)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
             }
         }
-    )
+    }
 }
 
 @Composable
