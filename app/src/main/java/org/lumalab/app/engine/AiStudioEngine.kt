@@ -186,9 +186,9 @@ object LocalAiManager {
         LocalAiModelOption(
             id = "qwen2.5-7b-local",
             name = "Qwen 2.5 7B (Flagship Studio)",
-            sizeLabel = "~4.7 GB",
-            fileName = "qwen2.5-7b-instruct-q4_k_m.gguf",
-            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/main/qwen2.5-7b-instruct-q4_k_m.gguf"
+            sizeLabel = "~4.36 GB",
+            fileName = "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
         )
     )
 
@@ -239,6 +239,38 @@ object LocalAiManager {
         val f = getModelFile(ctx, opt); return !f.exists() || f.delete()
     }
 
+    private fun openFollowingRedirects(
+        startUrl: String,
+        method: String,
+        rangeHeader: String? = null
+    ): Pair<HttpURLConnection, String> {
+        var currentUrl = startUrl
+        var redirects = 0
+        while (true) {
+            val urlObj = URL(currentUrl)
+            val conn = (urlObj.openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                instanceFollowRedirects = false
+                connectTimeout = 20_000
+                readTimeout = if (method == "HEAD") 20_000 else 45_000
+                setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
+                if (!rangeHeader.isNullOrBlank()) {
+                    setRequestProperty("Range", rangeHeader)
+                }
+            }
+            val code = conn.responseCode
+            if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && redirects < 10) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) error("Redirect HTTP $code missing Location")
+                currentUrl = URL(urlObj, loc).toString()
+                redirects++
+            } else {
+                return conn to currentUrl
+            }
+        }
+    }
+
     suspend fun downloadModel(
         ctx: Context,
         opt: LocalAiModelOption,
@@ -248,54 +280,44 @@ object LocalAiManager {
             val target = getModelFile(ctx, opt)
             val tmp = File(target.parentFile, "${target.name}.part")
 
-            // Resolve final CDN URL after redirects (HuggingFace -> XetHub/CloudFront CDN)
+            // Resolve final CDN URL after cross-host redirects (HuggingFace -> XetHub/CloudFront CDN)
             var finalUrl = opt.downloadUrl
             var total = -1L
             var supportsRange = false
-            var redirects = 0
-            while (redirects < 8) {
-                val headConn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "HEAD"
-                    instanceFollowRedirects = false
-                    connectTimeout = 20000
-                    readTimeout = 20000
-                    setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
-                }
+            val (headConn, headResolved) = openFollowingRedirects(opt.downloadUrl, "HEAD")
+            try {
+                finalUrl = headResolved
                 val code = headConn.responseCode
-                if (code in 301..308) {
-                    val loc = headConn.getHeaderField("Location")
-                    headConn.disconnect()
-                    if (loc.isNullOrBlank()) break
-                    finalUrl = if (loc.startsWith("http")) loc else URL(URL(finalUrl), loc).toString()
-                    redirects++
-                } else {
+                if (code in 200..299) {
                     total = headConn.contentLengthLong
                     val acceptRanges = headConn.getHeaderField("Accept-Ranges") ?: ""
                     supportsRange = acceptRanges.contains("bytes", ignoreCase = true)
-                    headConn.disconnect()
-                    break
+                } else if (code == 401 || code == 403 || code == 404) {
+                    error("HTTP $code: ${headConn.responseMessage ?: "Model URL unreachable"}")
                 }
+            } finally {
+                headConn.disconnect()
             }
 
             // Fallback probe with Range: bytes=0-0 if HEAD didn't give length
             if (total <= 0L) {
-                val probe = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    instanceFollowRedirects = true
-                    connectTimeout = 20000
-                    readTimeout = 20000
-                    setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
-                    setRequestProperty("Range", "bytes=0-0")
+                val (probe, probeResolved) = openFollowingRedirects(finalUrl, "GET", "bytes=0-0")
+                try {
+                    finalUrl = probeResolved
+                    val pCode = probe.responseCode
+                    val cr = probe.getHeaderField("Content-Range") ?: ""
+                    if (pCode == 206 && cr.contains("/")) {
+                        total = cr.substringAfterLast('/').toLongOrNull() ?: -1L
+                        supportsRange = true
+                    } else if (pCode in 200..299) {
+                        total = probe.contentLengthLong
+                        supportsRange = (probe.getHeaderField("Accept-Ranges") ?: "").contains("bytes", ignoreCase = true)
+                    } else if (pCode >= 400 && pCode != 416) {
+                        error("HTTP $pCode: ${probe.responseMessage ?: "Probe failed"}")
+                    }
+                } finally {
+                    probe.disconnect()
                 }
-                val pCode = probe.responseCode
-                val cr = probe.getHeaderField("Content-Range") ?: ""
-                if (pCode == 206 && cr.contains("/")) {
-                    total = cr.substringAfterLast('/').toLongOrNull() ?: -1L
-                    supportsRange = true
-                } else if (pCode in 200..299) {
-                    total = probe.contentLengthLong
-                }
-                probe.disconnect()
             }
 
             val startTime = System.currentTimeMillis()
@@ -340,17 +362,11 @@ object LocalAiManager {
                                 attempt++
                                 var conn: HttpURLConnection? = null
                                 try {
-                                    conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
-                                        instanceFollowRedirects = true
-                                        connectTimeout = 20000
-                                        readTimeout = 45000
-                                        setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
-                                        setRequestProperty("Range", "bytes=$cursor-$rangeEnd")
-                                    }
+                                    conn = openFollowingRedirects(finalUrl, "GET", "bytes=$cursor-$rangeEnd").first
                                     val code = conn.responseCode
                                     val validRange = code == 206 || (code == 200 && cursor == 0L)
                                     if (!validRange) {
-                                        error("Chunk HTTP $code")
+                                        error("Chunk HTTP $code: ${conn.responseMessage ?: "Range request failed"}")
                                     }
                                     RandomAccessFile(tmp, "rw").use { raf ->
                                         raf.seek(cursor)
@@ -379,28 +395,50 @@ object LocalAiManager {
                     }.awaitAll()
                 }
             } else {
-                // Single high-buffer stream fallback
-                val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
-                    connectTimeout = 25000
-                    readTimeout = 60000
-                    setRequestProperty("User-Agent", "LumaLab-Turbo/2.0")
+                // Single high-buffer stream fallback (with explicit redirect handling & Range resume)
+                var existing = if (tmp.exists() && supportsRange && tmp.length() > 0L && (total <= 0L || tmp.length() < total)) {
+                    tmp.length()
+                } else {
+                    if (tmp.exists()) tmp.delete()
+                    0L
                 }
-                val code = conn.responseCode
-                if (code !in 200..299) { conn.disconnect(); error("Download HTTP $code") }
-                if (total <= 0L) total = conn.contentLengthLong
-                conn.inputStream.use { ins ->
-                    FileOutputStream(tmp).use { fos ->
-                        val buf = ByteArray(262144)
-                        var n: Int
-                        while (ins.read(buf).also { n = it } != -1) {
-                            fos.write(buf, 0, n)
-                            downloadedAtomic.addAndGet(n.toLong())
-                            emitProgress(false)
+                var conn = openFollowingRedirects(finalUrl, "GET", if (existing > 0L) "bytes=$existing-" else null).first
+                try {
+                    var code = conn.responseCode
+                    if (code == 416 && existing > 0L) {
+                        conn.disconnect()
+                        tmp.delete()
+                        existing = 0L
+                        conn = openFollowingRedirects(finalUrl, "GET", null).first
+                        code = conn.responseCode
+                    }
+                    if (code !in 200..299 && code != 206) {
+                        error("HTTP $code: ${conn.responseMessage ?: "Download failed"}")
+                    }
+                    val appending = (code == 206 && existing > 0L)
+                    if (!appending && existing > 0L && tmp.exists()) {
+                        tmp.delete()
+                        existing = 0L
+                    }
+                    if (appending) downloadedAtomic.set(existing)
+                    if (total <= 0L) {
+                        val rem = conn.contentLengthLong
+                        if (rem > 0L) total = if (appending) existing + rem else rem
+                    }
+                    conn.inputStream.use { ins ->
+                        FileOutputStream(tmp, appending).use { fos ->
+                            val buf = ByteArray(262144)
+                            var n: Int
+                            while (ins.read(buf).also { n = it } != -1) {
+                                fos.write(buf, 0, n)
+                                downloadedAtomic.addAndGet(n.toLong())
+                                emitProgress(false)
+                            }
                         }
                     }
+                } finally {
+                    conn.disconnect()
                 }
-                conn.disconnect()
             }
 
             if (target.exists()) target.delete()

@@ -2532,7 +2532,9 @@ object CanvasRenderer {
                         flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
                     }
                     canvas.drawBitmap(bmp, null, dst, p)
-                } else if (bg.imagePath.contains("new_project_cover", ignoreCase = true)) {
+                } else if (bg.imagePath.contains("new_project_cover", ignoreCase = true) ||
+                    (!bg.imagePath.startsWith(BitmapUtils.ASSET_PREFIX) && !java.io.File(bg.imagePath).exists())
+                ) {
                     canvas.drawColor(0xFFFFFFFF.toInt())
                 } else {
                     canvas.drawColor(0xFF161616.toInt())

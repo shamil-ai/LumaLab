@@ -752,13 +752,19 @@ object BundledAssetManager {
         val imgSrcPath = bgPhotoSrc?.optString("imgSrcPath", "") ?: ""
         val imgSourceType = bgPhotoSrc?.optString("imgSrcSourceType", "") ?: ""
 
+        val rawBgCol = json.optInt("bgColor", 0xFFFFFFFF.toInt())
+        val safeBgCol = when {
+            rawBgCol == 0 -> 0xFFFFFFFF.toInt()
+            (rawBgCol ushr 24) == 0 -> rawBgCol or 0xFF000000.toInt()
+            else -> rawBgCol
+        }
         val bg: CanvasBackground = when {
             bgType == 4 && imgSourceType == "assets" && imgSrcPath.isNotBlank() -> {
                 val resolvedAsset = resolveBundledAssetImagePath(context, imgSrcPath)
                 if (resolvedAsset != null) {
                     CanvasBackground.Image(applyPlabCropToPermanentFile(context, resolvedAsset, bgPhotoCrop))
                 } else {
-                    CanvasBackground.SolidColor(json.optInt("bgColor", 0xFF101522.toInt()))
+                    CanvasBackground.SolidColor(safeBgCol)
                 }
             }
             bgType == 4 && imgSrcPath.isNotBlank() -> {
@@ -766,15 +772,15 @@ object BundledAssetManager {
                 if (resolved != null) {
                     CanvasBackground.Image(applyPlabCropToPermanentFile(context, resolved.absolutePath, bgPhotoCrop))
                 } else {
-                    CanvasBackground.SolidColor(json.optInt("bgColor", 0xFF101522.toInt()))
+                    CanvasBackground.SolidColor(safeBgCol)
                 }
             }
             bgType == 3 -> {
                 val g = parsePlabGradientV2(json.optString("bgGradientV2"))
-                if (g != null) CanvasBackground.Gradient(g) else CanvasBackground.SolidColor(0xFF101522.toInt())
+                if (g != null) CanvasBackground.Gradient(g) else CanvasBackground.SolidColor(safeBgCol)
             }
             bgType == 2 -> CanvasBackground.Transparent
-            else -> CanvasBackground.SolidColor(json.optInt("bgColor", 0xFF101522.toInt()))
+            else -> CanvasBackground.SolidColor(safeBgCol)
         }
 
         val effects = GlobalEffects(

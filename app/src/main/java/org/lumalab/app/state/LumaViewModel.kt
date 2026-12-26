@@ -2755,7 +2755,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSelectedText(recordHistory: Boolean = true, updater: (TextLayer) -> TextLayer) {
         updateSelectedLayer(recordHistory) { l ->
             if (l is TextLayer) {
-                val next = updater(l)
+                val rawNext = updater(l)
+                val next = if (rawNext.flowGroupId.isNullOrBlank() && !rawNext.wrapInEnabled) {
+                    rawNext.copy(areaHeight = 0f)
+                } else rawNext
                 if (next.flowGroupId.isNullOrBlank() && next.areaHeight <= 0f) {
                     next.copy(height = CanvasRenderer.measureTextLayerHeight(next))
                 } else next
@@ -6797,7 +6800,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
                     val outFile = withContext(Dispatchers.IO) {
-                        val f = File(ctx.cacheDir, "ai_4k_${System.currentTimeMillis()}.png")
+                        val upDir = File(ctx.filesDir, "ai_upscale").apply { mkdirs() }
+                        val f = File(upDir, "ai_4k_${System.currentTimeMillis()}.png")
                         java.io.FileOutputStream(f).use { outBmp.compress(Bitmap.CompressFormat.PNG, 95, it) }
                         f
                     }

@@ -34,7 +34,9 @@ object ProjectSerializer {
         val baseName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "LumaLab_Project" }
         val fileName = if (baseName.endsWith(EXT)) baseName else "$baseName$EXT"
         val outFile = File(dir, fileName)
-        writeTextAtomic(outFile, toJson(synced).toString(2))
+        val assetsSubDir = File(File(context.filesDir, "project_assets"), synced.projectId.ifBlank { baseName }).apply { mkdirs() }
+        val bundled = bundleProjectMediaIntoDir(context, synced, assetsSubDir, "project_assets/${assetsSubDir.name}")
+        writeTextAtomic(outFile, toJson(bundled).toString(2))
         renderProjectThumb(synced, File(dir, "${outFile.nameWithoutExtension}.thumb.png"))
         MyProjectsRepository.upsertSavedProjectInMemory(context, fileName, synced, System.currentTimeMillis())
         return fileName
@@ -63,51 +65,274 @@ object ProjectSerializer {
         }.getOrNull()
     }
 
-    internal fun normalizeLegacyMediaPath(raw: String, baseDir: File? = null): String {
-        val trimmed = raw.trim()
+    internal fun resolveMediaPathMultiStrategy(
+        context: Context,
+        rawPath: String,
+        extraSearchDirs: List<File> = emptyList()
+    ): String {
+        val trimmed = rawPath.trim()
         if (trimmed.isEmpty()) return ""
         if (trimmed.startsWith(BitmapUtils.ASSET_PREFIX)) return trimmed
-        if (trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
-            val fPath = if (trimmed.startsWith("file://")) android.net.Uri.parse(trimmed).path else null
-            if (!fPath.isNullOrBlank() && File(fPath).exists()) return fPath
-            return trimmed
-        }
         decodeLegacyBitmapStringToFile(trimmed)?.let { return it }
 
-        val direct = File(trimmed)
-        if (direct.exists() && direct.isFile) return direct.absolutePath
+        val withoutFileScheme = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            runCatching { Uri.parse(trimmed).path }.getOrNull() ?: trimmed.removePrefix("file://")
+        } else trimmed
 
-        if (baseDir != null) {
-            val rel = File(baseDir, trimmed)
-            if (rel.exists() && rel.isFile) return rel.absolutePath
-        }
-
-        PixelLabStorage.resolvePixelLabResourceFile(trimmed, baseDir)?.let { return it.absolutePath }
-
+        // Direct path check (plus /sdcard/ remap)
         val sdMapped = when {
-            trimmed.startsWith("/sdcard/") -> "/storage/emulated/0/" + trimmed.removePrefix("/sdcard/")
-            trimmed.startsWith("sdcard/") -> "/storage/emulated/0/" + trimmed.removePrefix("sdcard/")
-            else -> null
+            withoutFileScheme.startsWith("/sdcard/") -> "/storage/emulated/0/" + withoutFileScheme.removePrefix("/sdcard/")
+            withoutFileScheme.startsWith("sdcard/") -> "/storage/emulated/0/" + withoutFileScheme.removePrefix("sdcard/")
+            else -> withoutFileScheme
         }
-        if (sdMapped != null) {
-            val f = File(sdMapped)
-            if (f.exists() && f.isFile) return f.absolutePath
+        for (cand in listOf(withoutFileScheme, sdMapped)) {
+            val f = File(cand)
+            if (f.exists() && f.isFile && f.length() > 0L) return f.absolutePath
         }
 
-        val ctx = runCatching { org.lumalab.app.LumaLabApplication.instance }.getOrNull()
-        if (ctx != null) {
-            val fileName = trimmed.substringAfterLast('/').substringAfterLast('\\')
-            val internalCandidates = listOfNotNull(
-                File(ctx.filesDir, trimmed),
-                if (fileName.isNotBlank()) File(File(ctx.filesDir, "images"), fileName) else null,
-                if (fileName.isNotBlank()) File(File(ctx.filesDir, "custom_stickers"), fileName) else null,
-                if (trimmed.contains("stickers/")) File(ctx.filesDir, "stickers/" + trimmed.substringAfter("stickers/")) else null
-            )
-            for (cand in internalCandidates) {
-                if (cand.exists() && cand.isFile) return cand.absolutePath
+        val cleanNoQuery = withoutFileScheme.substringBefore('?').substringBefore('#')
+        val baseName = cleanNoQuery.substringAfterLast('/').substringAfterLast('\\')
+            .takeIf { it.isNotBlank() && !it.equals("null", true) }
+            .orEmpty()
+        val plabId = plabResId(cleanNoQuery)
+        val plabIdRaw = plabResId(trimmed)
+
+        // Check project/preset-local folders first (relative path, assets/, res/, and plabResId)
+        for (dir in extraSearchDirs) {
+            if (!dir.exists() || !dir.isDirectory) continue
+            val relCand = File(dir, cleanNoQuery.removePrefix("./").trimStart('/'))
+            if (relCand.exists() && relCand.isFile && relCand.length() > 0L) return relCand.absolutePath
+
+            val subDirs = listOf(dir, File(dir, "assets"), File(dir, "res"))
+            for (sub in subDirs) {
+                if (!sub.exists() || !sub.isDirectory) continue
+                if (baseName.isNotEmpty()) {
+                    val byBase = File(sub, baseName)
+                    if (byBase.exists() && byBase.isFile && byBase.length() > 0L) return byBase.absolutePath
+                }
+                for (id in listOf(plabId, plabIdRaw)) {
+                    val byPlab = File(sub, id)
+                    if (byPlab.exists() && byPlab.isFile && byPlab.length() > 0L) return byPlab.absolutePath
+                }
+            }
+        }
+
+        PixelLabStorage.resolvePixelLabResourceFile(cleanNoQuery, extraSearchDirs.firstOrNull())?.let {
+            if (it.exists() && it.isFile && it.length() > 0L) return it.absolutePath
+        }
+
+        // If content:// URI, try reading via ContentResolver and persisting into filesDir/images/
+        if (trimmed.startsWith("content://", ignoreCase = true)) {
+            val recovered = runCatching {
+                val uri = Uri.parse(trimmed)
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null && bytes.size > 32) {
+                    val md = java.security.MessageDigest.getInstance("MD5").digest(bytes)
+                    val hash = md.joinToString("") { "%02x".format(it) }.take(16)
+                    val ext = PixelLabStorage.detectResourceExtension(bytes).ifBlank { "png" }
+                    val outDir = File(context.filesDir, "images").apply { mkdirs() }
+                    val outFile = File(outDir, "recovered_$hash.$ext")
+                    if (!outFile.exists() || outFile.length() == 0L) outFile.writeBytes(bytes)
+                    outFile.absolutePath
+                } else null
+            }.getOrNull()
+            if (recovered != null) return recovered
+        }
+
+        // Search app persistent directories + cacheDir by relative path and basename
+        val appDirs = listOf(
+            File(context.filesDir, "projects"),
+            File(context.filesDir, "project_assets"),
+            File(context.filesDir, "images"),
+            File(context.filesDir, "stickers"),
+            File(context.filesDir, "custom_stickers"),
+            File(context.filesDir, "ai_upscale"),
+            context.cacheDir
+        )
+        val relFile = File(context.filesDir, cleanNoQuery.trimStart('/'))
+        if (relFile.exists() && relFile.isFile && relFile.length() > 0L) return relFile.absolutePath
+
+        if (baseName.isNotEmpty() && !baseName.equals("empty", true)) {
+            val decodedUriTail = runCatching { Uri.decode(baseName).substringAfterLast('/') }.getOrDefault(baseName)
+            val namesToTry = listOf(baseName, decodedUriTail).distinct()
+            for (d in appDirs) {
+                if (!d.exists() || !d.isDirectory) continue
+                for (n in namesToTry) {
+                    val directCand = File(d, n)
+                    if (directCand.exists() && directCand.isFile && directCand.length() > 0L) return directCand.absolutePath
+                }
+                if (d.name == "project_assets") {
+                    d.listFiles()?.forEach { sub ->
+                        if (sub.isDirectory) {
+                            for (n in namesToTry) {
+                                val subCand = File(sub, n)
+                                if (subCand.exists() && subCand.isFile && subCand.length() > 0L) return subCand.absolutePath
+                            }
+                        }
+                    }
+                }
             }
         }
         return trimmed
+    }
+
+    internal fun normalizeLegacyMediaPath(raw: String, baseDir: File? = null): String {
+        val ctx = runCatching { org.lumalab.app.LumaLabApplication.instance }.getOrNull()
+        return if (ctx != null) {
+            resolveMediaPathMultiStrategy(ctx, raw, listOfNotNull(baseDir))
+        } else {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith(BitmapUtils.ASSET_PREFIX)) return trimmed
+            decodeLegacyBitmapStringToFile(trimmed)?.let { return it }
+            val f = File(trimmed)
+            if (f.exists() && f.isFile) return f.absolutePath
+            if (baseDir != null) {
+                val rel = File(baseDir, trimmed)
+                if (rel.exists() && rel.isFile) return rel.absolutePath
+            }
+            PixelLabStorage.resolvePixelLabResourceFile(trimmed, baseDir)?.absolutePath ?: trimmed
+        }
+    }
+
+    internal fun mapProjectMediaPaths(
+        state: ProjectState,
+        mapper: (String) -> String
+    ): ProjectState {
+        fun mapOpt(path: String?): String? =
+            if (path.isNullOrBlank()) path else mapper(path)
+
+        fun mapBg(bg: CanvasBackground): CanvasBackground =
+            if (bg is CanvasBackground.Image && bg.imagePath.isNotBlank()) {
+                val next = mapper(bg.imagePath)
+                if (next != bg.imagePath) CanvasBackground.Image(next) else bg
+            } else bg
+
+        fun mapLayers(layers: List<CanvasLayer>): List<CanvasLayer> = layers.map { l ->
+            when (l) {
+                is ImageLayer -> l.copy(
+                    imagePath = if (l.imagePath.isNotBlank()) mapper(l.imagePath) else l.imagePath,
+                    texturePath = mapOpt(l.texturePath),
+                    rasterMask = l.rasterMask.copy(maskPath = mapOpt(l.rasterMask.maskPath)),
+                    psFilter = l.psFilter.copy(brushMaskPath = mapOpt(l.psFilter.brushMaskPath))
+                )
+                is TextLayer -> l.copy(
+                    texturePath = mapOpt(l.texturePath),
+                    rasterMask = l.rasterMask.copy(maskPath = mapOpt(l.rasterMask.maskPath)),
+                    psFilter = l.psFilter.copy(brushMaskPath = mapOpt(l.psFilter.brushMaskPath))
+                )
+                is ShapeLayer -> l.copy(
+                    texturePath = mapOpt(l.texturePath),
+                    rasterMask = l.rasterMask.copy(maskPath = mapOpt(l.rasterMask.maskPath)),
+                    psFilter = l.psFilter.copy(brushMaskPath = mapOpt(l.psFilter.brushMaskPath))
+                )
+                is DrawingLayer -> l.copy(
+                    texturePath = mapOpt(l.texturePath),
+                    rasterMask = l.rasterMask.copy(maskPath = mapOpt(l.rasterMask.maskPath)),
+                    psFilter = l.psFilter.copy(brushMaskPath = mapOpt(l.psFilter.brushMaskPath))
+                )
+                is BezierLayer -> l.copy(
+                    texturePath = mapOpt(l.texturePath),
+                    rasterMask = l.rasterMask.copy(maskPath = mapOpt(l.rasterMask.maskPath)),
+                    psFilter = l.psFilter.copy(brushMaskPath = mapOpt(l.psFilter.brushMaskPath))
+                )
+                is ArrowLayer -> l.copy(
+                    texturePath = mapOpt(l.texturePath),
+                    rasterMask = l.rasterMask.copy(maskPath = mapOpt(l.rasterMask.maskPath)),
+                    psFilter = l.psFilter.copy(brushMaskPath = mapOpt(l.psFilter.brushMaskPath))
+                )
+                is VectorLayer -> l.copy(
+                    texturePath = mapOpt(l.texturePath),
+                    psFilter = l.psFilter.copy(brushMaskPath = mapOpt(l.psFilter.brushMaskPath))
+                )
+                is GroupLayer -> l.copy(
+                    texturePath = mapOpt(l.texturePath),
+                    psFilter = l.psFilter.copy(brushMaskPath = mapOpt(l.psFilter.brushMaskPath))
+                )
+            }
+        }
+
+        fun mapEffects(e: GlobalEffects): GlobalEffects =
+            e.copy(filterBrushMaskPath = mapOpt(e.filterBrushMaskPath))
+
+        val synced = state.withSyncedActivePage()
+        return synced.copy(
+            background = mapBg(synced.background),
+            layers = mapLayers(synced.layers),
+            globalEffects = mapEffects(synced.globalEffects),
+            pages = synced.pages.map { p ->
+                p.copy(
+                    background = mapBg(p.background),
+                    layers = mapLayers(p.layers),
+                    globalEffects = mapEffects(p.globalEffects)
+                )
+            }
+        )
+    }
+
+    internal fun bundleProjectMediaIntoDir(
+        context: Context,
+        state: ProjectState,
+        assetsDir: File,
+        relativePrefix: String = "assets",
+        extraSearchDirs: List<File> = emptyList()
+    ): ProjectState {
+        assetsDir.mkdirs()
+        val copiedMap = HashMap<String, String>()
+        val cleanPrefix = relativePrefix.trimEnd('/')
+
+        fun bundleSingle(rawPath: String): String {
+            val trimmed = rawPath.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith(BitmapUtils.ASSET_PREFIX)) return rawPath
+            copiedMap[trimmed]?.let { return it }
+
+            val resolved = resolveMediaPathMultiStrategy(context, trimmed, extraSearchDirs)
+            val srcFile = File(resolved)
+            val bytes: ByteArray? = when {
+                srcFile.exists() && srcFile.isFile && srcFile.length() > 0L -> null
+                resolved.startsWith("content://", ignoreCase = true) -> runCatching {
+                    context.contentResolver.openInputStream(Uri.parse(resolved))?.use { it.readBytes() }
+                }.getOrNull()
+                else -> null
+            }
+            if (!srcFile.exists() && (bytes == null || bytes.isEmpty())) {
+                return trimmed
+            }
+
+            // If file is already inside assetsDir, keep its relative name
+            val assetsCanon = runCatching { assetsDir.canonicalPath }.getOrElse { assetsDir.absolutePath }
+            val srcCanon = if (srcFile.exists()) runCatching { srcFile.canonicalPath }.getOrElse { srcFile.absolutePath } else ""
+            if (srcCanon.startsWith("$assetsCanon/")) {
+                val rel = "$cleanPrefix/${srcFile.name}"
+                copiedMap[trimmed] = rel
+                return rel
+            }
+
+            val destName = run {
+                val rawBase = srcFile.name.ifBlank { "media.png" }
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val hashSeed = if (srcFile.exists()) "${srcFile.name}_${srcFile.length()}" else trimmed
+                val md = java.security.MessageDigest.getInstance("MD5").digest(hashSeed.toByteArray(Charsets.UTF_8))
+                val h8 = md.joinToString("") { "%02x".format(it) }.take(8)
+                val ext = if (rawBase.contains('.')) "" else {
+                    val sniff = bytes ?: runCatching { srcFile.inputStream().use { ins -> ByteArray(16).also { ins.read(it) } } }.getOrNull()
+                    val det = sniff?.let { PixelLabStorage.detectResourceExtension(it) }.orEmpty()
+                    if (det.isNotBlank()) ".$det" else ".png"
+                }
+                if (rawBase.startsWith("${h8}_")) "$rawBase$ext" else "${h8}_$rawBase$ext"
+            }
+            val destFile = File(assetsDir, destName)
+            if (!destFile.exists() || destFile.length() == 0L) {
+                runCatching {
+                    if (srcFile.exists()) srcFile.copyTo(destFile, overwrite = true)
+                    else if (bytes != null) destFile.writeBytes(bytes)
+                }
+            }
+            return if (destFile.exists() && destFile.length() > 0L) {
+                "$cleanPrefix/$destName".also { copiedMap[trimmed] = it }
+            } else trimmed
+        }
+
+        return mapProjectMediaPaths(state, ::bundleSingle)
     }
 
     private fun coerceLegacyOpaqueBgColor(rawColor: Int): Int = when {
@@ -144,8 +369,10 @@ object ProjectSerializer {
                     val stamp = System.currentTimeMillis().toString()
                     val autoDir = File(PixelLabStorage.LUMALAB_AUTOSAVE_DIR, stamp).apply { mkdirs() }
                     val resDir = File(autoDir, "res").apply { mkdirs() }
-                    writeTextAtomic(File(autoDir, "data.plab"), stateToPlabJson(state, resDir).toString())
-                    writeTextAtomic(File(autoDir, "lumalab_ext.json"), jsonText)
+                    val assetsDir = File(autoDir, "assets").apply { mkdirs() }
+                    val bundled = bundleProjectMediaIntoDir(context, synced, assetsDir, "assets")
+                    writeTextAtomic(File(autoDir, "data.plab"), stateToPlabJson(synced, resDir).toString())
+                    writeTextAtomic(File(autoDir, "lumalab_ext.json"), toJson(bundled).toString())
                     File(autoDir, "valid").writeText("")
 
                     // Prune old autosave entries so only the latest 10 remain
@@ -186,7 +413,10 @@ object ProjectSerializer {
             if (extEntry != null && extEntry.first > internalTs) {
                 val extJson = File(extEntry.second, "lumalab_ext.json")
                 if (extJson.exists()) {
-                    return@runCatching fromJson(JSONObject(extJson.readText()))
+                    val parsed = fromJson(JSONObject(extJson.readText()))
+                    return@runCatching mapProjectMediaPaths(parsed) { p ->
+                        resolveMediaPathMultiStrategy(context, p, listOf(extEntry.second))
+                    }
                 }
                 val plab = File(extEntry.second, "data.plab")
                 if (plab.exists()) {
@@ -197,7 +427,10 @@ object ProjectSerializer {
                     )
                 }
             }
-            if (!internalFile.exists()) null else fromJson(JSONObject(internalFile.readText()))
+            if (!internalFile.exists()) null else {
+                val parsed = fromJson(JSONObject(internalFile.readText()))
+                mapProjectMediaPaths(parsed) { p -> resolveMediaPathMultiStrategy(context, p) }
+            }
         }.getOrNull()
     }
 
@@ -226,11 +459,14 @@ object ProjectSerializer {
     fun writePlpZipFromState(state: ProjectState, outZip: File, context: Context): Boolean {
         val synced = state.withSyncedActivePage()
         val uid = java.util.UUID.randomUUID().toString()
-        val tmpResDir = File(context.cacheDir, "plp_res_$uid").apply { mkdirs() }
+        val tmpRootDir = File(context.cacheDir, "plp_stage_$uid").apply { mkdirs() }
+        val tmpResDir = File(tmpRootDir, "res").apply { mkdirs() }
+        val tmpAssetsDir = File(tmpRootDir, "assets").apply { mkdirs() }
         val thumbTmp = File(context.cacheDir, "plp_thumb_$uid.jpg")
         return try {
             outZip.parentFile?.mkdirs()
             val plabJson = stateToPlabJson(synced, tmpResDir)
+            val bundledState = bundleProjectMediaIntoDir(context, synced, tmpAssetsDir, "assets")
             renderProjectThumb(synced, thumbTmp)
 
             java.util.zip.ZipOutputStream(outZip.outputStream()).use { zos ->
@@ -245,7 +481,7 @@ object ProjectSerializer {
                 }
 
                 zos.putNextEntry(java.util.zip.ZipEntry("lumalab.json"))
-                zos.write(toJson(synced).toString(2).toByteArray(Charsets.UTF_8))
+                zos.write(toJson(bundledState).toString(2).toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
 
                 tmpResDir.listFiles()?.forEach { rf ->
@@ -255,13 +491,20 @@ object ProjectSerializer {
                         zos.closeEntry()
                     }
                 }
+                tmpAssetsDir.listFiles()?.forEach { af ->
+                    if (af.isFile) {
+                        zos.putNextEntry(java.util.zip.ZipEntry("assets/${af.name}"))
+                        af.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
             }
             true
         } catch (_: Throwable) {
             outZip.delete()
             false
         } finally {
-            tmpResDir.deleteRecursively()
+            tmpRootDir.deleteRecursively()
             thumbTmp.delete()
         }
     }
@@ -620,34 +863,36 @@ object ProjectSerializer {
         fonts: Map<String, String>
     ): ProjectState {
         if (images.isEmpty() && fonts.isEmpty()) return state
-        fun remapBg(bg: CanvasBackground): CanvasBackground = if (bg is CanvasBackground.Image) {
-            val base = bg.imagePath.substringAfterLast('/')
-            images[base]?.let { CanvasBackground.Image(it) } ?: bg
-        } else bg
 
-        fun remapLayers(layers: List<CanvasLayer>): List<CanvasLayer> = layers.map { l ->
+        fun lookupImg(raw: String): String {
+            if (raw.isBlank() || raw.startsWith(BitmapUtils.ASSET_PREFIX)) return raw
+            val clean = raw.trim().removePrefix("file:")
+            val base = clean.substringAfterLast('/').substringAfterLast('\\')
+            val relNoSlash = clean.trimStart('/')
+            return images[relNoSlash]
+                ?: images[base]
+                ?: images[plabResId(clean)]
+                ?: images[plabResId(raw)]
+                ?: raw
+        }
+
+        fun lookupFont(raw: String): String {
+            if (raw.isBlank()) return raw
+            val clean = raw.removePrefix("file:")
+            val base = clean.substringAfterLast('/').substringAfterLast('\\')
+            return fonts[clean.trimStart('/')] ?: fonts[base] ?: fonts[plabResId(clean)] ?: raw
+        }
+
+        val mediaRemapped = mapProjectMediaPaths(state, ::lookupImg)
+        fun remapLayerFonts(layers: List<CanvasLayer>): List<CanvasLayer> = layers.map { l ->
             when (l) {
-                is ImageLayer -> {
-                    val base = l.imagePath.substringAfterLast('/')
-                    val tBase = l.texturePath?.substringAfterLast('/')
-                    l.copy(
-                        imagePath = images[base] ?: l.imagePath,
-                        texturePath = tBase?.let { images[it] } ?: l.texturePath
-                    )
-                }
                 is TextLayer -> {
-                    val fBase = l.fontKey.removePrefix("file:").substringAfterLast('/')
-                    val tBase = l.texturePath?.substringAfterLast('/')
                     val remappedSpans = if (l.fontSpans.isEmpty()) l.fontSpans else l.fontSpans.map { sp ->
-                        val spBase = sp.fontKey.removePrefix("file:").substringAfterLast('/')
-                        fonts[spBase]?.let { sp.copy(fontKey = it) } ?: sp
+                        val nf = lookupFont(sp.fontKey)
+                        if (nf != sp.fontKey) sp.copy(fontKey = nf) else sp
                     }
-                    val newFontKey = fonts[fBase] ?: l.fontKey
-                    val updated = l.copy(
-                        fontKey = newFontKey,
-                        texturePath = tBase?.let { images[it] } ?: l.texturePath,
-                        fontSpans = remappedSpans
-                    )
+                    val newFontKey = lookupFont(l.fontKey)
+                    val updated = l.copy(fontKey = newFontKey, fontSpans = remappedSpans)
                     if (newFontKey != l.fontKey) {
                         val minUnwrapped = CanvasRenderer.measureMinUnwrappedTextWidth(updated)
                         val nextW = maxOf(updated.width, minUnwrapped).coerceAtLeast(32f)
@@ -655,25 +900,13 @@ object ProjectSerializer {
                         sized.copy(height = CanvasRenderer.measureTextLayerHeight(sized))
                     } else updated
                 }
-                is ShapeLayer -> {
-                    val tBase = l.texturePath?.substringAfterLast('/')
-                    l.copy(texturePath = tBase?.let { images[it] } ?: l.texturePath)
-                }
-                is BezierLayer -> {
-                    val fBase = l.pathFontKey.removePrefix("file:").substringAfterLast('/')
-                    l.copy(pathFontKey = fonts[fBase] ?: l.pathFontKey)
-                }
+                is BezierLayer -> l.copy(pathFontKey = lookupFont(l.pathFontKey))
                 else -> l
             }
         }
-
-        val remappedPages = state.pages.map { p ->
-            p.copy(background = remapBg(p.background), layers = remapLayers(p.layers))
-        }
-        return state.copy(
-            background = remapBg(state.background),
-            layers = remapLayers(state.layers),
-            pages = remappedPages
+        return mediaRemapped.copy(
+            layers = remapLayerFonts(mediaRemapped.layers),
+            pages = mediaRemapped.pages.map { p -> p.copy(layers = remapLayerFonts(p.layers)) }
         )
     }
 
@@ -810,7 +1043,8 @@ object ProjectSerializer {
         }
         val legacyImgKeys = arrayOf(
             "backgroundImagePath", "backgroundBitmap", "bgImage", "bgPath",
-            "backgroundPath", "bgImagePath", "backgroundUri"
+            "backgroundPath", "bgImagePath", "backgroundUri", "backgroundImage",
+            "bg_image", "bg_path", "background_image"
         )
         for (k in legacyImgKeys) {
             if (container.has(k)) {
@@ -820,7 +1054,10 @@ object ProjectSerializer {
                 }
             }
         }
-        val legacyColorKeys = arrayOf("backgroundColor", "bgColor", "canvasBackgroundColor", "pageColor")
+        container.optJSONObject("bgPhotoSrc")?.optString("imgSrcPath")?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?.let { return CanvasBackground.Image(normalizeLegacyMediaPath(it)) }
+        val legacyColorKeys = arrayOf("backgroundColor", "bgColor", "canvasBackgroundColor", "pageColor", "bg_color")
         for (k in legacyColorKeys) {
             if (container.has(k)) {
                 val rawBg = container.opt(k)
@@ -857,9 +1094,16 @@ object ProjectSerializer {
         val imgCandidate = json.optString("imagePath")
             .ifBlank { json.optString("backgroundImagePath") }
             .ifBlank { json.optString("backgroundBitmap") }
+            .ifBlank { json.optString("backgroundImage") }
+            .ifBlank { json.optString("bgImagePath") }
+            .ifBlank { json.optString("bgImage") }
+            .ifBlank { json.optString("bg_image") }
+            .ifBlank { json.optString("bgPath") }
+            .ifBlank { json.optString("bg_path") }
+            .ifBlank { json.optString("backgroundPath") }
             .ifBlank { json.optString("path") }
             .ifBlank { json.optString("uri") }
-            .ifBlank { json.optString("bgImage") }
+            .ifBlank { json.optString("src") }
             .trim()
             .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 
@@ -2288,6 +2532,13 @@ object ProjectSerializer {
                         .ifBlank { json.optString("bitmap") }
                         .ifBlank { json.optString("imageBitmap") }
                         .ifBlank { json.optString("imageData") }
+                        .ifBlank { json.optString("uri") }
+                        .ifBlank { json.optString("imageUri") }
+                        .ifBlank { json.optString("mediaPath") }
+                        .ifBlank { json.optString("assetPath") }
+                        .ifBlank { json.optString("imgPath") }
+                        .ifBlank { json.optString("image") }
+                        .ifBlank { json.optString("resPath") }
                 ),
                 cropRect = NormalizedRect(
                     left = json.optDouble("cropLeft", 0.0).toFloat(),

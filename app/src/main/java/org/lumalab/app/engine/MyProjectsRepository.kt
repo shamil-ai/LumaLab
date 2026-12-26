@@ -253,6 +253,26 @@ object MyProjectsRepository {
     private fun sanitizeField(s: String): String =
         s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
 
+    fun isJunkOrApkName(name: String): Boolean {
+        val low = name.trim().lowercase()
+        return low.isEmpty() ||
+            low.startsWith(".") ||
+            low.contains(".apk") ||
+            low.contains(".lpatch") ||
+            low.contains(".tmp") ||
+            low.contains(".bak") ||
+            low.contains(".part") ||
+            low.contains("staged_")
+    }
+
+    private fun isJunkProjectMeta(fileName: String, projectName: String, sourcePath: String?): Boolean {
+        val fnTail = fileName.substringAfter(':').substringAfterLast('/')
+        val spTail = sourcePath?.substringAfterLast('/').orEmpty()
+        return isJunkOrApkName(projectName) ||
+            isJunkOrApkName(fnTail) ||
+            (spTail.isNotEmpty() && isJunkOrApkName(spTail))
+    }
+
     fun loadCachedPresetsIndex(context: Context): List<SavedProjectMeta> {
         return try {
             val file = File(context.filesDir, PROJECTS_CACHE_FILE)
@@ -267,14 +287,16 @@ object MyProjectsRepository {
                         val parts = line.split('\t')
                         if (parts.size >= 7) {
                             val fileName = parts[0]
-                            if (fileName.isNotBlank()) {
+                            val projectName = parts[1]
+                            val sourcePath = parts[5].ifBlank { null }
+                            if (fileName.isNotBlank() && !isJunkProjectMeta(fileName, projectName, sourcePath)) {
                                 val src = ProjectSource.entries.firstOrNull { it.name == parts[4] } ?: ProjectSource.LUMALAB
                                 val ts = parts[2].toLongOrNull() ?: 0L
                                 val preformatted = if (parts.size >= 8 && parts[7].isNotBlank()) parts[7] else formatProjectDate(ts)
                                 out.add(
                                     SavedProjectMeta(
                                         fileName = fileName,
-                                        projectName = parts[1],
+                                        projectName = projectName,
                                         updatedAtMs = ts,
                                         canvasWidth = 1080,
                                         canvasHeight = 1080,
@@ -282,7 +304,7 @@ object MyProjectsRepository {
                                         thumbPath = parts[3].ifBlank { null },
                                         isExternalPlab = src == ProjectSource.PIXELLAB,
                                         source = src,
-                                        sourcePath = parts[5].ifBlank { null },
+                                        sourcePath = sourcePath,
                                         formattedDate = preformatted
                                     )
                                 )
@@ -347,16 +369,6 @@ object MyProjectsRepository {
                 if (f.exists() && f.isFile && f.length() > 0L) return f
             }
             return null
-        }
-
-        fun isJunkOrApkName(name: String): Boolean {
-            val low = name.lowercase()
-            return low.startsWith(".") ||
-                low.startsWith("staged_") ||
-                low.endsWith(".apk") ||
-                low.endsWith(".tmp") ||
-                low.endsWith(".bak") ||
-                low.endsWith(".part")
         }
 
         fun addPresetDir(dir: File, source: ProjectSource): Boolean {
@@ -1040,7 +1052,10 @@ object MyProjectsRepository {
                             val raw = extFile.readText(Charsets.UTF_8).trim().removePrefix("\uFEFF")
                             ProjectSerializer.fromJson(JSONObject(raw))
                         }.getOrNull()
-                        if (parsedExt != null) return@withContext resolvePresetDirectoryPaths(parsedExt, presetDir)
+                        if (parsedExt != null) {
+                            val resolved = resolvePresetDirectoryPaths(context, parsedExt, presetDir)
+                            return@withContext healMissingMediaFromPlabSibling(context, resolved, presetDir)
+                        }
                     }
 
                     val plpChild = File(presetDir, "preset.plp").takeIf { it.exists() && it.isFile }
@@ -1075,11 +1090,11 @@ object MyProjectsRepository {
                     val lumFile = File(fileKey.removePrefix(PRESET_LUMALAB_PREFIX))
                     if (!lumFile.exists() || !lumFile.isFile) return@withContext null
                     val parsed = ProjectSerializer.parseProjectFromFile(context, lumFile) ?: return@withContext null
-                    resolvePresetDirectoryPaths(parsed, lumFile.parentFile ?: PixelLabStorage.LUMALAB_ROOT_DIR)
+                    resolvePresetDirectoryPaths(context, parsed, lumFile.parentFile ?: PixelLabStorage.LUMALAB_ROOT_DIR)
                 }
                 else -> {
                     val parsed = ProjectSerializer.loadInternalFallback(context, fileKey) ?: return@withContext null
-                    resolvePresetDirectoryPaths(parsed, File(context.filesDir, "projects"))
+                    resolvePresetDirectoryPaths(context, parsed, File(context.filesDir, "projects"))
                 }
             }
         } catch (t: Throwable) {
@@ -1120,6 +1135,7 @@ object MyProjectsRepository {
                     f.absolutePath to t
                 }
             }
+            if (isJunkProjectMeta(fileKey, cleanTitle, sourcePath)) return
             val meta = SavedProjectMeta(
                 fileName = fileKey,
                 projectName = cleanTitle,
@@ -1173,7 +1189,7 @@ object MyProjectsRepository {
         }
 
         val presetDir = File(PixelLabStorage.LUMALAB_PRESETS_DIR, safeFolder).apply { mkdirs() }
-        saveStateIntoPresetDir(namedState, presetDir)
+        saveStateIntoPresetDir(context, namedState, presetDir)
         invalidateThumbForPath(presetDir.absolutePath)
         parsedPresetCache.evictAll()
         val key = "$PRESET_DIR_PREFIX${presetDir.absolutePath}"
@@ -1187,7 +1203,7 @@ object MyProjectsRepository {
                 val dir = File(sourceKey.removePrefix(PRESET_DIR_PREFIX))
                 if (!PixelLabStorage.isInsidePixelLab(dir)) {
                     dir.mkdirs()
-                    saveStateIntoPresetDir(state, dir)
+                    saveStateIntoPresetDir(context, state, dir)
                     invalidateThumbForPath(dir.absolutePath)
                     parsedPresetCache.evictAll()
                     upsertSavedProjectInMemory(context, sourceKey, state, System.currentTimeMillis())
@@ -1197,56 +1213,65 @@ object MyProjectsRepository {
             convertAndSaveAsPreset(context, state, state.projectName)
         }
 
-    private fun resolvePresetDirectoryPaths(state: ProjectState, presetDir: File): ProjectState {
-        fun resolvePath(raw: String): String {
-            if (raw.isBlank() || raw.startsWith(BitmapUtils.ASSET_PREFIX)) return raw
-            val norm = ProjectSerializer.normalizeLegacyMediaPath(raw, presetDir)
-            if (File(norm).exists()) return norm
-            return PixelLabStorage.resolvePixelLabResourceFile(norm, presetDir)?.absolutePath ?: norm
-        }
-        fun resolveBg(bg: org.lumalab.app.model.CanvasBackground): org.lumalab.app.model.CanvasBackground =
-            if (bg is org.lumalab.app.model.CanvasBackground.Image) {
-                val r = resolvePath(bg.imagePath)
-                if (r != bg.imagePath) org.lumalab.app.model.CanvasBackground.Image(r) else bg
-            } else bg
-        fun resolveLayers(layers: List<org.lumalab.app.model.CanvasLayer>): List<org.lumalab.app.model.CanvasLayer> =
-            layers.map { l ->
-                when (l) {
-                    is org.lumalab.app.model.ImageLayer -> {
-                        val img = resolvePath(l.imagePath)
-                        val tex = l.texturePath?.let { resolvePath(it) }
-                        if (img != l.imagePath || tex != l.texturePath) l.copy(imagePath = img, texturePath = tex) else l
-                    }
-                    is org.lumalab.app.model.TextLayer -> {
-                        val tex = l.texturePath?.let { resolvePath(it) }
-                        if (tex != l.texturePath) l.copy(texturePath = tex) else l
-                    }
-                    is org.lumalab.app.model.ShapeLayer -> {
-                        val tex = l.texturePath?.let { resolvePath(it) }
-                        if (tex != l.texturePath) l.copy(texturePath = tex) else l
-                    }
-                    else -> l
-                }
-            }
-        val synced = state.withSyncedActivePage()
-        val fixedPages = synced.pages.map { p ->
-            p.copy(background = resolveBg(p.background), layers = resolveLayers(p.layers))
-        }
-        return synced.copy(
-            background = resolveBg(synced.background),
-            layers = resolveLayers(synced.layers),
-            pages = fixedPages
-        )
+    private fun isExistingMediaRef(path: String): Boolean {
+        if (path.isBlank()) return false
+        if (path.startsWith(BitmapUtils.ASSET_PREFIX)) return true
+        val f = File(path)
+        return f.exists() && f.isFile && f.length() > 0L
     }
 
-    private fun saveStateIntoPresetDir(state: ProjectState, presetDir: File) {
+    private fun healMissingMediaFromPlabSibling(context: Context, state: ProjectState, presetDir: File): ProjectState {
+        val bgMissing = state.background is org.lumalab.app.model.CanvasBackground.Image &&
+            !isExistingMediaRef((state.background as org.lumalab.app.model.CanvasBackground.Image).imagePath)
+        val hasMissingImgLayer = state.layers.any { l ->
+            l is org.lumalab.app.model.ImageLayer && !isExistingMediaRef(l.imagePath)
+        }
+        if (!bgMissing && !hasMissingImgLayer) return state
+        val plabFile = File(presetDir, "data.plab").takeIf { it.exists() && it.isFile } ?: return state
+        val plabState = runCatching {
+            BundledAssetManager.plabPresetToProjectState(
+                context = context,
+                preset = PlabPreset(presetDir.name, presetDir.name, null, plabFile.readText()),
+                presetRootDir = presetDir
+            )
+        }.getOrNull() ?: return state
+
+        val nextBg = if (bgMissing && plabState.background is org.lumalab.app.model.CanvasBackground.Image) {
+            plabState.background
+        } else state.background
+
+        val plabImages = plabState.layers.filterIsInstance<org.lumalab.app.model.ImageLayer>()
+        var imgCursor = 0
+        val nextLayers = state.layers.map { l ->
+            if (l is org.lumalab.app.model.ImageLayer) {
+                val cand = if (!isExistingMediaRef(l.imagePath)) {
+                    plabImages.firstOrNull { it.name == l.name && isExistingMediaRef(it.imagePath) }
+                        ?: plabImages.getOrNull(imgCursor)?.takeIf { isExistingMediaRef(it.imagePath) }
+                } else null
+                imgCursor++
+                if (cand != null) l.copy(imagePath = cand.imagePath) else l
+            } else l
+        }
+        return state.copy(background = nextBg, layers = nextLayers)
+    }
+
+    private fun resolvePresetDirectoryPaths(context: Context, state: ProjectState, presetDir: File): ProjectState {
+        val searchDirs = listOf(presetDir, PixelLabStorage.LUMALAB_ROOT_DIR)
+        return ProjectSerializer.mapProjectMediaPaths(state) { raw ->
+            ProjectSerializer.resolveMediaPathMultiStrategy(context, raw, searchDirs)
+        }
+    }
+
+    private fun saveStateIntoPresetDir(context: Context, state: ProjectState, presetDir: File) {
         val synced = state.withSyncedActivePage()
         val resDir = File(presetDir, "res").apply { mkdirs() }
+        val assetsDir = File(presetDir, "assets").apply { mkdirs() }
         runCatching {
             val plabJson = ProjectSerializer.stateToPlabJson(synced, resDir)
             ProjectSerializer.writeTextAtomic(File(presetDir, "data.plab"), plabJson.toString())
         }
-        val extJson = ProjectSerializer.toJson(synced).toString(2)
+        val bundled = ProjectSerializer.bundleProjectMediaIntoDir(context, synced, assetsDir, "assets", listOf(presetDir))
+        val extJson = ProjectSerializer.toJson(bundled).toString(2)
         ProjectSerializer.writeTextAtomic(File(presetDir, "lumalab_ext.json"), extJson)
         ProjectSerializer.renderProjectThumb(synced, File(presetDir, "thumb"))
         presetDir.setLastModified(System.currentTimeMillis())

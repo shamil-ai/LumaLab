@@ -1649,26 +1649,18 @@ fun CanvasWorkspace(
                                 val distRight = distPointToSegment(downScreen.x, downScreen.y, corners[1].x, corners[1].y, corners[2].x, corners[2].y)
                                 val distLeft = distPointToSegment(downScreen.x, downScreen.y, corners[0].x, corners[0].y, corners[3].x, corners[3].y)
                                 when (selected) {
-                                    is TextLayer -> {
-                                        edgeCandidates.add(ActiveHandle.TEXT_BOX_WIDTH to distRight)
-                                        edgeCandidates.add(ActiveHandle.TEXT_BOX_WIDTH_LEFT to distLeft)
-                                    }
-                                    else -> {
+                                    is TextLayer -> edgeCandidates.add(ActiveHandle.TEXT_BOX_WIDTH to distRight)
+                                    is ShapeLayer -> {
                                         edgeCandidates.add(ActiveHandle.RESIZE_RIGHT to distRight)
                                         edgeCandidates.add(ActiveHandle.RESIZE_LEFT to distLeft)
                                     }
+                                    else -> edgeCandidates.add(ActiveHandle.RESIZE_RIGHT to distRight)
                                 }
                             }
-                            if (wScreen >= minEdgeLenPx && hScreen >= minCrossPx) {
-                                when (selected) {
-                                    is TextLayer -> edgeCandidates.add(ActiveHandle.TEXT_BOX_HEIGHT to distBottomEdge)
-                                    is ShapeLayer -> {
-                                        val distTop = distPointToSegment(downScreen.x, downScreen.y, corners[0].x, corners[0].y, corners[1].x, corners[1].y)
-                                        edgeCandidates.add(ActiveHandle.RESIZE_BOTTOM to distBottomEdge)
-                                        edgeCandidates.add(ActiveHandle.RESIZE_TOP to distTop)
-                                    }
-                                    else -> edgeCandidates.add(ActiveHandle.RESIZE_BOTTOM to distBottomEdge)
-                                }
+                            if (wScreen >= minEdgeLenPx && hScreen >= minCrossPx && selected is ShapeLayer) {
+                                val distTop = distPointToSegment(downScreen.x, downScreen.y, corners[0].x, corners[0].y, corners[1].x, corners[1].y)
+                                edgeCandidates.add(ActiveHandle.RESIZE_BOTTOM to distBottomEdge)
+                                edgeCandidates.add(ActiveHandle.RESIZE_TOP to distTop)
                             }
 
                             var bestEdgeDist = edgeBandHalfPx
@@ -4157,16 +4149,6 @@ fun CanvasWorkspace(
                                 val pillHalf = (minOf(10.dp.toPx(), vLen * 0.30f)).coerceAtLeast(4.dp.toPx())
                                 val pStart = rightMid - pillDir * pillHalf
                                 val pEnd = rightMid + pillDir * pillHalf
-                                drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
-                                drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
-                            }
-                            if (wScreen >= 20.dp.toPx() && !selected.flowGroupId.isNullOrBlank()) {
-                                val hEdge = corners[2] - corners[3]
-                                val hLen = hypot(hEdge.x, hEdge.y).coerceAtLeast(1f)
-                                val pillDir = Offset(hEdge.x / hLen, hEdge.y / hLen)
-                                val pillHalf = (minOf(10.dp.toPx(), hLen * 0.30f)).coerceAtLeast(4.dp.toPx())
-                                val pStart = bottomMid - pillDir * pillHalf
-                                val pEnd = bottomMid + pillDir * pillHalf
                                 drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
                                 drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
                             }

@@ -176,13 +176,14 @@ fun MyProjectsScreen(
     val svgCount = remember(projects) { projects.count { it.source == ProjectSource.VECTOR } }
 
     val displayed = remember(projects, activeTab, query, sortMode) {
+        val cleanProjects = projects.filter { !MyProjectsRepository.isJunkOrApkName(it.projectName) && !MyProjectsRepository.isJunkOrApkName(it.path) }
         val byTab = when (activeTab) {
-            MyProjectsTab.ALL -> projects
-            MyProjectsTab.LUMALAB -> projects.filter { it.source == ProjectSource.LUMALAB }
-            MyProjectsTab.PIXELLAB -> projects.filter { it.source == ProjectSource.PIXELLAB }
-            MyProjectsTab.PHOTOSHOP -> projects.filter { it.source == ProjectSource.PHOTOSHOP }
-            MyProjectsTab.ILLUSTRATOR -> projects.filter { it.source == ProjectSource.ILLUSTRATOR }
-            MyProjectsTab.VECTOR -> projects.filter { it.source == ProjectSource.VECTOR }
+            MyProjectsTab.ALL -> cleanProjects
+            MyProjectsTab.LUMALAB -> cleanProjects.filter { it.source == ProjectSource.LUMALAB }
+            MyProjectsTab.PIXELLAB -> cleanProjects.filter { it.source == ProjectSource.PIXELLAB }
+            MyProjectsTab.PHOTOSHOP -> cleanProjects.filter { it.source == ProjectSource.PHOTOSHOP }
+            MyProjectsTab.ILLUSTRATOR -> cleanProjects.filter { it.source == ProjectSource.ILLUSTRATOR }
+            MyProjectsTab.VECTOR -> cleanProjects.filter { it.source == ProjectSource.VECTOR }
         }
         val byQuery = if (query.isBlank()) byTab else byTab.filter {
             it.projectName.contains(query, ignoreCase = true)
