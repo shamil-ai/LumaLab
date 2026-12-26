@@ -126,12 +126,14 @@ object AiLocalBenchmark {
                 failures.add("#${idx + 1}: ${exec.errors.firstOrNull() ?: "no valid tool call"}")
             }
         }
+        val threads = DeviceTierManager.adaptiveLlmThreads()
+        val ctxTokens = DeviceTierManager.adaptiveLlmContextTokens(context)
         BenchmarkReport(
             ranRealModel = false,
             modelName = "${downloadedLlm.name} (Schema/Parser Fallback — LiteRT JNI not bundled)",
             passedCount = passed,
             totalCount = commands20.size,
-            summary = "Weights verified (${modelFile.length() / (1024 * 1024)} MB). Deterministic tool-executor check: $passed / ${commands20.size} valid tool plans. Note: Full on-device neural token decoding requires LiteRT-LM native AAR.",
+            summary = "Weights verified (${modelFile.length() / (1024 * 1024)} MB, $threads threads, ${ctxTokens} tok budget). Deterministic tool-executor check: $passed / ${commands20.size} valid tool plans. Note: Full on-device neural token decoding requires LiteRT-LM native AAR.",
             failures = failures
         )
     }

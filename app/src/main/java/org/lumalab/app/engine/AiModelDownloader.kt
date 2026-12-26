@@ -151,15 +151,15 @@ object AiModelDownloader {
             kind = LocalModelKind.LLM_LITERT,
             sizeBytes = 3_486_040_064L,
             sizeLabel = "~3.25 GB",
-            minTotalRamGb = 11.0,
-            minLiveAvailRamMb = 3_100L,
+            minTotalRamGb = 9.2,
+            minLiveAvailRamMb = 2_800L,
             fileName = "gemma-4-E4B-it.litertlm",
             downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
             mirrorUrls = listOf(
                 "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it-gpu.litertlm"
             ),
             licenseNote = "Apache-2.0 (litert-community / Un-gated)",
-            backendNote = "LiteRT-LM GPU / XNNPACK CPU (12 GB+ RAM)"
+            backendNote = "LiteRT-LM GPU / XNNPACK CPU (10 GB+ RAM)"
         ),
         AiDownloadableModel(
             id = "sd15-mobile-npu",

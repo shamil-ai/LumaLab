@@ -929,7 +929,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateZoomPercent(pct: Int) {
-        _zoomPercentFlow.value = pct.coerceIn(25, 800)
+        _zoomPercentFlow.value = pct.coerceIn(100, 800)
     }
 
     fun toggleGrid() {
@@ -1471,9 +1471,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val nextFs = (fontSize ?: l.fontSize).coerceAtLeast(6f)
                         val fsRatio = if (fontSize != null && l.fontSize > 1f) nextFs / l.fontSize else 1f
                         val temp = l.copy(fontSize = nextFs)
-                        val minWordW = CanvasRenderer.measureMinWordWidth(temp)
+                        val minCharW = maxOf(nextFs * 0.9f, 36f)
                         val targetW = if (width != null) width else (l.width * fsRatio)
-                        val nextW = maxOf(targetW, minWordW, 56f)
+                        val nextW = maxOf(targetW, minCharW)
                         val nextAreaH = when {
                             areaHeight != null && areaHeight <= 0f -> 0f
                             areaHeight != null -> areaHeight.coerceAtLeast(nextFs * 1.4f)
@@ -1526,8 +1526,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             textBgRadius = l.textBgRadius * actualRatio,
                             stroke = l.stroke.copy(width = l.stroke.width * actualRatio)
                         )
-                        // Clamp width to widest single word (never unwrap multi-line wraps, never break words into 1-letter lines)
-                        val finalW = maxOf(rawW, CanvasRenderer.measureMinWordWidth(updated))
+                        val finalW = maxOf(rawW, nextFs * 0.9f, 36f)
                         val measured = updated.copy(width = finalW).let { m ->
                             m.copy(height = CanvasRenderer.measureTextLayerHeight(m))
                         }
@@ -2486,7 +2485,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 shadow = scaleShadow(l.shadow),
                                 innerShadow = scaleShadow(l.innerShadow)
                             )
-                            val safeW = maxOf(rawW, CanvasRenderer.measureMinWordWidth(scaled))
+                            val safeW = maxOf(rawW, nextFs * 0.9f, 36f)
                             val withW = scaled.copy(width = safeW)
                             withW.copy(height = CanvasRenderer.measureTextLayerHeight(withW))
                         }
@@ -6618,26 +6617,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val editedBmp: Bitmap?
                         val usedModeLabel: String
                         var errNote: String? = null
-                        if (isBgRemoveIntent && targetLayer != null && (config.billingMode == AiBillingMode.FREE || cleanPrompt.contains("bg", true) || cleanPrompt.contains("cutout", true))) {
-                            _ui.update { it.copy(aiStatusMessage = "Removing background on-device (clean edge feather)...") }
-                            usedModeLabel = "On-Device Subject Cutout"
-                            editedBmp = withContext(Dispatchers.Default) {
-                                val cap = DeviceTierManager.maxEffectEdgePx.coerceIn(720, 1440)
-                                val safe = scaleAiBitmap(srcBmp, cap)
-                                val mask = SubjectCutoutEngine.extractAlphaMask(safe, AiCutoutMode.AUTO_SUBJECT, edgeRefine = 3)
-                                val w = safe.width.coerceAtLeast(1)
-                                val h = safe.height.coerceAtLeast(1)
-                                val px = IntArray(w * h)
-                                safe.getPixels(px, 0, w, 0, 0, w, h)
-                                for (i in px.indices) {
-                                    val origA = (px[i] ushr 24) and 0xFF
-                                    val maskA = mask[i].toInt() and 0xFF
-                                    val finalA = (origA * maskA) / 255
-                                    px[i] = (finalA shl 24) or (px[i] and 0x00FFFFFF)
-                                }
-                                if (safe !== srcBmp && !safe.isRecycled) safe.recycle()
-                                Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-                            }
+                        if (isBgRemoveIntent && (config.billingMode == AiBillingMode.FREE || cleanPrompt.contains("bg", true) || cleanPrompt.contains("cutout", true))) {
+                            _ui.update { it.copy(aiStatusMessage = "Removing background (best quality engine)...") }
+                            val bgRes = BestQualityEngineSelector.removeBackgroundBestQuality(
+                                context = ctx,
+                                source = srcBmp,
+                                config = config,
+                                mode = AiCutoutMode.AUTO_SUBJECT,
+                                edgeRefine = 3,
+                                preferCloudIfConfigured = config.bgApiKey.isNotBlank()
+                            ).getOrNull()
+                            editedBmp = bgRes?.bitmap
+                            usedModeLabel = bgRes?.engineLabel ?: "On-Device Subject Cutout"
                         } else {
                             val imgModeLabel = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
                             val imgMdlLabel = config.imageModel.ifBlank { config.model }
@@ -6961,11 +6952,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 } else targetCanvasH
 
                 // True Gemini Function Calling Copilot (gemini-4-hydrogen / gemini-helium / gemini-3.8-flash + Nano Banana 3)
-                val geminiKey = if (config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank()) {
-                    config.apiKey.trim()
-                } else {
-                    GeminiApiClient.loadGeminiApiKey(ctx)
-                }
+                val gemCfg = if (config.provider == AiProvider.GEMINI) config else AiStudioEngine.loadConfigForProvider(ctx, AiProvider.GEMINI, config.billingMode)
+                val geminiKey = gemCfg.apiKey.trim()
                 val useGeminiAgent = !isEditableReq &&
                     geminiKey.isNotBlank() &&
                     (config.provider == AiProvider.GEMINI || config.provider == AiProvider.AUTO)
@@ -6974,7 +6962,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { it.copy(aiStatusMessage = "Running Gemini Agent...") }
                     val allFonts = (_ui.value.userCustomFonts + _ui.value.bundledFonts).distinctBy { it.key }
                     val recentFontKeys = FontManager.getRecentFontKeys(ctx)
-                    val gemCfg = if (config.provider == AiProvider.GEMINI) config else AiStudioEngine.loadConfigForProvider(ctx, AiProvider.GEMINI)
                     val session = AiToolSession(
                         context = ctx,
                         initialProject = st,
@@ -7019,6 +7006,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         attachedImageJpegB64 = attachedB64,
                         history = prevHistory,
                         toolDeclarations = AiToolSession.buildFunctionDeclarations(),
+                        allowModelFallback = (config.provider == AiProvider.AUTO),
                         onExecuteTool = { fn, args ->
                             _ui.update { it.copy(aiStatusMessage = "Running $fn...") }
                             session.executeTool(fn, args)
@@ -7124,29 +7112,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val rh = (reg.heightNorm * srcH).toInt().coerceIn(4, srcH - top)
                         val cropped = Bitmap.createBitmap(effectiveAttachedImage, left, top, rw, rh)
                         val finalRegionBmp = if (reg.removeBg) {
-                            val apiCut = if (config.bgApiKey.isNotBlank()) AiStudioEngine.removeBackgroundViaApi(config, cropped).getOrNull() else null
-                            apiCut ?: withContext(Dispatchers.Default) {
-                                val segScale = minOf(1f, 640f / maxOf(rw, rh).coerceAtLeast(1).toFloat())
-                                val sw = (rw * segScale).toInt().coerceAtLeast(1)
-                                val sh = (rh * segScale).toInt().coerceAtLeast(1)
-                                val workBmp = if (segScale < 0.99f) Bitmap.createScaledBitmap(cropped, sw, sh, true) else cropped
-                                val alphaSmall = OpenCvEraseEngine.runOfflineAiAutoSegmentation(workBmp, 35f)
-                                if (workBmp !== cropped && !workBmp.isRecycled) workBmp.recycle()
-                                val maskSmallPx = IntArray(sw * sh) { i -> (alphaSmall[i].toInt() and 0xFF) shl 24 }
-                                val maskSmallBmp = Bitmap.createBitmap(maskSmallPx, sw, sh, Bitmap.Config.ARGB_8888)
-                                val maskFullBmp = if (sw != rw || sh != rh) {
-                                    Bitmap.createScaledBitmap(maskSmallBmp, rw, rh, true).also { if (!maskSmallBmp.isRecycled) maskSmallBmp.recycle() }
-                                } else maskSmallBmp
-                                val out = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
-                                val cv = android.graphics.Canvas(out)
-                                cv.drawBitmap(cropped, 0f, 0f, null)
-                                val pm = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                                    xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
-                                }
-                                cv.drawBitmap(maskFullBmp, 0f, 0f, pm)
-                                if (!maskFullBmp.isRecycled) maskFullBmp.recycle()
-                                out
-                            }
+                            BestQualityEngineSelector.removeBackgroundBestQuality(
+                                context = ctx,
+                                source = cropped,
+                                config = config,
+                                mode = AiCutoutMode.AUTO_SUBJECT,
+                                edgeRefine = 2,
+                                preferCloudIfConfigured = config.bgApiKey.isNotBlank()
+                            ).getOrNull()?.bitmap ?: cropped
                         } else cropped
                         val savedReg = BitmapUtils.saveBitmapAsProjectAsset(ctx, finalRegionBmp)
                         if (finalRegionBmp !== cropped && !finalRegionBmp.isRecycled) finalRegionBmp.recycle()
@@ -7641,44 +7614,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val t0 = System.currentTimeMillis()
         viewModelScope.launch {
             try {
-                val src = withContext(Dispatchers.IO) { BitmapUtils.getCachedBitmap(layer.imagePath, 1280, allowSyncDecode = true) }
+                val src = withContext(Dispatchers.IO) { BitmapUtils.getCachedBitmap(layer.imagePath, 1440, allowSyncDecode = true) }
                 if (src == null) { _ui.update { it.copy(aiBusy = false) }; return@launch }
-                val apiRes = AiStudioEngine.removeBackgroundViaApi(config, src)
-                var usedOffline = false
-                val outBmp: Bitmap? = if (apiRes.isSuccess) {
-                    apiRes.getOrNull()
-                } else {
-                    usedOffline = true
-                    withContext(Dispatchers.Default) {
-                        // Cap working resolution to 640px so GuidedFilter NEVER triggers OutOfMemoryError!
-                        val origW = src.width.coerceAtLeast(1)
-                        val origH = src.height.coerceAtLeast(1)
-                        val segScale = minOf(1f, 640f / maxOf(origW, origH).toFloat())
-                        val sw = (origW * segScale).toInt().coerceAtLeast(1)
-                        val sh = (origH * segScale).toInt().coerceAtLeast(1)
-                        val workBmp = if (segScale < 0.99f) Bitmap.createScaledBitmap(src, sw, sh, true) else src
-                        val alphaSmall = OpenCvEraseEngine.runOfflineAiAutoSegmentation(workBmp, 35f)
-                        if (workBmp !== src && !workBmp.isRecycled) workBmp.recycle()
-
-                        val maskSmallPx = IntArray(sw * sh) { i -> (alphaSmall[i].toInt() and 0xFF) shl 24 }
-                        val maskSmallBmp = Bitmap.createBitmap(maskSmallPx, sw, sh, Bitmap.Config.ARGB_8888)
-                        val maskFullBmp = if (sw != origW || sh != origH) {
-                            Bitmap.createScaledBitmap(maskSmallBmp, origW, origH, true).also {
-                                if (!maskSmallBmp.isRecycled) maskSmallBmp.recycle()
-                            }
-                        } else maskSmallBmp
-
-                        val out = Bitmap.createBitmap(origW, origH, Bitmap.Config.ARGB_8888)
-                        val c = android.graphics.Canvas(out)
-                        c.drawBitmap(src, 0f, 0f, null)
-                        val pMask = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
-                        }
-                        c.drawBitmap(maskFullBmp, 0f, 0f, pMask)
-                        if (!maskFullBmp.isRecycled) maskFullBmp.recycle()
-                        out
-                    }
-                }
+                val bgRes = BestQualityEngineSelector.removeBackgroundBestQuality(
+                    context = ctx,
+                    source = src,
+                    config = config,
+                    mode = AiCutoutMode.AUTO_SUBJECT,
+                    edgeRefine = 2,
+                    preferCloudIfConfigured = config.bgApiKey.isNotBlank()
+                ).getOrNull()
+                val outBmp = bgRes?.bitmap
+                val engineLabel = bgRes?.engineLabel ?: "On-Device Cutout"
                 val elapsed = String.format(java.util.Locale.US, "%.1fs", (System.currentTimeMillis() - t0) / 1000f)
                 if (outBmp != null) {
                     val saved = BitmapUtils.saveBitmapAsProjectAsset(ctx, outBmp)
@@ -7688,8 +7635,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             c.copy(layers = c.layers.map { if (it.id == layer.id && it is ImageLayer) it.copy(imagePath = saved) else it })
                         }
                         BitmapUtils.notifyAsyncUpdate()
-                        val note = if (usedOffline) "Background removed cleanly!" else "Background removed via ${config.bgProvider.displayName}!"
-                        appendAiChat(AiChatMessage(isUser = false, text = note, steps = listOf(AiChatStep("Removed background", elapsed))))
+                        val note = "Background removed ($engineLabel)!"
+                        appendAiChat(AiChatMessage(isUser = false, text = note, steps = listOf(AiChatStep("Removed BG • $engineLabel", elapsed))))
                         _ui.update { it.copy(aiBusy = false, snackbarMessage = "Background removed!") }
                         return@launch
                     }

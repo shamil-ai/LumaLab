@@ -49,11 +49,12 @@ object GeminiApiClient {
 
     val CHAT_AGENT_MODELS = listOf(
         "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
+        "gemini-2.5-pro",
         "gemini-4-carbon",
         "gemini-4-neon",
-        "gemini-helium",
-        "gemini-2.5-pro"
+        "gemini-helium"
     )
 
     val IMAGE_ENGINE_MODELS = listOf(
@@ -166,19 +167,21 @@ object GeminiApiClient {
         attachedImageJpegB64: String?,
         history: List<AiChatMessage>,
         toolDeclarations: JSONArray,
+        allowModelFallback: Boolean = false,
         onExecuteTool: suspend (toolName: String, args: JSONObject) -> JSONObject
     ): GeminiAgentTurnResult = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
+        val exactModel = selectedModel.trim().ifBlank { DEFAULT_MODEL }
         if (key.isBlank()) {
             return@withContext GeminiAgentTurnResult(
                 success = false,
                 replyText = "",
-                modelUsed = selectedModel,
-                errorMessage = "Please add your Google AI Studio API Key inside + AI -> Settings."
+                modelUsed = exactModel,
+                errorMessage = "$exactModel: Missing Google AI Studio API Key. Add it inside AI Settings."
             )
         }
         val base = baseUrl.ifBlank { DEFAULT_BASE_URL }.trimEnd('/')
-        val candidateModels = buildLinkedModelChain(selectedModel)
+        val candidateModels = if (allowModelFallback) buildLinkedModelChain(exactModel) else listOf(exactModel)
 
         val userParts = JSONArray().apply {
             if (!attachedImageJpegB64.isNullOrBlank()) {
@@ -221,7 +224,7 @@ object GeminiApiClient {
                             "generationConfig",
                             JSONObject()
                                 .put("temperature", 0.25)
-                                .put("maxOutputTokens", 4096)
+                                .put("maxOutputTokens", 8192)
                         )
                     }.toString()
 
@@ -323,14 +326,19 @@ object GeminiApiClient {
         aspectRatio: String? = null,
         resolution: String? = null,
         baseUrl: String = DEFAULT_BASE_URL,
-        preferredModel: String? = null
+        preferredModel: String? = null,
+        allowFallback: Boolean = false
     ): Result<Bitmap> = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
-        if (key.isBlank()) return@withContext Result.failure(IllegalStateException("Google AI Studio API Key required for Nano Banana / Imagen generation."))
+        val exactName = preferredModel?.trim()?.ifBlank { null }
+        if (key.isBlank()) {
+            val lbl = exactName ?: "Nano Banana / Imagen"
+            return@withContext Result.failure(IllegalStateException("$lbl: Google AI Studio API Key required."))
+        }
         runCatching {
             val base = baseUrl.ifBlank { DEFAULT_BASE_URL }.trimEnd('/')
-            val pref = preferredModel?.trim().orEmpty()
-            // Dedicated Imagen 4.0 Fast (:predict endpoint) when selected & no source image
+            val pref = exactName.orEmpty()
+            // Dedicated Imagen 4 Fast / Ultra (:predict endpoint) when selected & no source image
             if (pref.contains("imagen", ignoreCase = true) && sourceBitmap == null) {
                 val predictBody = JSONObject().apply {
                     put("instances", JSONArray().put(JSONObject().put("prompt", prompt.trim())))
@@ -352,12 +360,13 @@ object GeminiApiClient {
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     if (bmp != null) return@runCatching bmp
                 }
+                error("$pref returned no image bytes")
             }
 
-            val models = if (pref.isNotBlank() && !pref.contains("imagen", ignoreCase = true)) {
-                (listOf(pref) + IMAGE_ENGINE_MODELS).distinct()
-            } else {
-                IMAGE_ENGINE_MODELS
+            val models = when {
+                pref.isNotBlank() && !pref.contains("imagen", ignoreCase = true) && !allowFallback -> listOf(pref)
+                pref.isNotBlank() && !pref.contains("imagen", ignoreCase = true) -> (listOf(pref) + IMAGE_ENGINE_MODELS).distinct()
+                else -> IMAGE_ENGINE_MODELS
             }
             val fullPrompt = buildString {
                 append(prompt.trim())
@@ -378,17 +387,43 @@ object GeminiApiClient {
             }
             parts.put(JSONObject().put("text", fullPrompt))
 
-            val body = JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-                put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
-            }.toString()
+            val validAspect = aspectRatio?.takeIf { it in listOf("1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9") }
+            val validSize = resolution?.uppercase()?.takeIf { it in listOf("1K", "2K", "4K") }
 
             var outBmp: Bitmap? = null
             var lastErr: Throwable? = null
             for (mdl in models) {
                 try {
-                    val resp = httpPost(URL("$base/models/$mdl:generateContent?key=$key"), body)
-                    val respParts = JSONObject(resp).optJSONArray("candidates")
+                    val genConfig = JSONObject().apply {
+                        put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+                        if (validAspect != null || (validSize != null && mdl.contains("nano-banana-3", true))) {
+                            put(
+                                "imageConfig",
+                                JSONObject().apply {
+                                    if (validAspect != null) put("aspectRatio", validAspect)
+                                    if (validSize != null && mdl.contains("nano-banana-3", true)) put("imageSize", validSize)
+                                }
+                            )
+                        }
+                    }
+                    val bodyWithCfg = JSONObject().apply {
+                        put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                        put("generationConfig", genConfig)
+                    }.toString()
+
+                    val rawResp = try {
+                        httpPost(URL("$base/models/$mdl:generateContent?key=$key"), bodyWithCfg)
+                    } catch (cfgErr: Throwable) {
+                        if (genConfig.has("imageConfig") && cfgErr.message?.contains("HTTP 400") == true) {
+                            val basicBody = JSONObject().apply {
+                                put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                                put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("TEXT").put("IMAGE")))
+                            }.toString()
+                            httpPost(URL("$base/models/$mdl:generateContent?key=$key"), basicBody)
+                        } else throw cfgErr
+                    }
+
+                    val respParts = JSONObject(rawResp).optJSONArray("candidates")
                         ?.optJSONObject(0)
                         ?.optJSONObject("content")
                         ?.optJSONArray("parts") ?: continue
@@ -407,10 +442,10 @@ object GeminiApiClient {
                         if (outBmp != null) break
                     }
                 } catch (t: Throwable) {
-                    lastErr = t
+                    lastErr = IllegalStateException("$mdl: ${t.message?.take(160) ?: "failed"}", t)
                 }
             }
-            var finalBmp = outBmp ?: throw (lastErr ?: IllegalStateException("Nano Banana image generation failed"))
+            var finalBmp = outBmp ?: throw (lastErr ?: IllegalStateException("${exactName ?: "Image model"} returned no image"))
             if (transparentBackground) {
                 val px = IntArray(finalBmp.width * finalBmp.height).also {
                     finalBmp.getPixels(it, 0, finalBmp.width, 0, 0, finalBmp.width, finalBmp.height)
@@ -427,7 +462,7 @@ object GeminiApiClient {
     private fun buildLinkedModelChain(selected: String): List<String> {
         val clean = selected.trim().ifBlank { DEFAULT_MODEL }
         val linked = LinkedHashSet<String>()
-        if ("gemini-2.5" !in clean && "gemini-1.5" !in clean) linked.add(clean)
+        linked.add(clean)
         linked.addAll(CHAT_AGENT_MODELS)
         return linked.toList()
     }

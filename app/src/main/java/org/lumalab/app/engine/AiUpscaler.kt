@@ -59,17 +59,22 @@ object AiUpscaler {
             val outW = (srcW * scale).roundToInt().coerceIn(64, targetLongEdge)
             val outH = (srcH * scale).roundToInt().coerceIn(64, targetLongEdge)
 
-            val prof = AiDeviceProfiler.probe(context)
+            val memBudget = DeviceTierManager.queryLiveMemoryBudget(context)
             val esrganFile = AiModelDownloader.downloadedFileFor(context, "realesrgan-x4plus-int8")
             val hasEsrganWeights = esrganFile != null && esrganFile.exists()
 
-            // Dynamically choose output tile size & source overlap based on live availMem so RAM stays safe
-            val tileOutEdge = when {
-                prof.availRamMb < 900L -> 256
-                prof.availRamMb < 2000L -> 384
-                else -> 512
+            // Guard output resolution safely if device is under severe live memory pressure
+            val estOutMb = ((outW.toLong() * outH.toLong() * 4L) / (1024L * 1024L)).coerceAtLeast(16L)
+            val (ramOk, ramReason) = DeviceTierManager.ensureMemoryForHeavyOperation(context, estOutMb + 96L)
+            if (!ramOk) {
+                if (safeSrc !== source && !safeSrc.isRecycled) safeSrc.recycle()
+                error(ramReason)
             }
-            val overlapOut = 24
+
+            // Dynamically choose output tile size per RAM tier & live availMem:
+            // 192px on 3-4GB, 256px on 6GB, 384px on 8GB, 512px on 12GB+
+            val tileOutEdge = memBudget.adaptiveTilePx
+            val overlapOut = if (tileOutEdge <= 192) 16 else 24
             val cols = ceil(outW.toFloat() / tileOutEdge).toInt().coerceAtLeast(1)
             val rows = ceil(outH.toFloat() / tileOutEdge).toInt().coerceAtLeast(1)
             val totalTiles = cols * rows

@@ -407,7 +407,7 @@ fun CanvasWorkspace(
     var zoomAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(project.projectId) {
-        snapshotFlow { (userZoom.coerceIn(0.25f, 8.0f) * 100f).roundToInt().coerceIn(25, 800) }
+        snapshotFlow { (userZoom.coerceIn(1.0f, 8.0f) * 100f).roundToInt().coerceIn(100, 800) }
             .distinctUntilChanged()
             .collect { pct -> onZoomPercentChanged(pct) }
     }
@@ -415,7 +415,7 @@ fun CanvasWorkspace(
     LaunchedEffect(resetZoomTrigger) {
         if (resetZoomTrigger > 0) {
             zoomAnimJob?.cancel()
-            val startZ = userZoom.coerceIn(0.25f, 8.0f)
+            val startZ = userZoom.coerceIn(1.0f, 8.0f)
             val startPan = userPan
             if (abs(startZ - 1f) < 0.01f && startPan.getDistance() < 1f) {
                 userZoom = 1.0f
@@ -425,7 +425,7 @@ fun CanvasWorkspace(
                     val anim = Animatable(0f)
                     anim.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) {
                         val t = value
-                        val nextZ = (startZ + (1.0f - startZ) * t).coerceIn(0.25f, 8.0f)
+                        val nextZ = (startZ + (1.0f - startZ) * t).coerceIn(1.0f, 8.0f)
                         userZoom = nextZ
                         userPan = Offset(startPan.x * (1f - t), startPan.y * (1f - t))
                     }
@@ -451,12 +451,12 @@ fun CanvasWorkspace(
     val currentCanvasH by rememberUpdatedState(project.canvasHeight)
     val currentLayers by rememberUpdatedState(project.layers)
     val currentSelectedLayerId by rememberUpdatedState(project.selectedLayerId)
-    val currentZoom by rememberUpdatedState(userZoom.coerceIn(0.25f, 8.0f))
+    val currentZoom by rememberUpdatedState(userZoom.coerceIn(1.0f, 8.0f))
     val currentPanOffset by rememberUpdatedState(userPan)
 
-    fun curTotalScale(): Float = currentBaseScale * currentZoom.coerceIn(0.25f, 8.0f)
+    fun curTotalScale(): Float = currentBaseScale * currentZoom.coerceIn(1.0f, 8.0f)
     fun curArtboardOrigin(): Offset {
-        val clampedZ = currentZoom.coerceIn(0.25f, 8.0f)
+        val clampedZ = currentZoom.coerceIn(1.0f, 8.0f)
         val ts = currentBaseScale * clampedZ
         val sw = currentCanvasW * ts
         val sh = currentCanvasH * ts
@@ -1005,23 +1005,31 @@ fun CanvasWorkspace(
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         val projNow = currentProject
         val bScale = currentBaseScale
-        val oldZoom = currentZoom.coerceIn(0.25f, 8.0f)
+        val oldZoom = currentZoom.coerceIn(1.0f, 8.0f)
         val safeFactor = if (zoomFactor.isFinite() && zoomFactor > 0.01f) zoomFactor.coerceIn(0.15f, 6f) else 1f
         val safePanX = if (panDelta.x.isFinite()) panDelta.x else 0f
         val safePanY = if (panDelta.y.isFinite()) panDelta.y else 0f
         val safeCentX = if (centroid.x.isFinite()) centroid.x else vpNow.width / 2f
         val safeCentY = if (centroid.y.isFinite()) centroid.y else vpNow.height / 2f
-        val minZoom = 0.25f
+        val minZoom = 1.0f
         val maxZoom = 8.0f
         val newZoom = (oldZoom * safeFactor).coerceIn(minZoom, maxZoom)
+        if (newZoom <= 1.005f) {
+            userZoom = 1.0f
+            userPan = Offset.Zero
+            return
+        }
         val ratio = if (oldZoom > 0.0001f) newZoom / oldZoom else 1f
         val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
         val focal = Offset(safeCentX - vpCenter.x, safeCentY - vpCenter.y)
 
         val scaledW = projNow.canvasWidth * bScale * newZoom
         val scaledH = projNow.canvasHeight * bScale * newZoom
-        val boundX = maxOf(vpNow.width * 0.45f, scaledW * 0.5f + vpNow.width * 0.25f)
-        val boundY = maxOf(vpNow.height * 0.45f, scaledH * 0.5f + vpNow.height * 0.25f)
+        val zoomFrac = ((newZoom - 1.0f) / 0.45f).coerceIn(0f, 1f)
+        val overflowX = ((scaledW - vpNow.width) * 0.5f).coerceAtLeast(0f)
+        val overflowY = ((scaledH - vpNow.height) * 0.5f).coerceAtLeast(0f)
+        val boundX = maxOf(overflowX + vpNow.width * 0.25f * zoomFrac, vpNow.width * 0.42f * zoomFrac)
+        val boundY = maxOf(overflowY + vpNow.height * 0.25f * zoomFrac, vpNow.height * 0.42f * zoomFrac)
 
         val curPan = currentPanOffset
         userZoom = newZoom
@@ -1032,24 +1040,27 @@ fun CanvasWorkspace(
     }
 
     fun animateZoomTo(targetZoom: Float, focalScreen: Offset? = null) {
-        val clamped = targetZoom.coerceIn(0.25f, 8.0f)
+        val clamped = targetZoom.coerceIn(1.0f, 8.0f)
         val vpNow = currentViewport
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         zoomAnimJob?.cancel()
-        val startZ = currentZoom.coerceIn(0.25f, 8.0f)
+        val startZ = currentZoom.coerceIn(1.0f, 8.0f)
         val startPan = currentPanOffset
         val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
         val focal = (focalScreen ?: vpCenter) - vpCenter
         val ratio = if (startZ > 0.0001f) clamped / startZ else 1f
-        val endPan = if (clamped <= 1.005f && focalScreen == null) {
+        val endPan = if (clamped <= 1.005f) {
             Offset.Zero
         } else {
             val projNow = currentProject
             val bScale = currentBaseScale
             val scaledW = projNow.canvasWidth * bScale * clamped
             val scaledH = projNow.canvasHeight * bScale * clamped
-            val boundX = maxOf(vpNow.width * 0.45f, scaledW * 0.5f + vpNow.width * 0.25f)
-            val boundY = maxOf(vpNow.height * 0.45f, scaledH * 0.5f + vpNow.height * 0.25f)
+            val zoomFrac = ((clamped - 1.0f) / 0.45f).coerceIn(0f, 1f)
+            val overflowX = ((scaledW - vpNow.width) * 0.5f).coerceAtLeast(0f)
+            val overflowY = ((scaledH - vpNow.height) * 0.5f).coerceAtLeast(0f)
+            val boundX = maxOf(overflowX + vpNow.width * 0.25f * zoomFrac, vpNow.width * 0.42f * zoomFrac)
+            val boundY = maxOf(overflowY + vpNow.height * 0.25f * zoomFrac, vpNow.height * 0.42f * zoomFrac)
             Offset(
                 x = ((startPan.x - focal.x) * ratio + focal.x).coerceIn(-boundX, boundX),
                 y = ((startPan.y - focal.y) * ratio + focal.y).coerceIn(-boundY, boundY)
@@ -1059,7 +1070,7 @@ fun CanvasWorkspace(
             val anim = Animatable(0f)
             anim.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) {
                 val t = value
-                val nextZ = (startZ + (clamped - startZ) * t).coerceIn(0.25f, 8.0f)
+                val nextZ = (startZ + (clamped - startZ) * t).coerceIn(1.0f, 8.0f)
                 userZoom = nextZ
                 userPan = Offset(
                     x = startPan.x + (endPan.x - startPan.x) * t,
@@ -1690,7 +1701,10 @@ fun CanvasWorkspace(
                                 val distRight = distPointToSegment(downScreen.x, downScreen.y, corners[1].x, corners[1].y, corners[2].x, corners[2].y)
                                 val distLeft = distPointToSegment(downScreen.x, downScreen.y, corners[0].x, corners[0].y, corners[3].x, corners[3].y)
                                 when (selected) {
-                                    is TextLayer -> edgeCandidates.add(ActiveHandle.TEXT_BOX_WIDTH to distRight)
+                                    is TextLayer -> {
+                                        edgeCandidates.add(ActiveHandle.TEXT_BOX_WIDTH to distRight)
+                                        edgeCandidates.add(ActiveHandle.TEXT_BOX_WIDTH_LEFT to distLeft)
+                                    }
                                     is ShapeLayer -> {
                                         edgeCandidates.add(ActiveHandle.RESIZE_RIGHT to distRight)
                                         edgeCandidates.add(ActiveHandle.RESIZE_LEFT to distLeft)
@@ -1994,7 +2008,7 @@ fun CanvasWorkspace(
                         }
 
                         // Always-on direct 2-finger pinch-zoom & 2-finger pan:
-                        // Immediately cancel/suppress any in-progress 1-finger drag (zero displacement & zero dirty Undo!)
+                        // Cancels any active 1-finger drag cleanly on 2nd finger down, while preserving quick 2-finger tap Undo
                         if (pressedCount >= 2) {
                             if (!multiTouchLocked) {
                                 multiTouchLocked = true
@@ -2021,8 +2035,6 @@ fun CanvasWorkspace(
                                 pendingEmptyDeselect = false
                                 pendingSelectLayerId = null
                                 mode = ActiveHandle.NONE
-                                isZoomPanGestureActive = true
-                                zoomAnimJob?.cancel()
                             }
                             if (skipTransitionFrames > 0) {
                                 skipTransitionFrames--
@@ -2035,9 +2047,10 @@ fun CanvasWorkspace(
                                 if (rawCentroid != Offset.Unspecified) {
                                     val stab = smoothedPinchCentroid?.let { lerp(it, rawCentroid, 0.55f) } ?: rawCentroid
                                     smoothedPinchCentroid = stab
+                                    val isRealPinchOrPan = twoFingerPanDist >= 4f || twoFingerZoomDelta >= 0.008f
                                     val zoomMoved = abs(rawZoom - 1f) >= 0.0005f
                                     val panMoved = rawPan.getDistance() >= 0.25f
-                                    if (zoomMoved || panMoved) {
+                                    if (isRealPinchOrPan && (zoomMoved || panMoved)) {
                                         isZoomPanGestureActive = true
                                         zoomAnimJob?.cancel()
                                         applyPinchZoomAndPan(rawZoom, rawPan, stab)
@@ -2395,9 +2408,12 @@ fun CanvasWorkspace(
                                     val localDx = deltaCanvas.x * axisXx + deltaCanvas.y * axisXy
                                     val absSx = abs(startScaleX).coerceAtLeast(0.05f)
                                     val absSy = abs(startScaleY).coerceAtLeast(0.05f)
-                                    val minBoxW = maxOf(CanvasRenderer.measureMinWordWidth(target), target.fontSize * 1.6f, 56f)
-                                    val nextW = (startWidth + localDx / absSx).coerceAtLeast(minBoxW)
+                                    val minBoxW = maxOf(target.fontSize * 0.9f, 36f)
                                     val unlinked = target.flowGroupId.isNullOrBlank()
+                                    val maxBoxW = if (unlinked && !target.wrapInEnabled) {
+                                        maxOf(startWidth, CanvasRenderer.measureMinUnwrappedTextWidth(target), minBoxW)
+                                    } else Float.POSITIVE_INFINITY
+                                    val nextW = (startWidth + localDx / absSx).coerceIn(minBoxW, maxBoxW)
                                     val autoSizedTemplate = target.copy(width = nextW, areaHeight = if (unlinked) 0f else target.areaHeight)
                                     val nextH = CanvasRenderer.measureTextLayerHeight(autoSizedTemplate)
                                     val shiftLocalX = (nextW - startWidth) * absSx * 0.5f
@@ -2457,9 +2473,12 @@ fun CanvasWorkspace(
                                     val localDx = -(deltaCanvas.x * axisXx + deltaCanvas.y * axisXy)
                                     val absSx = abs(startScaleX).coerceAtLeast(0.05f)
                                     val absSy = abs(startScaleY).coerceAtLeast(0.05f)
-                                    val minWordW = maxOf(CanvasRenderer.measureMinWordWidth(target), target.fontSize * 1.6f, 56f)
-                                    val nextW = (startWidth + localDx / absSx).coerceAtLeast(minWordW)
+                                    val minBoxW = maxOf(target.fontSize * 0.9f, 36f)
                                     val unlinked = target.flowGroupId.isNullOrBlank()
+                                    val maxBoxW = if (unlinked && !target.wrapInEnabled) {
+                                        maxOf(startWidth, CanvasRenderer.measureMinUnwrappedTextWidth(target), minBoxW)
+                                    } else Float.POSITIVE_INFINITY
+                                    val nextW = (startWidth + localDx / absSx).coerceIn(minBoxW, maxBoxW)
                                     val autoSizedTemplate = target.copy(width = nextW, areaHeight = if (unlinked) 0f else target.areaHeight)
                                     val nextH = CanvasRenderer.measureTextLayerHeight(autoSizedTemplate)
                                     val deltaDocW = nextW - startWidth
@@ -4179,19 +4198,30 @@ fun CanvasWorkspace(
                             if (isOffset) {
                                 drawLine(Color(0xAAFFFFFF), corners[3], cornerPt, strokeWidth = 1.1.dp.toPx())
                             }
-                            // Exact PixelLab Text Selection: Bottom-Left white circle (Scale) + Right vertical white pill (Wrap Width)
+                            // Exact PixelLab Text Selection: Bottom-Left white circle (Scale) + Left & Right vertical white pills (Wrap Width)
                             drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = cornerPt)
                             drawCircle(Color.White, radius = circleR, center = cornerPt)
 
                             if (hScreen >= 20.dp.toPx()) {
-                                val vEdge = corners[2] - corners[1]
-                                val vLen = hypot(vEdge.x, vEdge.y).coerceAtLeast(1f)
-                                val pillDir = Offset(vEdge.x / vLen, vEdge.y / vLen)
-                                val pillHalf = (minOf(10.dp.toPx(), vLen * 0.30f)).coerceAtLeast(4.dp.toPx())
-                                val pStart = rightMid - pillDir * pillHalf
-                                val pEnd = rightMid + pillDir * pillHalf
-                                drawLine(Color(0x88000000), pStart, pEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
-                                drawLine(Color.White, pStart, pEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
+                                val rEdge = corners[2] - corners[1]
+                                val rLen = hypot(rEdge.x, rEdge.y).coerceAtLeast(1f)
+                                val rDir = Offset(rEdge.x / rLen, rEdge.y / rLen)
+                                val rHalf = (minOf(10.dp.toPx(), rLen * 0.30f)).coerceAtLeast(4.dp.toPx())
+                                val rpStart = rightMid - rDir * rHalf
+                                val rpEnd = rightMid + rDir * rHalf
+                                drawLine(Color(0x88000000), rpStart, rpEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
+                                drawLine(Color.White, rpStart, rpEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
+
+                                if (wScreen >= 18.dp.toPx()) {
+                                    val lEdge = corners[3] - corners[0]
+                                    val lLen = hypot(lEdge.x, lEdge.y).coerceAtLeast(1f)
+                                    val lDir = Offset(lEdge.x / lLen, lEdge.y / lLen)
+                                    val lHalf = (minOf(10.dp.toPx(), lLen * 0.30f)).coerceAtLeast(4.dp.toPx())
+                                    val lpStart = leftMid - lDir * lHalf
+                                    val lpEnd = leftMid + lDir * lHalf
+                                    drawLine(Color(0x88000000), lpStart, lpEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
+                                    drawLine(Color.White, lpStart, lpEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
+                                }
                             }
                         } else if (selected is ShapeLayer) {
                             val (cornerPt, isOffset) = computeOutwardCornerHandle(
@@ -4509,25 +4539,6 @@ fun CanvasWorkspace(
                         }
                     }
             )
-            // Subtle non-intrusive pill hint at top-center while Zoom Mode is active
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (isRulerEnabled) 26.dp else 10.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xCC111111))
-                    .border(0.75.dp, Color(0x44FFFFFF), RoundedCornerShape(14.dp))
-                    .clickable { onExitZoomMode() }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "Zoom Mode ON · Tap 🔍 to select layers",
-                    color = Color(0xFFE5E7EB),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
-            }
         }
 
         // Direct On-Canvas Magnifying Loupe Eyedropper Overlay (for Erase Color)

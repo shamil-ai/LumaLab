@@ -2279,7 +2279,176 @@ private fun ToolParameterContent(
     val textLayer = selected as? TextLayer
 
     when (tool) {
-        ToolKey.TEXT_STYLES -> if (textLayer != null) {
+        ToolKey.TEXT_STYLES, ToolKey.TEXT_SIZE, ToolKey.TEXT_PADDING, ToolKey.TEXT_COLOR,
+        ToolKey.TEXT_STYLE, ToolKey.TEXT_FORMAT, ToolKey.TEXT_ALIGN, ToolKey.TEXT_SPACING,
+        ToolKey.TEXT_LINE_SPACING, ToolKey.TEXT_BACKGROUND, ToolKey.TEXT_3D_DEPTH,
+        ToolKey.TEXT_3D_SHADOW, ToolKey.TEXT_REFLECTION, ToolKey.TEXT_CURVE -> if (textLayer != null) {
+            ToolTextParameterContent(
+                tool = tool,
+                textLayer = textLayer,
+                renderEyedropperBitmap = renderEyedropperBitmap,
+                buildEyedropperSources = buildEyedropperSources,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
+                onUpdateText = onUpdateText,
+                liveTransform = liveTransform,
+                liveTransformFlow = liveTransformFlow,
+                onUpdateLiveTransform = onUpdateLiveTransform,
+                onCommitLiveTransform = onCommitLiveTransform,
+                onAlignRelative = onAlignRelative,
+                onDistributeLayers = onDistributeLayers,
+                onOpenTextStylesBrowser = onOpenTextStylesBrowser,
+                onSaveTextStyle = onSaveTextStyle,
+                onApplyToolDrawer = onApplyToolDrawer,
+                onSwitchTool = onSwitchTool
+            )
+        }
+        ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS, ToolKey.LAYER_TEXT_WRAP, ToolKey.BG_PAGE_LAYOUT -> ToolPublishingParameterContent(
+            tool = tool,
+            ui = ui,
+            project = project,
+            selected = selected,
+            textLayer = textLayer,
+            onBeginGesture = onBeginGesture,
+            onEndGesture = onEndGesture,
+            onUpdateText = onUpdateText,
+            onAutoFitTextFontSize = onAutoFitTextFontSize,
+            onUpdateImage = onUpdateImage,
+            onUpdateShape = onUpdateShape,
+            onUpdateVectorLayer = onUpdateVectorLayer,
+            onUpdateBezierLayer = onUpdateBezierLayer,
+            onUpdateInShapeText = onUpdateInShapeText,
+            onEditInShapeText = onEditInShapeText,
+            onOpenInShapeFontDialog = onOpenInShapeFontDialog,
+            onAddLinkedTextFrame = onAddLinkedTextFrame,
+            onLinkFramesFlow = onLinkFramesFlow,
+            onUnlinkFrameFlow = onUnlinkFrameFlow,
+            onInsertColumnBreak = onInsertColumnBreak,
+            onInsertBoxBreak = onInsertBoxBreak,
+            onSelectLayerById = onSelectLayerById,
+            onTogglePreviewMode = onTogglePreviewMode,
+            onUpdateGridConfig = onUpdateGridConfig
+        )
+        ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE,
+        ToolKey.TEXT_STROKE, ToolKey.LAYER_STROKE,
+        ToolKey.TEXT_SHADOW, ToolKey.LAYER_SHADOW,
+        ToolKey.TEXT_INNER_SHADOW, ToolKey.LAYER_INNER_SHADOW,
+        ToolKey.TEXT_EMBOSS, ToolKey.LAYER_EMBOSS,
+        ToolKey.TEXT_FILTER, ToolKey.LAYER_FILTER,
+        ToolKey.TEXT_OPACITY, ToolKey.LAYER_OPACITY,
+        ToolKey.TEXT_ROTATE, ToolKey.LAYER_ROTATE,
+        ToolKey.TEXT_3D_ROTATE, ToolKey.LAYER_3D_ROTATE,
+        ToolKey.LAYER_3D_SHAPE,
+        ToolKey.TEXT_PERSPECTIVE, ToolKey.LAYER_PERSPECTIVE -> if (selected != null) {
+            ToolLayerEffectParameterContent(
+                tool = tool,
+                ui = ui,
+                project = project,
+                selected = selected,
+                renderEyedropperBitmap = renderEyedropperBitmap,
+                buildEyedropperSources = buildEyedropperSources,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture,
+                onUpdateLayer = onUpdateLayer,
+                onUpdateTransform = onUpdateTransform,
+                liveTransform = liveTransform,
+                liveTransformFlow = liveTransformFlow,
+                onUpdateLiveTransform = onUpdateLiveTransform,
+                onCommitLiveTransform = onCommitLiveTransform,
+                onPickTexture = onPickTexture,
+                onToggleFilterBrush = onToggleFilterBrush,
+                onUpdateFilterBrush = onUpdateFilterBrush,
+                onClearFilterBrush = onClearFilterBrush
+            )
+        }
+        ToolKey.STICKER_PICKER, ToolKey.BEZIER_EDITOR, ToolKey.ARROW_EDITOR,
+        ToolKey.IMAGE_TO_VECTOR, ToolKey.LAYER_CORNERS, ToolKey.LAYER_BLENDING,
+        ToolKey.SHAPE_PICKER, ToolKey.LAYER_COLOR, ToolKey.LAYER_COLOR_OVERLAY,
+        ToolKey.LAYER_ERASE_COLOR, ToolKey.LAYER_SIZE, ToolKey.LAYER_POSITION,
+        ToolKey.LAYER_RELATIVE_POS, ToolKey.LAYER_LINK, ToolKey.BG_COLOR -> ToolShapeAndMiscParameterContent(
+            tool = tool,
+            ui = ui,
+            project = project,
+            selected = selected,
+            renderEyedropperBitmap = renderEyedropperBitmap,
+            buildEyedropperSources = buildEyedropperSources,
+            onBeginGesture = onBeginGesture,
+            onEndGesture = onEndGesture,
+            onUpdateLayer = onUpdateLayer,
+            onUpdateShape = onUpdateShape,
+            onUpdateImage = onUpdateImage,
+            onUpdateBezierLayer = onUpdateBezierLayer,
+            onUpdateArrowLayer = onUpdateArrowLayer,
+            onUpdateVectorLayer = onUpdateVectorLayer,
+            onUpdateVectorizeParams = onUpdateVectorizeParams,
+            onApplyVectorize = onApplyVectorize,
+            onApplyVectorizeAndEditNodes = onApplyVectorizeAndEditNodes,
+            onSelectSiblingBezier = onSelectSiblingBezier,
+            onSaveVectorSvg = onSaveVectorSvg,
+            onSetBezierEditMode = onSetBezierEditMode,
+            onToggleBezierTextMode = onToggleBezierTextMode,
+            onEditBezierText = onEditBezierText,
+            onOpenBezierFontDialog = onOpenBezierFontDialog,
+            onSelectBezierNode = onSelectBezierNode,
+            onAddStickerItem = onAddStickerItem,
+            onAddCustomSticker = onAddCustomSticker,
+            onPickDesignerIcon = onPickDesignerIcon,
+            stickerNavRequest = stickerNavRequest,
+            onOpenDownloadsManager = onOpenDownloadsManager,
+            onOpenAssetSettings = onOpenAssetSettings,
+            onUpdateTransform = onUpdateTransform,
+            liveTransform = liveTransform,
+            liveTransformFlow = liveTransformFlow,
+            onUpdateLiveTransform = onUpdateLiveTransform,
+            onCommitLiveTransform = onCommitLiveTransform,
+            onAlignRelative = onAlignRelative,
+            onDistributeLayers = onDistributeLayers,
+            onAddShape = onAddShape,
+            onSetBackground = onSetBackground,
+            onApplyToolDrawer = onApplyToolDrawer,
+            onOpenEraseColorLoupe = onOpenEraseColorLoupe,
+            onOpenProSuiteDialog = onOpenProSuiteDialog,
+            onCommitEditedImageBitmap = onCommitEditedImageBitmap
+        )
+        ToolKey.FX_ROTATE, ToolKey.FX_VIGNETTE, ToolKey.FX_NOISE, ToolKey.FX_STRIPES,
+        ToolKey.FX_BRIGHTNESS, ToolKey.FX_CONTRAST, ToolKey.FX_HUE, ToolKey.FX_SATURATION -> ToolFxParameterContent(
+            tool = tool,
+            ui = ui,
+            project = project,
+            onBeginGesture = onBeginGesture,
+            onEndGesture = onEndGesture,
+            onRotateCanvas90 = onRotateCanvas90,
+            onUpdateEffects = onUpdateEffects,
+            onToggleFilterBrush = onToggleFilterBrush,
+            onUpdateFilterBrush = onUpdateFilterBrush,
+            onClearFilterBrush = onClearFilterBrush
+        )
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ToolTextParameterContent(
+    tool: ToolKey,
+    textLayer: TextLayer,
+    renderEyedropperBitmap: () -> Bitmap?,
+    buildEyedropperSources: () -> List<EyedropperSource>,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
+    onUpdateText: (Boolean, (TextLayer) -> TextLayer) -> Unit,
+    liveTransform: LiveTransformPreview?,
+    liveTransformFlow: kotlinx.coroutines.flow.StateFlow<LiveTransformPreview?>?,
+    onUpdateLiveTransform: (String, Float, Float, Float, Float, Float, Float?) -> Unit,
+    onCommitLiveTransform: () -> Unit,
+    onAlignRelative: (Float?, Float?, Int) -> Unit,
+    onDistributeLayers: (Int, Int, Float?) -> Unit,
+    onOpenTextStylesBrowser: () -> Unit,
+    onSaveTextStyle: () -> Unit,
+    onApplyToolDrawer: () -> Unit,
+    onSwitchTool: (ToolKey) -> Unit
+) {
+    when (tool) {
+        ToolKey.TEXT_STYLES -> {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2645,33 +2814,151 @@ private fun ToolParameterContent(
                 }
             }
         }
-        ToolKey.TEXT_WRAP, ToolKey.TEXT_COLUMNS, ToolKey.LAYER_TEXT_WRAP, ToolKey.BG_PAGE_LAYOUT -> ToolPublishingParameterContent(
-            tool = tool,
-            ui = ui,
-            project = project,
-            selected = selected,
-            textLayer = textLayer,
-            onBeginGesture = onBeginGesture,
-            onEndGesture = onEndGesture,
-            onUpdateText = onUpdateText,
-            onAutoFitTextFontSize = onAutoFitTextFontSize,
-            onUpdateImage = onUpdateImage,
-            onUpdateShape = onUpdateShape,
-            onUpdateVectorLayer = onUpdateVectorLayer,
-            onUpdateBezierLayer = onUpdateBezierLayer,
-            onUpdateInShapeText = onUpdateInShapeText,
-            onEditInShapeText = onEditInShapeText,
-            onOpenInShapeFontDialog = onOpenInShapeFontDialog,
-            onAddLinkedTextFrame = onAddLinkedTextFrame,
-            onLinkFramesFlow = onLinkFramesFlow,
-            onUnlinkFrameFlow = onUnlinkFrameFlow,
-            onInsertColumnBreak = onInsertColumnBreak,
-            onInsertBoxBreak = onInsertBoxBreak,
-            onSelectLayerById = onSelectLayerById,
-            onTogglePreviewMode = onTogglePreviewMode,
-            onUpdateGridConfig = onUpdateGridConfig
-        )
-        ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE -> if (selected != null) {
+        ToolKey.TEXT_3D_DEPTH -> {
+            PixelLabLayer3DEditor(
+                cfg = textLayer.toLayer3DConfig(),
+                renderEyedropperBitmap = renderEyedropperBitmap,
+                buildEyedropperSources = buildEyedropperSources,
+                onBeginGesture = onBeginGesture,
+                onEndGesture = onEndGesture
+            ) { nextCfg ->
+                onUpdateText(false) { it.withLayer3DConfig(nextCfg) }
+            }
+        }
+        ToolKey.TEXT_3D_SHADOW -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PixelLabToggleRow("Enabled", textLayer.shadow3dEnabled) { en ->
+                    onUpdateText(false) { it.copy(shadow3dEnabled = en) }
+                }
+                if (textLayer.shadow3dEnabled) {
+                    ColorSwatchStrip(
+                        selectedColor = textLayer.shadow3dColor,
+                        onRequestEyedropperBitmap = renderEyedropperBitmap,
+                        onRequestEyedropperSources = buildEyedropperSources
+                    ) { c -> onUpdateText(false) { it.copy(shadow3dColor = c) } }
+                    PixelLabSlider("opacity", textLayer.shadow3dOpacity, 0f..100f, "${textLayer.shadow3dOpacity.roundToInt()}%", onValueChangeFinished = onEndGesture) {
+                        onBeginGesture(); onUpdateText(false) { l -> l.copy(shadow3dOpacity = it) }
+                    }
+                    PixelLabSlider("blur radius", textLayer.shadow3dBlur, 0f..25f, "${textLayer.shadow3dBlur.roundToInt()}", onValueChangeFinished = onEndGesture) {
+                        onBeginGesture(); onUpdateText(false) { l -> l.copy(shadow3dBlur = it) }
+                    }
+                    PixelLabSlider("expand by", textLayer.shadow3dExpand, 0f..100f, "${textLayer.shadow3dExpand.roundToInt()}%", onValueChangeFinished = onEndGesture) {
+                        onBeginGesture(); onUpdateText(false) { l -> l.copy(shadow3dExpand = it) }
+                    }
+                }
+            }
+        }
+        ToolKey.TEXT_REFLECTION -> {
+            PixelLabToggleRow("Enabled", textLayer.reflectionEnabled) { en ->
+                onUpdateText(false) { it.copy(reflectionEnabled = en) }
+            }
+            if (textLayer.reflectionEnabled) {
+                PixelLabSlider("vertical offset", textLayer.reflectionOffsetY, -100f..100f, "${textLayer.reflectionOffsetY.roundToInt()}", resetValue = 0f, onValueChangeFinished = onEndGesture) {
+                    onBeginGesture(); onUpdateText(false) { l -> l.copy(reflectionOffsetY = it) }
+                }
+                PixelLabSlider("opacity", textLayer.reflectionOpacity * 100f, 0f..100f, "${(textLayer.reflectionOpacity * 100f).roundToInt()}%", onValueChangeFinished = onEndGesture) {
+                    onBeginGesture(); onUpdateText(false) { l -> l.copy(reflectionOpacity = it / 100f) }
+                }
+            }
+        }
+        ToolKey.TEXT_CURVE -> {
+            var lastCurveAngle by remember(textLayer.id) {
+                mutableFloatStateOf(if (kotlin.math.abs(textLayer.curveAngle) > 0.5f) textLayer.curveAngle else 60f)
+            }
+            if (kotlin.math.abs(textLayer.curveAngle) > 0.5f) {
+                lastCurveAngle = textLayer.curveAngle
+            }
+            val curveEnabled = kotlin.math.abs(textLayer.curveAngle) > 0.5f
+            val curvePct = ((textLayer.curveAngle / 360f) * 100f).roundToInt()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    PixelLabToggleRow("Enabled", curveEnabled) { en ->
+                        onUpdateText(true) { l ->
+                            l.copy(curveAngle = if (en) lastCurveAngle else 0f)
+                        }
+                    }
+                }
+                PixelLabFlatButton("Reset", false, iconRes = R.drawable.pl_reset_24) {
+                    onUpdateText(true) { l -> l.copy(curveAngle = 0f) }
+                }
+            }
+            PixelLabSlider(
+                "bending",
+                textLayer.curveAngle,
+                -360f..360f,
+                "${curvePct}%",
+                resetValue = 0f,
+                onValueChangeFinished = onEndGesture
+            ) {
+                onBeginGesture(); onUpdateText(false) { l -> l.copy(curveAngle = it) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                TextPathPreset.entries.forEach { preset ->
+                    PixelLabFlatButton(preset.label, textLayer.textPathPreset == preset) {
+                        onUpdateText(true) { l -> l.copy(textPathPreset = preset) }
+                    }
+                }
+            }
+            if (textLayer.textPathPreset != TextPathPreset.NONE) {
+                PixelLabSlider(
+                    "path depth",
+                    textLayer.textPathIntensity,
+                    -100f..100f,
+                    "${textLayer.textPathIntensity.roundToInt()}%",
+                    resetValue = 50f,
+                    onValueChangeFinished = onEndGesture
+                ) {
+                    onBeginGesture(); onUpdateText(false) { l -> l.copy(textPathIntensity = it) }
+                }
+                PixelLabSlider(
+                    "path offset",
+                    textLayer.textPathOffset,
+                    -100f..100f,
+                    "${textLayer.textPathOffset.roundToInt()}%",
+                    resetValue = 0f,
+                    onValueChangeFinished = onEndGesture
+                ) {
+                    onBeginGesture(); onUpdateText(false) { l -> l.copy(textPathOffset = it) }
+                }
+            }
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ToolLayerEffectParameterContent(
+    tool: ToolKey,
+    ui: LumaUiState,
+    project: ProjectState,
+    selected: CanvasLayer,
+    renderEyedropperBitmap: () -> Bitmap?,
+    buildEyedropperSources: () -> List<EyedropperSource>,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
+    onUpdateLayer: (Boolean, (CanvasLayer) -> CanvasLayer) -> Unit,
+    onUpdateTransform: (Float?, Float?, Float?, Float?, Float?, Boolean) -> Unit,
+    liveTransform: LiveTransformPreview?,
+    liveTransformFlow: kotlinx.coroutines.flow.StateFlow<LiveTransformPreview?>?,
+    onUpdateLiveTransform: (String, Float, Float, Float, Float, Float, Float?) -> Unit,
+    onCommitLiveTransform: () -> Unit,
+    onPickTexture: () -> Unit,
+    onToggleFilterBrush: (isGlobal: Boolean) -> Unit,
+    onUpdateFilterBrush: (size: Float?, eraser: Boolean?) -> Unit,
+    onClearFilterBrush: (isGlobal: Boolean) -> Unit
+) {
+    when (tool) {
+        ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE -> {
             val (curTex, curScale, curMaintain) = UniversalLayerToolHelper.getTexture(selected)
             val texBmp by produceState<Bitmap?>(initialValue = null, key1 = curTex) {
                 value = if (curTex.isNullOrBlank()) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -2951,17 +3238,6 @@ private fun ToolParameterContent(
                 }
             }
         }
-        ToolKey.TEXT_3D_DEPTH -> if (textLayer != null) {
-            PixelLabLayer3DEditor(
-                cfg = textLayer.toLayer3DConfig(),
-                renderEyedropperBitmap = renderEyedropperBitmap,
-                buildEyedropperSources = buildEyedropperSources,
-                onBeginGesture = onBeginGesture,
-                onEndGesture = onEndGesture
-            ) { nextCfg ->
-                onUpdateText(false) { it.withLayer3DConfig(nextCfg) }
-            }
-        }
         ToolKey.LAYER_3D_SHAPE -> {
             val cur3d = UniversalLayerToolHelper.getLayer3D(selected)
             if (cur3d != null) {
@@ -2976,114 +3252,7 @@ private fun ToolParameterContent(
                 }
             }
         }
-        ToolKey.TEXT_3D_SHADOW -> if (textLayer != null) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                PixelLabToggleRow("Enabled", textLayer.shadow3dEnabled) { en ->
-                    onUpdateText(false) { it.copy(shadow3dEnabled = en) }
-                }
-                if (textLayer.shadow3dEnabled) {
-                    ColorSwatchStrip(
-                        selectedColor = textLayer.shadow3dColor,
-                        onRequestEyedropperBitmap = renderEyedropperBitmap,
-                        onRequestEyedropperSources = buildEyedropperSources
-                    ) { c -> onUpdateText(false) { it.copy(shadow3dColor = c) } }
-                    PixelLabSlider("opacity", textLayer.shadow3dOpacity, 0f..100f, "${textLayer.shadow3dOpacity.roundToInt()}%", onValueChangeFinished = onEndGesture) {
-                        onBeginGesture(); onUpdateText(false) { l -> l.copy(shadow3dOpacity = it) }
-                    }
-                    PixelLabSlider("blur radius", textLayer.shadow3dBlur, 0f..25f, "${textLayer.shadow3dBlur.roundToInt()}", onValueChangeFinished = onEndGesture) {
-                        onBeginGesture(); onUpdateText(false) { l -> l.copy(shadow3dBlur = it) }
-                    }
-                    PixelLabSlider("expand by", textLayer.shadow3dExpand, 0f..100f, "${textLayer.shadow3dExpand.roundToInt()}%", onValueChangeFinished = onEndGesture) {
-                        onBeginGesture(); onUpdateText(false) { l -> l.copy(shadow3dExpand = it) }
-                    }
-                }
-            }
-        }
-        ToolKey.TEXT_REFLECTION -> if (textLayer != null) {
-            PixelLabToggleRow("Enabled", textLayer.reflectionEnabled) { en ->
-                onUpdateText(false) { it.copy(reflectionEnabled = en) }
-            }
-            if (textLayer.reflectionEnabled) {
-                PixelLabSlider("vertical offset", textLayer.reflectionOffsetY, -100f..100f, "${textLayer.reflectionOffsetY.roundToInt()}", resetValue = 0f, onValueChangeFinished = onEndGesture) {
-                    onBeginGesture(); onUpdateText(false) { l -> l.copy(reflectionOffsetY = it) }
-                }
-                PixelLabSlider("opacity", textLayer.reflectionOpacity * 100f, 0f..100f, "${(textLayer.reflectionOpacity * 100f).roundToInt()}%", onValueChangeFinished = onEndGesture) {
-                    onBeginGesture(); onUpdateText(false) { l -> l.copy(reflectionOpacity = it / 100f) }
-                }
-            }
-        }
-        ToolKey.TEXT_CURVE -> if (textLayer != null) {
-            var lastCurveAngle by remember(textLayer.id) {
-                mutableFloatStateOf(if (kotlin.math.abs(textLayer.curveAngle) > 0.5f) textLayer.curveAngle else 60f)
-            }
-            if (kotlin.math.abs(textLayer.curveAngle) > 0.5f) {
-                lastCurveAngle = textLayer.curveAngle
-            }
-            val curveEnabled = kotlin.math.abs(textLayer.curveAngle) > 0.5f
-            val curvePct = ((textLayer.curveAngle / 360f) * 100f).roundToInt()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    PixelLabToggleRow("Enabled", curveEnabled) { en ->
-                        onUpdateText(true) { l ->
-                            l.copy(curveAngle = if (en) lastCurveAngle else 0f)
-                        }
-                    }
-                }
-                PixelLabFlatButton("Reset", false, iconRes = R.drawable.pl_reset_24) {
-                    onUpdateText(true) { l -> l.copy(curveAngle = 0f) }
-                }
-            }
-            PixelLabSlider(
-                "bending",
-                textLayer.curveAngle,
-                -360f..360f,
-                "${curvePct}%",
-                resetValue = 0f,
-                onValueChangeFinished = onEndGesture
-            ) {
-                onBeginGesture(); onUpdateText(false) { l -> l.copy(curveAngle = it) }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                TextPathPreset.entries.forEach { preset ->
-                    PixelLabFlatButton(preset.label, textLayer.textPathPreset == preset) {
-                        onUpdateText(true) { l -> l.copy(textPathPreset = preset) }
-                    }
-                }
-            }
-            if (textLayer.textPathPreset != TextPathPreset.NONE) {
-                PixelLabSlider(
-                    "path depth",
-                    textLayer.textPathIntensity,
-                    -100f..100f,
-                    "${textLayer.textPathIntensity.roundToInt()}%",
-                    resetValue = 50f,
-                    onValueChangeFinished = onEndGesture
-                ) {
-                    onBeginGesture(); onUpdateText(false) { l -> l.copy(textPathIntensity = it) }
-                }
-                PixelLabSlider(
-                    "path offset",
-                    textLayer.textPathOffset,
-                    -100f..100f,
-                    "${textLayer.textPathOffset.roundToInt()}%",
-                    resetValue = 0f,
-                    onValueChangeFinished = onEndGesture
-                ) {
-                    onBeginGesture(); onUpdateText(false) { l -> l.copy(textPathOffset = it) }
-                }
-            }
-        }
-        ToolKey.TEXT_PERSPECTIVE, ToolKey.LAYER_PERSPECTIVE -> if (selected != null) {
+        ToolKey.TEXT_PERSPECTIVE, ToolKey.LAYER_PERSPECTIVE -> {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3178,6 +3347,57 @@ private fun ToolParameterContent(
                 }
             }
         }
+        else -> Unit
+    }
+}
+
+@Composable
+private fun ToolShapeAndMiscParameterContent(
+    tool: ToolKey,
+    ui: LumaUiState,
+    project: ProjectState,
+    selected: CanvasLayer?,
+    renderEyedropperBitmap: () -> Bitmap?,
+    buildEyedropperSources: () -> List<EyedropperSource>,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
+    onUpdateLayer: (Boolean, (CanvasLayer) -> CanvasLayer) -> Unit,
+    onUpdateShape: (Boolean, (ShapeLayer) -> ShapeLayer) -> Unit,
+    onUpdateImage: (Boolean, (ImageLayer) -> ImageLayer) -> Unit,
+    onUpdateBezierLayer: (Boolean, (BezierLayer) -> BezierLayer) -> Unit,
+    onUpdateArrowLayer: (Boolean, (ArrowLayer) -> ArrowLayer) -> Unit,
+    onUpdateVectorLayer: (Boolean, (VectorLayer) -> VectorLayer) -> Unit,
+    onUpdateVectorizeParams: (VectorizeMode?, Int?, Float?, Boolean?, Float?, Boolean?, Float?, Boolean?, Boolean?, Float?) -> Unit,
+    onApplyVectorize: () -> Unit,
+    onApplyVectorizeAndEditNodes: () -> Unit,
+    onSelectSiblingBezier: (Int) -> Unit,
+    onSaveVectorSvg: (ExportFormat) -> Unit,
+    onSetBezierEditMode: (Int) -> Unit,
+    onToggleBezierTextMode: () -> Unit,
+    onEditBezierText: () -> Unit,
+    onOpenBezierFontDialog: () -> Unit,
+    onSelectBezierNode: (Int?) -> Unit,
+    onAddStickerItem: (AssetMediaItem) -> Unit,
+    onAddCustomSticker: (String, String) -> Unit,
+    onPickDesignerIcon: (org.lumalab.app.assets.DesignerVectorIcon) -> Unit,
+    stickerNavRequest: AssetNavigateRequest?,
+    onOpenDownloadsManager: (() -> Unit)?,
+    onOpenAssetSettings: (() -> Unit)?,
+    onUpdateTransform: (Float?, Float?, Float?, Float?, Float?, Boolean) -> Unit,
+    liveTransform: LiveTransformPreview?,
+    liveTransformFlow: kotlinx.coroutines.flow.StateFlow<LiveTransformPreview?>?,
+    onUpdateLiveTransform: (String, Float, Float, Float, Float, Float, Float?) -> Unit,
+    onCommitLiveTransform: () -> Unit,
+    onAlignRelative: (Float?, Float?, Int) -> Unit,
+    onDistributeLayers: (Int, Int, Float?) -> Unit,
+    onAddShape: (ShapeType) -> Unit,
+    onSetBackground: (CanvasBackground) -> Unit,
+    onApplyToolDrawer: () -> Unit,
+    onOpenEraseColorLoupe: (Int) -> Unit,
+    onOpenProSuiteDialog: (org.lumalab.app.ui.dialogs.ProSuiteDialogType) -> Unit,
+    onCommitEditedImageBitmap: (String, Bitmap) -> Unit
+) {
+    when (tool) {
         ToolKey.STICKER_PICKER -> {
             StickerEmojiDrawerContent(
                 typography = ui.typography,
@@ -3683,19 +3903,6 @@ private fun ToolParameterContent(
                 onSelectGradient = { g -> onSetBackground(CanvasBackground.Gradient(g)) }
             )
         }
-        ToolKey.FX_ROTATE, ToolKey.FX_VIGNETTE, ToolKey.FX_NOISE, ToolKey.FX_STRIPES,
-        ToolKey.FX_BRIGHTNESS, ToolKey.FX_CONTRAST, ToolKey.FX_HUE, ToolKey.FX_SATURATION -> ToolFxParameterContent(
-            tool = tool,
-            ui = ui,
-            project = project,
-            onBeginGesture = onBeginGesture,
-            onEndGesture = onEndGesture,
-            onRotateCanvas90 = onRotateCanvas90,
-            onUpdateEffects = onUpdateEffects,
-            onToggleFilterBrush = onToggleFilterBrush,
-            onUpdateFilterBrush = onUpdateFilterBrush,
-            onClearFilterBrush = onClearFilterBrush
-        )
         else -> Unit
     }
 }
@@ -4678,9 +4885,11 @@ private fun EraseColorDrawerContent(
     val isImgLayer = layer is ImageLayer
     var eraseTab by remember(layer.id) { mutableIntStateOf(0) } // 0 = Manual Color, 1 = Auto Remove BG
     val scope = rememberCoroutineScope()
+    val dockCtx = LocalContext.current
     var autoBgSoftness by remember(layer.id) { mutableFloatStateOf(2.5f) }
     var autoBgBusy by remember(layer.id) { mutableStateOf(false) }
     var autoBgResult by remember(layer.id) { mutableStateOf<Bitmap?>(null) }
+    var autoBgEngineBadge by remember(layer.id) { mutableStateOf<String?>(null) }
     var autoBgUndoStack by remember(layer.id) { mutableStateOf<List<Bitmap>>(emptyList()) }
 
     fun triggerAutoRemoveBg(img: ImageLayer) {
@@ -4692,14 +4901,21 @@ private fun EraseColorDrawerContent(
             }
             if (src != null && !src.isRecycled) {
                 val prev = autoBgResult
-                val res = OfflineBgRemover.removeBackground(src, autoBgSoftness)
-                res.onSuccess { cutout ->
+                val refine = (autoBgSoftness / 2f).roundToInt().coerceIn(0, 5)
+                val res = org.lumalab.app.engine.BestQualityEngineSelector.removeBackgroundBestQuality(
+                    context = dockCtx,
+                    source = src,
+                    edgeRefine = refine,
+                    featherPx = autoBgSoftness
+                )
+                res.onSuccess { bgRes ->
                     if (prev != null && !prev.isRecycled) {
                         autoBgUndoStack = (autoBgUndoStack + prev).takeLast(5)
                     } else {
                         autoBgUndoStack = (autoBgUndoStack + src).takeLast(5)
                     }
-                    autoBgResult = cutout
+                    autoBgResult = bgRes.bitmap
+                    autoBgEngineBadge = bgRes.engineLabel
                 }
             }
             autoBgBusy = false
@@ -4795,6 +5011,19 @@ private fun EraseColorDrawerContent(
                             color = Color.White,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    autoBgEngineBadge?.let { badge ->
+                        Text(
+                            text = badge,
+                            color = Color.White,
+                            fontSize = 8.sp,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(Color(0xAA000000))
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
                         )
                     }
                 }
@@ -5204,7 +5433,7 @@ private fun TextFormatPanelContent(
                                 val nextFs = (l.fontSize - 2f).coerceAtLeast(6f)
                                 val ratio = if (l.fontSize > 1f) nextFs / l.fontSize else 1f
                                 val temp = l.copy(fontSize = nextFs)
-                                val nw = maxOf(l.width * ratio, CanvasRenderer.measureMinWordWidth(temp))
+                                val nw = maxOf(l.width * ratio, nextFs * 0.9f, 36f)
                                 val u = temp.copy(width = nw)
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }
@@ -5214,7 +5443,7 @@ private fun TextFormatPanelContent(
                                 val nextFs = (l.fontSize + 2f).coerceAtLeast(6f)
                                 val ratio = if (l.fontSize > 1f) nextFs / l.fontSize else 1f
                                 val temp = l.copy(fontSize = nextFs)
-                                val nw = maxOf(l.width * ratio, CanvasRenderer.measureMinWordWidth(temp))
+                                val nw = maxOf(l.width * ratio, nextFs * 0.9f, 36f)
                                 val u = temp.copy(width = nw)
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }
@@ -5226,7 +5455,7 @@ private fun TextFormatPanelContent(
                                 val nextFs = nextFsRaw.coerceAtLeast(6f)
                                 val ratio = if (l.fontSize > 1f) nextFs / l.fontSize else 1f
                                 val temp = l.copy(fontSize = nextFs)
-                                val nw = maxOf(l.width * ratio, CanvasRenderer.measureMinWordWidth(temp))
+                                val nw = maxOf(l.width * ratio, nextFs * 0.9f, 36f)
                                 val u = temp.copy(width = nw)
                                 u.copy(height = CanvasRenderer.measureTextLayerHeight(u))
                             }

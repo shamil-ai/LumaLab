@@ -12,13 +12,34 @@ import kotlinx.coroutines.launch
 import org.lumalab.app.LumaLabApplication
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.roundToInt
 
 enum class DevicePerformanceTier {
     LOW,
     MID,
     HIGH
 }
+
+enum class RamSafetyClass(
+    val label: String,
+    val baseTilePx: Int,
+    val llmContextTokens: Int
+) {
+    LOW_3GB("<= 3 GB RAM", 192, 1024),
+    MID_4GB("4 GB RAM", 192, 1024),
+    UPPER_6GB("6 GB RAM", 256, 2048),
+    HIGH_8GB("8 GB RAM", 384, 2048),
+    ULTRA_12GB("10–12+ GB RAM", 512, 4096)
+}
+
+data class LiveMemoryBudget(
+    val totalRamMb: Long,
+    val availRamMb: Long,
+    val isLowMemory: Boolean,
+    val ramClass: RamSafetyClass,
+    val adaptiveTilePx: Int,
+    val safeWorkerThreads: Int,
+    val llmContextTokens: Int
+)
 
 data class DeviceTierProfile(
     val tier: DevicePerformanceTier,
@@ -37,8 +58,9 @@ data class DeviceTierProfile(
 
 /**
  * Lightweight singleton initialized once on app start (zero Main-Thread stall).
- * Classifies every Android device into LOW / MID / HIGH tiers and coordinates
- * cache caps, background concurrency, and aggressive trim on memory pressure.
+ * Classifies every Android device into LOW / MID / HIGH tiers and fine-grained RAM classes
+ * (`<=3GB`, `4GB`, `6GB`, `8GB`, `12GB+`), queries live `availMem` before heavy ops,
+ * and coordinates cache caps + aggressive memory trim on pressure.
  */
 object DeviceTierManager {
 
@@ -101,7 +123,6 @@ object DeviceTierManager {
         val maxHeapMb = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)).coerceAtLeast(128L)
         val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val density = context.resources.displayMetrics.density.coerceIn(1f, 4.5f)
-        // Clamped safely <= 4096 across all GPU drivers
         val maxGlTex = maxGlTexOverride.coerceIn(2048, 4096)
 
         val tier = when {
@@ -118,7 +139,7 @@ object DeviceTierManager {
                 cpuCores = cpuCores,
                 displayDensity = density,
                 maxGlTextureSize = maxGlTex,
-                bitmapLruCapKb = 24 * 1024, // 24 MB strict <=2GB RAM budget
+                bitmapLruCapKb = 24 * 1024,
                 workerConcurrency = 1,
                 maxEffectBitmapEdgePx = 1024.coerceAtMost(maxGlTex),
                 maxViewportTileEdgePx = 768.coerceAtMost(maxGlTex),
@@ -132,7 +153,7 @@ object DeviceTierManager {
                 cpuCores = cpuCores,
                 displayDensity = density,
                 maxGlTextureSize = maxGlTex,
-                bitmapLruCapKb = 56 * 1024, // 56 MB 3-4GB RAM budget
+                bitmapLruCapKb = 56 * 1024,
                 workerConcurrency = 2,
                 maxEffectBitmapEdgePx = 1600.coerceAtMost(maxGlTex),
                 maxViewportTileEdgePx = 1280.coerceAtMost(maxGlTex),
@@ -146,7 +167,7 @@ object DeviceTierManager {
                 cpuCores = cpuCores,
                 displayDensity = density,
                 maxGlTextureSize = maxGlTex,
-                bitmapLruCapKb = 96 * 1024, // 96 MB 6GB+ RAM budget
+                bitmapLruCapKb = 96 * 1024,
                 workerConcurrency = 2,
                 maxEffectBitmapEdgePx = 2560.coerceAtMost(maxGlTex),
                 maxViewportTileEdgePx = 2048.coerceAtMost(maxGlTex),
@@ -154,6 +175,84 @@ object DeviceTierManager {
                 maxWorkingProxyEdgePx = 2048.coerceAtMost(maxGlTex)
             )
         }
+    }
+
+    /**
+     * Queries BOTH total device RAM and live available RAM via ActivityManager.MemoryInfo,
+     * automatically tuning tile sizes, worker threads, and LLM context size.
+     */
+    fun queryLiveMemoryBudget(context: Context = LumaLabApplication.instance): LiveMemoryBudget {
+        val am = runCatching {
+            context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        }.getOrNull()
+        val memInfo = ActivityManager.MemoryInfo()
+        val ok = runCatching { am?.getMemoryInfo(memInfo); true }.getOrDefault(false)
+        val totalMb = if (ok && memInfo.totalMem > 0L) memInfo.totalMem / (1024L * 1024L) else profile.totalRamMb
+        val availMb = if (ok && memInfo.availMem > 0L) memInfo.availMem / (1024L * 1024L) else 1024L
+        val isLowMem = (ok && memInfo.lowMemory) || runCatching { am?.isLowRamDevice == true }.getOrDefault(false)
+
+        val ramClass = when {
+            totalMb <= 3300L -> RamSafetyClass.LOW_3GB
+            totalMb <= 4700L -> RamSafetyClass.MID_4GB
+            totalMb <= 6800L -> RamSafetyClass.UPPER_6GB
+            totalMb <= 9400L -> RamSafetyClass.HIGH_8GB
+            else -> RamSafetyClass.ULTRA_12GB
+        }
+
+        // Clamp tile size downward if live free RAM is under pressure
+        val adaptiveTile = when {
+            isLowMem || availMb < 650L -> 192
+            availMb < 1050L -> minOf(ramClass.baseTilePx, 256)
+            availMb < 1600L -> minOf(ramClass.baseTilePx, 384)
+            else -> ramClass.baseTilePx
+        }
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val safeThreads = minOf(4, maxOf(1, cores / 2))
+        val safeCtx = when {
+            isLowMem || availMb < 900L -> minOf(ramClass.llmContextTokens, 1024)
+            availMb < 1800L -> minOf(ramClass.llmContextTokens, 2048)
+            else -> ramClass.llmContextTokens
+        }
+
+        return LiveMemoryBudget(
+            totalRamMb = totalMb,
+            availRamMb = availMb,
+            isLowMemory = isLowMem,
+            ramClass = ramClass,
+            adaptiveTilePx = adaptiveTile,
+            safeWorkerThreads = safeThreads,
+            llmContextTokens = safeCtx
+        )
+    }
+
+    fun adaptiveTileSizePx(context: Context = LumaLabApplication.instance): Int =
+        queryLiveMemoryBudget(context).adaptiveTilePx
+
+    fun adaptiveLlmThreads(): Int {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        return minOf(4, maxOf(1, cores / 2))
+    }
+
+    fun adaptiveLlmContextTokens(context: Context = LumaLabApplication.instance): Int =
+        queryLiveMemoryBudget(context).llmContextTokens
+
+    /**
+     * Checks live available RAM before a heavy operation; trims caches automatically if memory is tight.
+     */
+    fun ensureMemoryForHeavyOperation(
+        context: Context,
+        requiredAvailMb: Long
+    ): Pair<Boolean, String> {
+        var budget = queryLiveMemoryBudget(context)
+        if (budget.isLowMemory || budget.availRamMb < requiredAvailMb) {
+            onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            System.gc()
+            budget = queryLiveMemoryBudget(context)
+        }
+        if (budget.isLowMemory || budget.availRamMb < (requiredAvailMb * 0.75).toLong().coerceAtLeast(120L)) {
+            return false to "Low available RAM (${budget.availRamMb} MB free, need ~${requiredAvailMb} MB). Close background apps and retry."
+        }
+        return true to "OK (${budget.ramClass.label} • ${budget.availRamMb} MB free)"
     }
 
     fun registerTrimListener(listener: (Int) -> Unit) {
@@ -179,6 +278,8 @@ object DeviceTierManager {
         runCatching { ProAdjustmentEngine.onTrimMemory(level) }
         runCatching { MetalGlass3DEngine.onTrimMemory(level) }
         runCatching { MaskRenderer.onTrimMemory(level) }
+        runCatching { BestQualityEngineSelector.onTrimMemory(level) }
+        runCatching { AiStudioEngine.onTrimMemory(level) }
         trimListeners.forEach { listener ->
             runCatching { listener(level) }
         }

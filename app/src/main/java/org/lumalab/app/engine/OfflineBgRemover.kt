@@ -34,24 +34,34 @@ object OfflineBgRemover {
         maskHintW: Int = 0,
         maskHintH: Int = 0
     ): Result<Bitmap> = withContext(Dispatchers.Default) {
+        if (userMaskHints == null) {
+            return@withContext BestQualityEngineSelector.removeBackgroundBestQuality(
+                context = LumaLabApplication.instance,
+                source = source,
+                mode = AiCutoutMode.AUTO_SUBJECT,
+                edgeRefine = (featherPx / 1.1f).roundToInt().coerceIn(0, 5),
+                featherPx = featherPx
+            ).map { it.bitmap }
+        }
         runCatching {
+            runHintGuidedGrabCut(source, featherPx, userMaskHints, maskHintW, maskHintH)
+        }
+    }
+
+    internal suspend fun runHintGuidedGrabCut(
+        source: Bitmap,
+        featherPx: Float = 2.5f,
+        userMaskHints: ByteArray? = null,
+        maskHintW: Int = 0,
+        maskHintH: Int = 0
+    ): Bitmap = withContext(Dispatchers.Default) {
+        run {
             val origW = source.width.coerceAtLeast(1)
             val origH = source.height.coerceAtLeast(1)
 
-            // When no explicit user stroke hints are given, use the unified SubjectCutoutEngine
-            // (auto-detects Logo / Solid BG vs natural photos, protecting grey/neutral logo parts).
-            if (userMaskHints == null) {
-                val safe = BitmapUtils.ensureSoftwareArgb8888(source)
-                val px = IntArray(origW * origH).also { safe.getPixels(it, 0, origW, 0, 0, origW, origH) }
-                val refineLevel = (featherPx / 1.1f).roundToInt().coerceIn(0, 5)
-                val mask = SubjectCutoutEngine.extractAlphaMask(safe, AiCutoutMode.AUTO_SUBJECT, edgeRefine = refineLevel)
-                if (safe !== source && !safe.isRecycled) safe.recycle()
-                return@runCatching OpenCvEraseEngine.buildBitmapFromMask(px, mask, origW, origH)
-            }
-
             if (!LumaLabApplication.isOpenCvReady) {
                 val alpha = OpenCvEraseEngine.runOfflineAiAutoSegmentation(source, 35f)
-                return@runCatching applyAlphaMask(source, alpha)
+                return@withContext applyAlphaMask(source, alpha)
             }
 
             // Bounded <= 560px working resolution for snappy non-blocking mobile GrabCut
@@ -200,7 +210,8 @@ object OfflineBgRemover {
 
                 val alphaBytes = ByteArray(origW * origH)
                 alphaFull.get(0, 0, alphaBytes)
-                applyAlphaMask(source, alphaBytes)
+                val px = IntArray(origW * origH).also { source.getPixels(it, 0, origW, 0, 0, origW, origH) }
+                BestQualityEngineSelector.applyAntiHaloMatteCleanup(px, alphaBytes, origW, origH)
             } finally {
                 if (small !== source && !small.isRecycled) small.recycle()
                 rgba.release(); rgb.release(); gcMask.release()

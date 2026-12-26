@@ -89,10 +89,16 @@ object Tiled4KUpscaler {
                 return@runCatching scaled
             }
 
-            // Use 512px output tiles with 32px overlap so peak memory stays tiny on 3-4GB RAM devices
+            // Check both totalMem & live availMem before allocating 4K buffer
+            val memBudget = DeviceTierManager.queryLiveMemoryBudget(context)
+            val estOutMb = ((outW.toLong() * outH.toLong() * 4L) / (1024L * 1024L)).coerceAtLeast(16L)
+            val (ramOk, ramMsg) = DeviceTierManager.ensureMemoryForHeavyOperation(context, estOutMb + 96L)
+            if (!ramOk) error(ramMsg)
+
+            // Adaptive tile size per RAM tier: 192px (3-4GB), 256px (6GB), 384px (8GB), 512px (12GB+)
             val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-            val tileSizeOut = 512
-            val overlapOut = 32
+            val tileSizeOut = memBudget.adaptiveTilePx
+            val overlapOut = if (tileSizeOut <= 192) 16 else 24
             val cols = ceil(outW.toFloat() / tileSizeOut).toInt().coerceAtLeast(1)
             val rows = ceil(outH.toFloat() / tileSizeOut).toInt().coerceAtLeast(1)
             val totalTiles = cols * rows

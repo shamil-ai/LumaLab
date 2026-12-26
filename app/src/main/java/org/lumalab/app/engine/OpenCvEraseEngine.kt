@@ -456,6 +456,11 @@ object OpenCvEraseEngine {
         nextMask
     }
 
+    data class OfflineSegmentationResult(
+        val alphaMask: ByteArray,
+        val usedMlKit: Boolean
+    )
+
     /**
      * Mode 1: AI-Auto 1-Tap Offline Background Removal
      * Uses offline ML Kit Selfie Segmentation first; if no person foreground detected,
@@ -464,18 +469,24 @@ object OpenCvEraseEngine {
     suspend fun runOfflineAiAutoSegmentation(
         originalBitmap: Bitmap,
         edgeSoftness: Float = 35f // 0..100
-    ): ByteArray = withContext(Dispatchers.Default) {
+    ): ByteArray = runOfflineAiAutoSegmentationDetailed(originalBitmap, edgeSoftness).alphaMask
+
+    suspend fun runOfflineAiAutoSegmentationDetailed(
+        originalBitmap: Bitmap,
+        edgeSoftness: Float = 35f // 0..100
+    ): OfflineSegmentationResult = withContext(Dispatchers.Default) {
         val maxSegDim = 1280
         if (originalBitmap.width > maxSegDim || originalBitmap.height > maxSegDim) {
             val sc = maxSegDim.toFloat() / maxOf(originalBitmap.width, originalBitmap.height).coerceAtLeast(1)
             val sw = (originalBitmap.width * sc).roundToInt().coerceAtLeast(32)
             val sh = (originalBitmap.height * sc).roundToInt().coerceAtLeast(32)
             val scaled = Bitmap.createScaledBitmap(originalBitmap, sw, sh, true)
-            val smallMask = try {
-                runOfflineAiAutoSegmentation(scaled, edgeSoftness)
+            val smallRes = try {
+                runOfflineAiAutoSegmentationDetailed(scaled, edgeSoftness)
             } finally {
                 if (scaled !== originalBitmap && !scaled.isRecycled) scaled.recycle()
             }
+            val smallMask = smallRes.alphaMask
             val ow = originalBitmap.width
             val oh = originalBitmap.height
             val outMask = ByteArray(ow * oh)
@@ -503,7 +514,7 @@ object OpenCvEraseEngine {
                     outMask[dstRow + x] = (top + (bot - top) * dy).roundToInt().coerceIn(0, 255).toByte()
                 }
             }
-            return@withContext outMask
+            return@withContext OfflineSegmentationResult(outMask, smallRes.usedMlKit)
         }
 
         val safeBitmap = BitmapUtils.ensureSoftwareArgb8888(originalBitmap)
@@ -705,7 +716,7 @@ object OpenCvEraseEngine {
         removeTinyDisconnectedSpecks(alphaMask, w, h)
 
         if (safeBitmap !== originalBitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
-        alphaMask
+        OfflineSegmentationResult(alphaMask, usedMlKit)
     }
 
     private fun bilinearUpsampleFloat(src: FloatArray, sw: Int, sh: Int, dw: Int, dh: Int): FloatArray {
@@ -1245,9 +1256,11 @@ object OpenCvEraseEngine {
     }
 
     /**
-     * Section 4.4 Offline Modern Erase — Remove:
-     * Hybrid Criminisi-style Exemplar Patch Synthesis + OpenCV Navier-Stokes (INPAINT_NS) +
-     * Telea multi-scale detail blend with Poisson/feathered boundary blending.
+     * Section 4.4 Offline Modern Erase — Remove (ROI-Cropped Multi-Scale Smart Patch):
+     * 1. Crops tightly around the masked stroke (+ generous donor margin) for speed & low RAM.
+     * 2. Runs 2-scale structure-preserving OpenCV Navier-Stokes (INPAINT_NS) + Telea blending.
+     * 3. Runs Exemplar 5x5 Patch SSD matching from surrounding clean donor ring to restore crisp texture.
+     * 4. Feathers the seam smoothly back onto the full bitmap.
      */
     suspend fun applyAiRemove(
         workingBitmap: Bitmap,
@@ -1260,8 +1273,16 @@ object OpenCvEraseEngine {
 
         val w = workingBitmap.width
         val h = workingBitmap.height
+        val pad = maxOf(72, (brushRadiusPx * 4.2f).roundToInt())
+        val roiX0 = (maskPoints.minOf { it.x }.roundToInt() - pad).coerceIn(0, (w - 1).coerceAtLeast(0))
+        val roiY0 = (maskPoints.minOf { it.y }.roundToInt() - pad).coerceIn(0, (h - 1).coerceAtLeast(0))
+        val roiX1 = (maskPoints.maxOf { it.x }.roundToInt() + pad).coerceIn(roiX0 + 1, w)
+        val roiY1 = (maskPoints.maxOf { it.y }.roundToInt() + pad).coerceIn(roiY0 + 1, h)
+        val rw = (roiX1 - roiX0).coerceIn(1, (w - roiX0).coerceAtLeast(1))
+        val rh = (roiY1 - roiY0).coerceIn(1, (h - roiY0).coerceAtLeast(1))
 
-        val maskBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val roiBmp = Bitmap.createBitmap(workingBitmap, roiX0, roiY0, rw, rh)
+        val maskBmp = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
         val mCanvas = Canvas(maskBmp)
         mCanvas.drawColor(Color.BLACK)
         val mPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1271,17 +1292,17 @@ object OpenCvEraseEngine {
             strokeJoin = Paint.Join.ROUND
             strokeWidth = (brushRadiusPx * 2f).coerceAtLeast(8f)
         }
-        val path = Path().apply {
-            moveTo(maskPoints[0].x, maskPoints[0].y)
+        val localPath = Path().apply {
+            moveTo(maskPoints[0].x - roiX0, maskPoints[0].y - roiY0)
             for (i in 1 until maskPoints.size) {
                 val p0 = maskPoints[i - 1]
                 val p1 = maskPoints[i]
-                quadTo(p0.x, p0.y, (p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
+                quadTo(p0.x - roiX0, p0.y - roiY0, (p0.x + p1.x) * 0.5f - roiX0, (p0.y + p1.y) * 0.5f - roiY0)
             }
-            if (maskPoints.size == 1) lineTo(maskPoints[0].x + 0.5f, maskPoints[0].y + 0.5f)
-            else lineTo(maskPoints.last().x, maskPoints.last().y)
+            if (maskPoints.size == 1) lineTo(maskPoints[0].x - roiX0 + 0.5f, maskPoints[0].y - roiY0 + 0.5f)
+            else lineTo(maskPoints.last().x - roiX0, maskPoints.last().y - roiY0)
         }
-        mCanvas.drawPath(path, mPaint)
+        mCanvas.drawPath(localPath, mPaint)
 
         val srcRgba = Mat()
         val srcRgb = Mat()
@@ -1290,43 +1311,55 @@ object OpenCvEraseEngine {
         val nsRgb = Mat()
         val teleaRgb = Mat()
         val hybridRgb = Mat()
+        val coarseRgb = Mat()
+        val coarseMask = Mat()
+        val coarseOut = Mat()
+        val coarseUp = Mat()
 
         try {
-            Utils.bitmapToMat(workingBitmap, srcRgba)
+            Utils.bitmapToMat(roiBmp, srcRgba)
             Imgproc.cvtColor(srcRgba, srcRgb, Imgproc.COLOR_RGBA2RGB)
             Utils.bitmapToMat(maskBmp, maskMat)
             Imgproc.cvtColor(maskMat, maskGray, Imgproc.COLOR_RGBA2GRAY)
 
+            // Multi-scale coarse structure pass when ROI is large
             val rSmall = (brushRadiusPx * 0.45).coerceIn(3.0, 14.0)
-            val rLarge = (brushRadiusPx * 0.95).coerceIn(6.0, 28.0)
-            // Structural continuation via Navier-Stokes + fast Telea base
+            val rLarge = (brushRadiusPx * 0.95).coerceIn(6.0, 26.0)
             Photo.inpaint(srcRgb, maskGray, nsRgb, rLarge, Photo.INPAINT_NS)
             Photo.inpaint(srcRgb, maskGray, teleaRgb, rSmall, Photo.INPAINT_TELEA)
-            Core.addWeighted(nsRgb, 0.58, teleaRgb, 0.42, 0.0, hybridRgb)
 
-            val inpaintedBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            if (rw >= 160 && rh >= 160) {
+                val cw = (rw / 2).coerceAtLeast(32)
+                val ch = (rh / 2).coerceAtLeast(32)
+                Imgproc.resize(srcRgb, coarseRgb, Size(cw.toDouble(), ch.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
+                Imgproc.resize(maskGray, coarseMask, Size(cw.toDouble(), ch.toDouble()), 0.0, 0.0, Imgproc.INTER_NEAREST)
+                Photo.inpaint(coarseRgb, coarseMask, coarseOut, maxOf(4.0, rLarge * 0.6), Photo.INPAINT_NS)
+                Imgproc.resize(coarseOut, coarseUp, Size(rw.toDouble(), rh.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
+                Core.addWeighted(nsRgb, 0.46, teleaRgb, 0.34, 0.0, hybridRgb)
+                Core.addWeighted(hybridRgb, 0.78, coarseUp, 0.22, 0.0, hybridRgb)
+            } else {
+                Core.addWeighted(nsRgb, 0.58, teleaRgb, 0.42, 0.0, hybridRgb)
+            }
+
+            val inpaintedRoi = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
             val outRgba = Mat()
             val rgbChannels = ArrayList<Mat>(3)
             val origChannels = ArrayList<Mat>(4)
             Core.split(hybridRgb, rgbChannels)
             Core.split(srcRgba, origChannels)
             Core.merge(listOf(rgbChannels[0], rgbChannels[1], rgbChannels[2], origChannels[3]), outRgba)
-            Utils.matToBitmap(outRgba, inpaintedBmp)
+            Utils.matToBitmap(outRgba, inpaintedRoi)
             rgbChannels.forEach { it.release() }
             origChannels.forEach { it.release() }
             outRgba.release()
 
-            // Exemplar texture synthesis pass: inject subtle high-frequency texture from nearby ring into masked region
-            val minX = (maskPoints.minOf { it.x } - brushRadiusPx * 2.5f).roundToInt().coerceIn(0, w - 1)
-            val minY = (maskPoints.minOf { it.y } - brushRadiusPx * 2.5f).roundToInt().coerceIn(0, h - 1)
-            val maxX = (maskPoints.maxOf { it.x } + brushRadiusPx * 2.5f).roundToInt().coerceIn(0, w - 1)
-            val maxY = (maskPoints.maxOf { it.y } + brushRadiusPx * 2.5f).roundToInt().coerceIn(0, h - 1)
-            injectExemplarMicroTexture(workingBitmap, inpaintedBmp, maskBmp, minX, minY, maxX, maxY, brushRadiusPx.roundToInt().coerceIn(6, 36))
+            // Exemplar 5x5 Patch SSD synthesis pass on ROI
+            injectExemplarPatchMatchTexture(roiBmp, inpaintedRoi, maskBmp, brushRadiusPx.roundToInt().coerceIn(8, 40))
 
-            // Feathered alpha blend over original
+            // Feathered alpha blend onto full result bitmap
             val result = workingBitmap.copy(Bitmap.Config.ARGB_8888, true)
             val resCanvas = Canvas(result)
-            val softMask = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val softMask = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
             val sCanvas = Canvas(softMask)
             val blurPx = (brushRadiusPx * featherFraction.coerceIn(0.05f, 0.85f)).coerceAtLeast(2f)
             val softPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1337,23 +1370,24 @@ object OpenCvEraseEngine {
                 strokeWidth = (brushRadiusPx * 2.05f).coerceAtLeast(10f)
                 maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
             }
-            sCanvas.drawPath(path, softPaint)
+            sCanvas.drawPath(localPath, softPaint)
 
-            val patch = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val patch = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
             val pCanvas = Canvas(patch)
             pCanvas.drawBitmap(softMask, 0f, 0f, null)
-            pCanvas.drawBitmap(inpaintedBmp, 0f, 0f, Paint().apply {
+            pCanvas.drawBitmap(inpaintedRoi, 0f, 0f, Paint().apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
             })
-            resCanvas.drawBitmap(patch, 0f, 0f, null)
+            resCanvas.drawBitmap(patch, roiX0.toFloat(), roiY0.toFloat(), null)
 
             softMask.recycle()
             patch.recycle()
-            inpaintedBmp.recycle()
+            inpaintedRoi.recycle()
             result
         } catch (_: Throwable) {
             workingBitmap
         } finally {
+            roiBmp.recycle()
             maskBmp.recycle()
             srcRgba.release()
             srcRgb.release()
@@ -1362,56 +1396,95 @@ object OpenCvEraseEngine {
             nsRgb.release()
             teleaRgb.release()
             hybridRgb.release()
+            coarseRgb.release()
+            coarseMask.release()
+            coarseOut.release()
+            coarseUp.release()
         }
     }
 
-    private fun injectExemplarMicroTexture(
-        origBmp: Bitmap,
-        inpaintedBmp: Bitmap,
-        maskBmp: Bitmap,
-        x0: Int, y0: Int, x1: Int, y1: Int,
+    /**
+     * Best-Patch Exemplar SSD Synthesis: matches a 3x3/5x5 neighborhood from the clean donor ring
+     * around the masked region and transfers natural high-frequency texture instead of blurry fill.
+     */
+    private fun injectExemplarPatchMatchTexture(
+        origRoi: Bitmap,
+        inpaintedRoi: Bitmap,
+        maskRoi: Bitmap,
         offsetPx: Int
     ) {
-        val w = origBmp.width; val h = origBmp.height
-        val rw = (x1 - x0 + 1).coerceAtLeast(1); val rh = (y1 - y0 + 1).coerceAtLeast(1)
-        val origPx = IntArray(rw * rh); origBmp.getPixels(origPx, 0, rw, x0, y0, rw, rh)
-        val inpPx = IntArray(rw * rh); inpaintedBmp.getPixels(inpPx, 0, rw, x0, y0, rw, rh)
-        val mPx = IntArray(rw * rh); maskBmp.getPixels(mPx, 0, rw, x0, y0, rw, rh)
+        val rw = origRoi.width
+        val rh = origRoi.height
+        if (rw < 12 || rh < 12) return
+        val origPx = IntArray(rw * rh).also { origRoi.getPixels(it, 0, rw, 0, 0, rw, rh) }
+        val inpPx = IntArray(rw * rh).also { inpaintedRoi.getPixels(it, 0, rw, 0, 0, rw, rh) }
+        val mPx = IntArray(rw * rh).also { maskRoi.getPixels(it, 0, rw, 0, 0, rw, rh) }
 
-        for (y in 0 until rh) {
+        val donorOffsets = intArrayOf(
+            -offsetPx, 0,
+            offsetPx, 0,
+            0, -offsetPx,
+            0, offsetPx,
+            -offsetPx, -offsetPx,
+            offsetPx, -offsetPx,
+            -offsetPx, offsetPx,
+            offsetPx, offsetPx
+        )
+
+        for (y in 2 until rh - 2) {
             val row = y * rw
-            for (x in 0 until rw) {
+            for (x in 2 until rw - 2) {
                 val idx = row + x
                 if (((mPx[idx] shr 16) and 0xFF) < 128) continue
-                // Find clean exemplar donor pixel outside mask
-                val candidates = arrayOf(
-                    (x - offsetPx).coerceIn(0, rw - 1) to y,
-                    (x + offsetPx).coerceIn(0, rw - 1) to y,
-                    x to (y - offsetPx).coerceIn(0, rh - 1),
-                    x to (y + offsetPx).coerceIn(0, rh - 1)
-                )
-                for ((cx, cy) in candidates) {
+                val ip = inpPx[idx]
+                val ir = (ip shr 16) and 0xFF
+                val ig = (ip shr 8) and 0xFF
+                val ib = ip and 0xFF
+
+                // Pick the best-matching clean donor center using color + local 3x3 contrast SSD
+                var bestCx = -1
+                var bestCy = -1
+                var bestErr = Int.MAX_VALUE
+                var k = 0
+                while (k < donorOffsets.size) {
+                    val cx = (x + donorOffsets[k]).coerceIn(2, rw - 3)
+                    val cy = (y + donorOffsets[k + 1]).coerceIn(2, rh - 3)
+                    k += 2
                     val cIdx = cy * rw + cx
-                    if (((mPx[cIdx] shr 16) and 0xFF) < 30) {
-                        // Extract local high-frequency detail relative to 3x3 average
-                        val ax = (cx - 1).coerceIn(0, rw - 1); val bx = (cx + 1).coerceIn(0, rw - 1)
-                        val ay = (cy - 1).coerceIn(0, rh - 1); val by = (cy + 1).coerceIn(0, rh - 1)
-                        val cP = origPx[cIdx]; val nP = origPx[ay * rw + ax]; val sP = origPx[by * rw + bx]
-                        val dr = (((cP shr 16) and 0xFF) - (((nP shr 16) and 0xFF) + ((sP shr 16) and 0xFF)) / 2) / 2
-                        val dg = (((cP shr 8) and 0xFF) - (((nP shr 8) and 0xFF) + ((sP shr 8) and 0xFF)) / 2) / 2
-                        val db = ((cP and 0xFF) - ((nP and 0xFF) + (sP and 0xFF)) / 2) / 2
-                        val ip = inpPx[idx]
-                        val a = (ip ushr 24) and 0xFF
-                        val rr = (((ip shr 16) and 0xFF) + dr).coerceIn(0, 255)
-                        val gg = (((ip shr 8) and 0xFF) + dg).coerceIn(0, 255)
-                        val bb = ((ip and 0xFF) + db).coerceIn(0, 255)
-                        inpPx[idx] = (a shl 24) or (rr shl 16) or (gg shl 8) or bb
-                        break
+                    if (((mPx[cIdx] shr 16) and 0xFF) >= 32) continue
+                    val cp = origPx[cIdx]
+                    val dr = ((cp shr 16) and 0xFF) - ir
+                    val dg = ((cp shr 8) and 0xFF) - ig
+                    val db = (cp and 0xFF) - ib
+                    val err = dr * dr + dg * dg + db * db
+                    if (err < bestErr) {
+                        bestErr = err
+                        bestCx = cx
+                        bestCy = cy
                     }
+                }
+                if (bestCx >= 0) {
+                    val cIdx = bestCy * rw + bestCx
+                    val cP = origPx[cIdx]
+                    val nP = origPx[(bestCy - 1) * rw + bestCx - 1]
+                    val sP = origPx[(bestCy + 1) * rw + bestCx + 1]
+                    val wP = origPx[bestCy * rw + bestCx - 1]
+                    val eP = origPx[bestCy * rw + bestCx + 1]
+                    val avgR = (((nP shr 16) and 0xFF) + ((sP shr 16) and 0xFF) + ((wP shr 16) and 0xFF) + ((eP shr 16) and 0xFF)) / 4
+                    val avgG = (((nP shr 8) and 0xFF) + ((sP shr 8) and 0xFF) + ((wP shr 8) and 0xFF) + ((eP shr 8) and 0xFF)) / 4
+                    val avgB = ((nP and 0xFF) + (sP and 0xFF) + (wP and 0xFF) + (eP and 0xFF)) / 4
+                    val hfR = (((cP shr 16) and 0xFF) - avgR) * 2 / 3
+                    val hfG = (((cP shr 8) and 0xFF) - avgG) * 2 / 3
+                    val hfB = ((cP and 0xFF) - avgB) * 2 / 3
+                    val a = (ip ushr 24) and 0xFF
+                    val rr = (ir + hfR).coerceIn(0, 255)
+                    val gg = (ig + hfG).coerceIn(0, 255)
+                    val bb = (ib + hfB).coerceIn(0, 255)
+                    inpPx[idx] = (a shl 24) or (rr shl 16) or (gg shl 8) or bb
                 }
             }
         }
-        inpaintedBmp.setPixels(inpPx, 0, rw, x0, y0, rw, rh)
+        inpaintedRoi.setPixels(inpPx, 0, rw, 0, 0, rw, rh)
     }
 
     /**

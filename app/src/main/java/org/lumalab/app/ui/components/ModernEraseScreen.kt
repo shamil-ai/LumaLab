@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.lumalab.app.R
+import org.lumalab.app.engine.BestQualityEngineSelector
 import org.lumalab.app.engine.OpenCvEraseEngine
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -108,6 +109,8 @@ fun ModernEraseScreen(
     var holdingBefore by remember { mutableStateOf(false) }
     var isZoomMode by remember { mutableStateOf(false) }
     var isProcessing by remember { mutableStateOf(false) }
+    var activeEngineLabel by remember { mutableStateOf("Smart Patch") }
+    val eraseCtx = androidx.compose.ui.platform.LocalContext.current
 
     var sourcePatchPt by remember(sourceBitmap) {
         mutableStateOf(PointF(sourceBitmap.width * 0.28f, sourceBitmap.height * 0.28f))
@@ -223,7 +226,18 @@ fun ModernEraseScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = activeEngineLabel,
+                    color = Color(0xFFD1D5DB),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFF1D1D1D))
+                        .border(0.5.dp, Color(0xFF3A3A3A), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
@@ -276,8 +290,14 @@ fun ModernEraseScreen(
                 Modifier.systemGestureExclusion()
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
-                        userZoom = (userZoom * zoom).coerceIn(0.6f, 5f)
-                        userPan += pan
+                        val nextZ = (userZoom * zoom).coerceIn(1.0f, 5f)
+                        if (nextZ <= 1.005f) {
+                            userZoom = 1.0f
+                            userPan = Offset.Zero
+                        } else {
+                            userZoom = nextZ
+                            userPan += pan
+                        }
                     }
                 }
             } else {
@@ -423,13 +443,16 @@ fun ModernEraseScreen(
                                 scope.launch {
                                     isProcessing = true
                                     pushUndo(workingBmp)
-                                    workingBmp = OpenCvEraseEngine.applyAiRemove(
+                                    val res = BestQualityEngineSelector.runPatchEraseBestQuality(
+                                        context = eraseCtx,
                                         workingBitmap = workingBmp,
                                         maskPoints = stroke,
                                         brushRadiusPx = curBrushSize,
                                         featherFraction = curFeather,
                                         opacity = curOpacity
                                     )
+                                    workingBmp = res.bitmap
+                                    activeEngineLabel = res.engineLabel
                                     pins.add(PatchPin(pins.size + 1, centerPt, null, PatchToolMode.SPOT_HEAL))
                                     isProcessing = false
                                 }

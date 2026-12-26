@@ -48,34 +48,50 @@ enum class AiProvider(
     GEMINI(
         "Google Gemini", "FREE TIER", "gemini-2.5-flash",
         listOf(
-            "gemini-2.5-flash", "gemini-2.0-flash",
-            "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-2.5-pro",
-            "gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-2.5-flash-image", "imagen-4.0-fast-generate-001"
+            "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash",
+            "gemini-4-carbon", "gemini-4-neon", "gemini-helium",
+            "gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-2.5-flash-image",
+            "imagen-4.0-fast-generate-001", "imagen-4.0-ultra-generate-001"
         ),
         "https://generativelanguage.googleapis.com/v1beta",
         "https://aistudio.google.com/apikey"
     ),
     GROQ(
-        "Groq", "FREE & FAST", "meta-llama/llama-4-scout-17b-16e-instruct",
-        listOf("meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+        "Groq", "FREE & FAST", "llama-3.3-70b-versatile",
+        listOf(
+            "llama-3.3-70b-versatile",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "deepseek-r1-distill-llama-70b",
+            "qwen-qwq-32b",
+            "openai/gpt-oss-120b"
+        ),
         "https://api.groq.com/openai/v1/chat/completions",
         "https://console.groq.com/keys"
     ),
     OPENROUTER(
         "OpenRouter", "FREE + PAID", "openrouter/free",
-        listOf("openrouter/free", "google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-super-vl:free", "anthropic/claude-sonnet-4.5", "openai/gpt-4o"),
+        listOf(
+            "openrouter/free",
+            "google/gemma-4-26b-a4b-it:free",
+            "deepseek/deepseek-r1:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "qwen/qwen2.5-vl-72b-instruct:free",
+            "anthropic/claude-sonnet-4.5",
+            "openai/gpt-4o",
+            "google/gemini-2.5-pro"
+        ),
         "https://openrouter.ai/api/v1/chat/completions",
         "https://openrouter.ai/keys"
     ),
     CLAUDE(
         "Anthropic Claude", "PAID", "claude-sonnet-4-5",
-        listOf("claude-sonnet-4-5", "claude-opus-4-5", "claude-sonnet-4-20250514"),
+        listOf("claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4"),
         "https://api.anthropic.com/v1/messages",
         "https://console.anthropic.com/settings/keys"
     ),
     OPENAI(
         "OpenAI (GPT)", "PAID", "gpt-4o",
-        listOf("gpt-4o", "gpt-4.1", "gpt-5", "gpt-image-1", "gpt-4o-mini"),
+        listOf("gpt-5", "gpt-4.1", "gpt-4o", "o4-mini", "gpt-image-1"),
         "https://api.openai.com/v1/chat/completions",
         "https://platform.openai.com/api-keys"
     ),
@@ -87,7 +103,7 @@ enum class AiProvider(
     ),
     MISTRAL(
         "Mistral AI", "FREE TIER", "mistral-small-latest",
-        listOf("mistral-small-latest", "pixtral-12b-2409", "mistral-large-latest"),
+        listOf("mistral-small-latest", "pixtral-12b-2409"),
         "https://api.mistral.ai/v1/chat/completions",
         "https://console.mistral.ai/api-keys"
     ),
@@ -98,14 +114,19 @@ enum class AiProvider(
         "https://api.together.xyz/settings/api-keys"
     ),
     XAI(
-        "xAI Grok", "PAID", "grok-2-latest",
-        listOf("grok-2-latest", "grok-2-vision-1212"),
+        "xAI Grok", "PAID", "grok-3",
+        listOf("grok-3", "grok-3-mini", "grok-2-vision-1212"),
         "https://api.x.ai/v1/chat/completions",
         "https://console.x.ai"
     ),
     HUGGINGFACE(
         "Hugging Face", "FREE TIER", "Qwen/Qwen2.5-72B-Instruct",
-        listOf("Qwen/Qwen2.5-72B-Instruct", "black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-dev"),
+        listOf(
+            "deepseek-ai/DeepSeek-V3-0324",
+            "Qwen/Qwen2.5-72B-Instruct",
+            "black-forest-labs/FLUX.1-schnell",
+            "black-forest-labs/FLUX.1-dev"
+        ),
         "https://router.huggingface.co/v1/chat/completions",
         "https://huggingface.co/settings/tokens"
     ),
@@ -601,6 +622,12 @@ object AiStudioEngine {
     private const val PREFS = "lumalab_ai_studio_prefs"
     private val liveModelCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<String>>>()
 
+    fun onTrimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            liveModelCache.clear()
+        }
+    }
+
     private fun sanitizeSavedModel(
         prov: AiProvider,
         saved: String,
@@ -1034,7 +1061,7 @@ object AiStudioEngine {
             if (seen.add(sig)) plan.add(s.copy(apiKey = resolvedKey))
         }
 
-        // 1. Primary selected AI always goes FIRST (unless AUTO, which starts directly at user's mode-filtered chain)
+        // 1. Primary selected AI always goes FIRST; when user selected an exact model, NEVER silently switch!
         if (primary.provider != AiProvider.AUTO) {
             addStep(
                 FallbackStep(
@@ -1045,10 +1072,11 @@ object AiStudioEngine {
                     baseUrl = primary.customBaseUrl.ifBlank { primary.provider.defaultBaseUrl }
                 )
             )
+            return plan
         }
 
-        // 2. Append mode-isolated fallback chain ONLY when Auto Chain is selected (or autoFailover is enabled)
-        if (primary.provider == AiProvider.AUTO || primary.autoFailover) {
+        // 2. Append mode-isolated fallback chain ONLY when user explicitly selected Auto Chain
+        if (primary.provider == AiProvider.AUTO) {
             loadFallbackChain(context).forEach { addStep(it) }
             loadSavedSlots(context).forEach { slot ->
                 if (AiRouter.isProviderAllowedInMode(slot.provider, slot.model, mode)) {
@@ -1387,10 +1415,11 @@ CRITICAL RULES:
                             apiKey = step.apiKey,
                             customBaseUrl = step.baseUrl
                         )
+                        val allowMdlFallback = config.provider == AiProvider.AUTO
                         val rawReply = when (step.provider) {
-                            AiProvider.GEMINI -> callGeminiChat(stepCfg, sysPrompt, effectivePrompt, imgB64, isFullEditable, recentTurns)
+                            AiProvider.GEMINI -> callGeminiChat(stepCfg, sysPrompt, effectivePrompt, imgB64, isFullEditable, recentTurns, allowModelFallback = allowMdlFallback)
                             AiProvider.CLAUDE -> callClaudeChat(stepCfg, sysPrompt, effectivePrompt, imgB64, recentTurns)
-                            else -> callOpenAiCompatibleChat(stepCfg, sysPrompt, effectivePrompt, imgB64, recentTurns)
+                            else -> callOpenAiCompatibleChat(stepCfg, sysPrompt, effectivePrompt, imgB64, recentTurns, allowModelFallback = allowMdlFallback)
                         }
                         val parsed = parseDesignJson(rawReply)
                         val tag = if (idx > 0) "Switched → ${step.label}" else "${step.label} • ${parsed.stepSummary}"
@@ -1426,8 +1455,8 @@ CRITICAL RULES:
             }
         }
 
-        // Smart Offline Fallback for Full Editable when Auto Chain / Failover is ON and cloud APIs are down
-        if (isFullEditable && attachedImage != null && (config.provider == AiProvider.AUTO || config.autoFailover)) {
+        // Smart Offline Fallback for Full Editable ONLY when user selected Auto Chain
+        if (isFullEditable && attachedImage != null && config.provider == AiProvider.AUTO) {
             val off = LocalPosterDecomposer.decomposeOffline(context, attachedImage, canvasW, canvasH, config.effortLevel)
             return@withContext off.copy(
                 message = "ഓൺലൈൻ API ലഭ്യമല്ലാത്തതിനാൽ 100% Offline Local AI വഴി ഫുൾ എഡിറ്റബിൾ ആക്കി!\n${off.message}",
@@ -1435,31 +1464,42 @@ CRITICAL RULES:
             )
         }
 
-        val fallbackLocal = if (!isFullEditable) runLocalIntentEngine(userPrompt, canvasW, canvasH) else null
+        val fallbackLocal = if (!isFullEditable && (config.provider == AiProvider.AUTO || config.provider == AiProvider.LOCAL)) {
+            runLocalIntentEngine(userPrompt, canvasW, canvasH)
+        } else null
         if (fallbackLocal != null) fallbackLocal else {
             val hint = if (isFullEditable) "\n\n💡 ടിപ്പ്: ഇന്റർനെറ്റോ API-യോ ഇല്ലാതെ Full Editable ചെയ്യാൻ മുകളിലെ ഡ്രോപ്പ്‌ഡൗണിൽ 'Local AI' (അല്ലെങ്കിൽ Auto Chain) തിരഞ്ഞെടുക്കാം." else ""
             AiCommandResult(false, lastError + hint)
         }
     }
 
-    private fun callGeminiChat(config: AiConfig, sys: String, prompt: String, imgB64: String?, highPrecision: Boolean = false, history: List<AiChatMessage> = emptyList()): String {
+    private fun callGeminiChat(
+        config: AiConfig,
+        sys: String,
+        prompt: String,
+        imgB64: String?,
+        highPrecision: Boolean = false,
+        history: List<AiChatMessage> = emptyList(),
+        allowModelFallback: Boolean = false
+    ): String {
         val base = config.customBaseUrl.ifBlank { AiProvider.GEMINI.defaultBaseUrl }.trimEnd('/')
-        val live = discoverLiveGeminiModels(base, config.apiKey, wantImageGen = false)
-        val primaryModel = sanitizeSavedModel(AiProvider.GEMINI, config.model.ifBlank { AiProvider.GEMINI.defaultModel })
+        val primaryModel = sanitizeSavedModel(AiProvider.GEMINI, config.model.ifBlank { AiProvider.GEMINI.defaultModel }, config.billingMode)
         val candidates = LinkedHashSet<String>()
-        if (live.isEmpty() || primaryModel in live) candidates.add(primaryModel)
-        candidates.addAll(live)
-        candidates.addAll(GeminiApiClient.CHAT_AGENT_MODELS)
+        candidates.add(primaryModel)
+        if (allowModelFallback) {
+            val live = discoverLiveGeminiModels(base, config.apiKey, wantImageGen = false)
+            candidates.addAll(live)
+            candidates.addAll(GeminiApiClient.CHAT_AGENT_MODELS)
+        }
 
         val userParts = JSONArray().apply {
             if (imgB64 != null) put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", imgB64)))
             put(JSONObject().put("text", prompt))
         }
         val effMaxTok = when {
-            highPrecision -> 4096
-            config.effortLevel.equals("High", true) -> 4096
-            config.effortLevel.equals("Low", true) -> 1024
-            else -> 2048
+            highPrecision || config.effortLevel.equals("High", true) -> 8192
+            config.effortLevel.equals("Low", true) -> 2048
+            else -> 8192
         }
         val effTemp = when {
             highPrecision || config.effortLevel.equals("High", true) -> 0.18
@@ -1521,7 +1561,7 @@ CRITICAL RULES:
         } else prompt
         val body = JSONObject().apply {
             put("model", config.model.ifBlank { AiProvider.CLAUDE.defaultModel })
-            put("max_tokens", 2048); put("system", sys)
+            put("max_tokens", 8192); put("system", sys)
             put("messages", JSONArray().apply {
                 history.forEach { m -> put(JSONObject().put("role", if (m.isUser) "user" else "assistant").put("content", m.text.take(400))) }
                 put(JSONObject().put("role", "user").put("content", contentVal))
@@ -1531,12 +1571,19 @@ CRITICAL RULES:
         return JSONObject(resp).getJSONArray("content").getJSONObject(0).getString("text")
     }
 
-    private fun callOpenAiCompatibleChat(config: AiConfig, sys: String, prompt: String, imgB64: String?, history: List<AiChatMessage> = emptyList()): String {
+    private fun callOpenAiCompatibleChat(
+        config: AiConfig,
+        sys: String,
+        prompt: String,
+        imgB64: String?,
+        history: List<AiChatMessage> = emptyList(),
+        allowModelFallback: Boolean = false
+    ): String {
         val endpoint = config.customBaseUrl.ifBlank { config.provider.defaultBaseUrl }
         val url = URL(endpoint)
         val supportsVision = config.provider in setOf(
             AiProvider.OPENAI, AiProvider.OPENROUTER, AiProvider.GROQ,
-            AiProvider.XAI, AiProvider.MISTRAL, AiProvider.CUSTOM
+            AiProvider.XAI, AiProvider.MISTRAL, AiProvider.CUSTOM, AiProvider.HUGGINGFACE
         )
         val userContent: Any = if (imgB64 != null && supportsVision) {
             JSONArray().apply {
@@ -1547,33 +1594,16 @@ CRITICAL RULES:
 
         val primaryModel = sanitizeSavedModel(config.provider, config.model.ifBlank { config.provider.defaultModel }, config.billingMode)
         val candidates = LinkedHashSet<String>()
-        when (config.provider) {
-            AiProvider.OPENROUTER -> {
-                if (config.billingMode == AiBillingMode.FREE) {
-                    val liveOr = discoverLiveOpenRouterFreeModels(wantVision = imgB64 != null)
-                    candidates.add(primaryModel)
-                    candidates.add("google/gemma-4-26b-a4b-it:free")
-                    candidates.add("nvidia/nemotron-3.5-super-vl:free")
-                    candidates.addAll(liveOr)
+        candidates.add(primaryModel)
+        if (allowModelFallback) {
+            when (config.provider) {
+                AiProvider.OPENROUTER -> if (config.billingMode == AiBillingMode.FREE) {
+                    candidates.addAll(discoverLiveOpenRouterFreeModels(wantVision = imgB64 != null))
                     candidates.add("openrouter/free")
-                } else {
-                    candidates.add(primaryModel)
                 }
+                AiProvider.GROQ -> candidates.addAll(discoverLiveGroqModels(config.apiKey, wantVision = imgB64 != null))
+                else -> {}
             }
-            AiProvider.GROQ -> {
-                val liveGroq = discoverLiveGroqModels(config.apiKey, wantVision = imgB64 != null)
-                if (imgB64 != null) {
-                    candidates.addAll(liveGroq)
-                    if (liveGroq.isEmpty()) {
-                        candidates.add("meta-llama/llama-4-scout-17b-16e-instruct")
-                        candidates.add("meta-llama/llama-4-maverick-17b-128e-instruct")
-                    }
-                } else {
-                    if (liveGroq.isEmpty() || primaryModel in liveGroq) candidates.add(primaryModel)
-                    candidates.addAll(liveGroq)
-                }
-            }
-            else -> candidates.add(primaryModel)
         }
 
         val headers = HashMap<String, String>()
@@ -1586,9 +1616,17 @@ CRITICAL RULES:
         val errors = ArrayList<String>()
         for (mdl in candidates.take(4)) {
             try {
+                val lowMdl = mdl.lowercase()
+                val isOpenAiReasoning = config.provider == AiProvider.OPENAI &&
+                    (lowMdl.startsWith("o4") || lowMdl.startsWith("o3") || lowMdl.startsWith("o1"))
                 val body = JSONObject().apply {
                     put("model", mdl)
-                    put("temperature", 0.35)
+                    if (isOpenAiReasoning) {
+                        put("max_completion_tokens", 8192)
+                    } else {
+                        put("temperature", 0.35)
+                        put("max_tokens", 8192)
+                    }
                     put("messages", JSONArray().apply {
                         put(JSONObject().put("role", "system").put("content", sys))
                         history.forEach { m -> put(JSONObject().put("role", if (m.isUser) "user" else "assistant").put("content", m.text.take(360))) }
@@ -1628,26 +1666,37 @@ CRITICAL RULES:
         imageB64List: List<String> = emptyList(),
         requireVision: Boolean = false
     ): RawStructuredResponse = withContext(Dispatchers.IO) {
+        val isAutoMode = config.provider == AiProvider.AUTO
         val primarySteps = buildExecutionPlan(context, config)
-        val filteredSteps = primarySteps.filter { step ->
-            step.provider != AiProvider.LOCAL &&
-                step.provider != AiProvider.POLLINATIONS &&
-                (!requireVision || AiRouter.modelRegistry.any { it.provider == step.provider && AiCapability.VISION in it.capabilities })
-        }.ifEmpty {
-            AiRouter.buildFreeOrPaidChatChain(
-                context = context,
-                mode = config.billingMode,
-                requireVision = requireVision,
-                customChain = loadFallbackChain(context)
-            ).filter { it.provider != AiProvider.LOCAL }
+        val filteredSteps = if (isAutoMode) {
+            primarySteps.filter { step ->
+                step.provider != AiProvider.LOCAL &&
+                    step.provider != AiProvider.POLLINATIONS &&
+                    (!requireVision || AiRouter.modelRegistry.any { it.provider == step.provider && AiCapability.VISION in it.capabilities })
+            }.ifEmpty {
+                AiRouter.buildFreeOrPaidChatChain(
+                    context = context,
+                    mode = config.billingMode,
+                    requireVision = requireVision,
+                    customChain = loadFallbackChain(context)
+                ).filter { it.provider != AiProvider.LOCAL }
+            }
+        } else {
+            // Exact model fidelity: when user picked a specific model, run ONLY that model (no silent substitution!)
+            primarySteps.filter { it.provider != AiProvider.LOCAL && it.provider != AiProvider.POLLINATIONS }
         }
 
         if (filteredSteps.isEmpty()) {
+            val missingReason = if (!isAutoMode && config.provider.needsKey && config.apiKey.isBlank()) {
+                "${config.provider.displayName} (${config.model}): Missing ${config.billingMode.label} API key. Add it in AI Settings."
+            } else {
+                "No ${config.billingMode.label} cloud chat/vision model configured for ${config.model}."
+            }
             return@withContext RawStructuredResponse(
                 success = false,
                 rawText = "",
-                telemetry = AiExecutionTelemetry("Local", "deterministic", config.billingMode),
-                errorMessage = "No ${config.billingMode.label} cloud chat/vision provider configured."
+                telemetry = AiExecutionTelemetry(config.provider.displayName, config.model, config.billingMode),
+                errorMessage = missingReason
             )
         }
 
@@ -1682,12 +1731,12 @@ CRITICAL RULES:
                                 "generationConfig",
                                 JSONObject().apply {
                                     put("temperature", 0.2)
-                                    put("maxOutputTokens", 4096)
+                                    put("maxOutputTokens", 8192)
                                     put("responseMimeType", "application/json")
                                 }
                             )
                         }.toString()
-                        val mdl = sanitizeSavedModel(AiProvider.GEMINI, step.model.ifBlank { AiProvider.GEMINI.defaultModel })
+                        val mdl = sanitizeSavedModel(AiProvider.GEMINI, step.model.ifBlank { AiProvider.GEMINI.defaultModel }, config.billingMode)
                         val url = URL("$base/models/$mdl:generateContent?key=${step.apiKey.trim()}")
                         val respJson = JSONObject(postJson(url, bodyStr, emptyMap()))
                         val parts = respJson.optJSONArray("candidates")?.optJSONObject(0)
@@ -1872,35 +1921,55 @@ CRITICAL RULES:
     ): Result<Bitmap> = withContext(Dispatchers.IO) {
         runCatching {
             val allowPaid = config.billingMode == AiBillingMode.PAID
-            val imgProv = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
+            val explicitProv = config.imageProvider.takeIf { it != AiProvider.AUTO }
+                ?: config.provider.takeIf { it != AiProvider.AUTO }
+            val imgProv = explicitProv ?: AiProvider.AUTO
             val imgMdl = config.imageModel.ifBlank { config.model }
 
-            if (allowPaid) {
-                val gemKey = resolveEffectiveImageKey(context, config, AiProvider.GEMINI)
-                val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
-                val polKey = resolveEffectiveImageKey(context, config, AiProvider.POLLINATIONS)
-                when {
-                    imgProv == AiProvider.OPENAI && oaiKey.isNotBlank() -> {
-                        return@runCatching generateOpenAiImage(oaiKey, imgMdl.ifBlank { "gpt-image-1" }, prompt, targetW, targetH, transparentBackground)
+            // Exact Model Fidelity when user chose a specific Paid or Free image model
+            if (imgProv != AiProvider.AUTO) {
+                when (imgProv) {
+                    AiProvider.OPENAI -> {
+                        val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
+                        val exactMdl = imgMdl.ifBlank { "gpt-image-1" }
+                        if (oaiKey.isBlank()) error("$exactMdl: Missing OpenAI Paid API key in AI Settings.")
+                        return@runCatching generateOpenAiImage(oaiKey, exactMdl, prompt, targetW, targetH, transparentBackground)
                     }
-                    imgProv == AiProvider.GEMINI && gemKey.isNotBlank() -> {
-                        val pref = imgMdl.takeIf {
+                    AiProvider.GEMINI -> {
+                        val gemKey = resolveEffectiveImageKey(context, config, AiProvider.GEMINI)
+                        val exactMdl = imgMdl.takeIf {
                             it.contains("banana", true) || it.contains("image", true) || it.contains("imagen", true)
                         } ?: "gemini-nano-banana-3"
+                        if (gemKey.isBlank()) error("$exactMdl: Missing Google AI Studio Paid API key in AI Settings.")
+                        val gemBaseUrl = if (config.provider == AiProvider.GEMINI && config.customBaseUrl.isNotBlank()) {
+                            config.customBaseUrl
+                        } else {
+                            context?.let { loadConfigForProvider(it, AiProvider.GEMINI, config.billingMode).customBaseUrl }
+                                .orEmpty().ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
+                        }
                         return@runCatching GeminiApiClient.generateOrEditImageNative(
                             apiKey = gemKey,
                             prompt = prompt,
                             transparentBackground = transparentBackground,
                             aspectRatio = aspectRatio,
                             resolution = resolution,
-                            baseUrl = config.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL },
-                            preferredModel = pref
+                            baseUrl = gemBaseUrl,
+                            preferredModel = exactMdl,
+                            allowFallback = false
                         ).getOrThrow()
                     }
-                    imgProv == AiProvider.POLLINATIONS -> {
+                    AiProvider.HUGGINGFACE -> {
+                        val hfKey = resolveEffectiveImageKey(context, config, AiProvider.HUGGINGFACE)
+                        val exactMdl = imgMdl.ifBlank { "black-forest-labs/FLUX.1-schnell" }
+                        if (hfKey.isBlank()) error("$exactMdl: Missing Hugging Face Free API token in AI Settings.")
+                        return@runCatching generateHfFluxImage(prompt, hfKey, exactMdl)
+                    }
+                    AiProvider.POLLINATIONS -> {
+                        val polKey = resolveEffectiveImageKey(context, config, AiProvider.POLLINATIONS)
                         return@runCatching downloadPollinationsImage(prompt, targetW, targetH, imgMdl.ifBlank { "flux" }, polKey)
                     }
-                    imgProv == AiProvider.CUSTOM && config.customBaseUrl.isNotBlank() -> {
+                    AiProvider.CUSTOM -> {
+                        if (config.customBaseUrl.isBlank()) error("${imgMdl.ifBlank { "Custom Image" }}: Missing Custom Endpoint URL.")
                         val customKey = resolveEffectiveImageKey(context, config, AiProvider.CUSTOM)
                         val body = JSONObject().apply {
                             put("model", imgMdl.ifBlank { "gpt-image-1" })
@@ -1915,6 +1984,14 @@ CRITICAL RULES:
                         val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
                         return@runCatching decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("Decode failed")
                     }
+                    else -> {}
+                }
+            }
+
+            if (allowPaid) {
+                val gemKey = resolveEffectiveImageKey(context, config, AiProvider.GEMINI)
+                val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
+                when {
                     gemKey.isNotBlank() -> {
                         return@runCatching GeminiApiClient.generateOrEditImageNative(
                             apiKey = gemKey,
@@ -1922,12 +1999,14 @@ CRITICAL RULES:
                             transparentBackground = transparentBackground,
                             aspectRatio = aspectRatio,
                             resolution = resolution,
-                            preferredModel = "gemini-nano-banana-3"
+                            preferredModel = "gemini-nano-banana-3",
+                            allowFallback = true
                         ).getOrThrow()
                     }
                     oaiKey.isNotBlank() -> {
                         return@runCatching generateOpenAiImage(oaiKey, "gpt-image-1", prompt, targetW, targetH, transparentBackground)
                     }
+                    else -> error("No Paid image API key saved. Add a Gemini or OpenAI key in AI Settings -> Paid API Keys.")
                 }
             }
 
@@ -1991,7 +2070,9 @@ CRITICAL RULES:
             if (config.billingMode == AiBillingMode.PAID) {
                 val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
                 val gemKey = resolveEffectiveImageKey(context, config, AiProvider.GEMINI)
-                if (imgProv == AiProvider.OPENAI && oaiKey.isNotBlank()) {
+                if (imgProv == AiProvider.OPENAI) {
+                    val exactMdl = imgMdl.ifBlank { "gpt-image-1" }
+                    if (oaiKey.isBlank()) error("$exactMdl: Missing OpenAI Paid API key in AI Settings.")
                     val pngOut = ByteArrayOutputStream()
                     source.compress(Bitmap.CompressFormat.PNG, 92, pngOut)
                     val pngBytes = pngOut.toByteArray()
@@ -2002,7 +2083,7 @@ CRITICAL RULES:
                         setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
                     }
                     DataOutputStream(conn.outputStream).use { dos ->
-                        dos.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n${imgMdl.ifBlank { "gpt-image-1" }}\r\n")
+                        dos.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n$exactMdl\r\n")
                         dos.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n$instruction\r\n")
                         dos.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"image\"; filename=\"source.png\"\r\nContent-Type: image/png\r\n\r\n")
                         dos.write(pngBytes)
@@ -2012,25 +2093,35 @@ CRITICAL RULES:
                     val code = conn.responseCode
                     val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                     conn.disconnect()
-                    if (code !in 200..299) error("OpenAI Edit HTTP $code: ${respText.take(180)}")
+                    if (code !in 200..299) error("$exactMdl Edit HTTP $code: ${respText.take(180)}")
                     val item = JSONObject(respText).getJSONArray("data").getJSONObject(0)
                     val b64 = item.optString("b64_json", "")
                     if (b64.isNotBlank()) {
-                        return@runCatching decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("OpenAI edit decode failed")
+                        return@runCatching decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("$exactMdl edit decode failed")
                     }
-                    error("OpenAI edit returned empty image")
+                    error("$exactMdl edit returned empty image")
+                }
+                if (imgProv == AiProvider.GEMINI && gemKey.isBlank()) {
+                    error("${imgMdl.ifBlank { "Gemini Image" }}: Missing Google AI Studio Paid API key in AI Settings.")
                 }
                 if (gemKey.isNotBlank()) {
                     val pref = imgMdl.takeIf { it.contains("banana", true) || it.contains("image", true) } ?: "gemini-nano-banana-3"
+                    val gemBaseUrl = if (config.provider == AiProvider.GEMINI && config.customBaseUrl.isNotBlank()) {
+                        config.customBaseUrl
+                    } else {
+                        loadConfigForProvider(context, AiProvider.GEMINI, config.billingMode).customBaseUrl
+                            .ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
+                    }
                     return@runCatching GeminiApiClient.generateOrEditImageNative(
                         apiKey = gemKey,
                         prompt = instruction,
                         sourceBitmap = source,
-                        baseUrl = config.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL },
-                        preferredModel = pref
+                        baseUrl = gemBaseUrl,
+                        preferredModel = pref,
+                        allowFallback = (imgProv == AiProvider.AUTO)
                     ).getOrThrow()
                 }
-                error("Add a Paid Gemini or OpenAI API key in AI Settings -> Paid API Keys to run Paid image editing.")
+                error("${imgMdl.ifBlank { "Paid Image Edit" }}: Add a Paid Gemini or OpenAI API key in AI Settings -> Paid API Keys.")
             }
 
             // FREE MODE IMAGE EDITING:

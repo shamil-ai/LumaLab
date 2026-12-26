@@ -18,7 +18,7 @@ enum class LocalAiRamTier(val label: String, val summary: String) {
         summary = "Supports Gemma 4 E2B (LiteRT-LM) for fast offline editing & optional experimental SD 1.5"
     ),
     TIER_12GB_E4B(
-        label = "12 GB+ Tier (Gemma 4 E4B)",
+        label = "10 GB+ Tier (Gemma 4 E4B)",
         summary = "Supports Gemma 4 E2B & Gemma 4 E4B (LiteRT-LM) + experimental SD 1.5"
     )
 }
@@ -64,9 +64,9 @@ object AiDeviceProfiler {
         val totalMb = totalBytes / MB_BYTES
         val availMb = availBytes / MB_BYTES
 
-        // Normalize 7.0+ GB physical reporting cleanly into >=5.5 GB / 8GB class, >=11.0 GB into 12GB+ class
+        // Normalize 7.0+ GB physical reporting cleanly into >=5.5 GB / 8GB class, >=9.2 GB into 10GB+ class
         val tier = when {
-            totalGb >= 11.0 -> LocalAiRamTier.TIER_12GB_E4B
+            totalGb >= 9.2 -> LocalAiRamTier.TIER_12GB_E4B
             totalGb >= 5.5 -> LocalAiRamTier.TIER_8GB_E2B
             else -> LocalAiRamTier.CLOUD_AND_CV_ONLY
         }

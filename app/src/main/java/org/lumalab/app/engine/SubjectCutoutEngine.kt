@@ -103,7 +103,7 @@ object SubjectCutoutEngine {
                 val soft = (edgeRefine.coerceIn(0, 5) / 5f) * 80f
                 val rawMask = OpenCvEraseEngine.runOfflineAiAutoSegmentation(safe, soft)
                 if (edgeRefine > 0) {
-                    refineMaskEdges(safe, rawMask, w, h, edgeRefine)
+                    refineAlphaMaskEdges(rawMask, w, h, edgeRefine)
                 } else {
                     rawMask
                 }
@@ -286,11 +286,10 @@ object SubjectCutoutEngine {
             }
         }
 
-        return if (edgeRefine > 0) refineMaskEdges(bmp, alphaMask, w, h, edgeRefine) else alphaMask
+        return if (edgeRefine > 0) refineAlphaMaskEdges(alphaMask, w, h, edgeRefine) else alphaMask
     }
 
-    private fun refineMaskEdges(
-        source: Bitmap,
+    fun refineAlphaMaskEdges(
         rawMask: ByteArray,
         w: Int,
         h: Int,
