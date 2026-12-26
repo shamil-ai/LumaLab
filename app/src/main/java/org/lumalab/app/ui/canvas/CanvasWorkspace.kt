@@ -632,6 +632,7 @@ fun CanvasWorkspace(
         var renderedVer = -1L
         var settledVer = -1L
         var lastChangeAtMs = 0L
+        var predecodedPageIdx = -1
         while (true) {
             val reqVer = latestRenderTarget.version
             if (reqVer != renderedVer && reqVer > 0L) {
@@ -642,11 +643,12 @@ fun CanvasWorkspace(
                 val keySnap = latestRenderTarget.contentKey
                 renderedVer = reqVer
 
-                if (isInteractive || staticCanvasBitmap == null) {
-                    if (staticCanvasBitmap == null) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            BitmapUtils.predecodeProjectLayers(renderProj.layers, renderProj.background, maxParallel = 4)
+                if (isInteractive || staticCanvasBitmap == null || predecodedPageIdx != renderProj.currentPageIndex) {
+                    if (staticCanvasBitmap == null || predecodedPageIdx != renderProj.currentPageIndex) {
+                        runCatching {
+                            BitmapUtils.predecodeProjectCriticalAssets(renderProj, notifyFonts = false)
                         }
+                        predecodedPageIdx = renderProj.currentPageIndex
                     }
                     var slot = fastBufIdx % 3
                     if (fastBufRing[slot] === staticCanvasBitmap) slot = (slot + 1) % 3
@@ -674,7 +676,7 @@ fun CanvasWorkspace(
                             off.drawColor(android.graphics.Color.WHITE)
                         }
                         off.scale(bw.toFloat() / renderProj.canvasWidth.coerceAtLeast(1), bh.toFloat() / renderProj.canvasHeight.coerceAtLeast(1))
-                        CanvasRenderer.renderProject(off, renderProj, synchronous = false)
+                        runCatching { CanvasRenderer.renderProject(off, renderProj, synchronous = false) }
                         reuse
                     }
                     staticCanvasBitmap = fastBmp
@@ -3536,7 +3538,7 @@ fun CanvasWorkspace(
                     } else if (bmp != null && !bmp.isRecycled) {
                         scratchRectF.set(0f, 0f, project.canvasWidth.toFloat(), project.canvasHeight.toFloat())
                         GpuTextureLimits.drawTiledBitmap(native, bmp, scratchRectF, staticBlitPaint, scratchRect, scratchTileDstRectF)
-                    } else if (hideTracedId == null && CanvasRenderer.canRenderDirectVectorFast(project)) {
+                    } else if (hideTracedId == null && (project.layers.isEmpty() || CanvasRenderer.canRenderDirectVectorFast(project))) {
                         CanvasRenderer.renderProject(
                             canvas = native,
                             state = project,
@@ -4751,42 +4753,6 @@ fun CanvasWorkspace(
             }
         }
 
-        AnimatedVisibility(
-            visible = staticCanvasBitmap == null || isStartupLoading,
-            enter = fadeIn(tween(90)),
-            exit = fadeOut(tween(180)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF0E0E10)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF161618))
-                        .border(1.dp, Color(0xFF2E2E32), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 24.dp, vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        trackColor = Color(0xFF262626),
-                        strokeWidth = 2.8.dp,
-                        modifier = Modifier.size(30.dp)
-                    )
-                    Text(
-                        text = "Loading Canvas...",
-                        color = Color(0xFFE5E7EB),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
     }
 }
 

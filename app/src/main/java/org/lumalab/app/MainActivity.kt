@@ -183,39 +183,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             LumaLabTheme {
                 val vm: LumaViewModel = viewModel()
-                val isSplashFinished by remember(vm) {
-                    vm.ui.map { it.isSplashFinished }.distinctUntilChanged()
-                }.collectAsState(initial = vm.ui.value.isSplashFinished)
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                    if (!isSplashFinished) {
-                        SplashIntroOverlay(
-                            onFinished = { vm.markSplashFinished() }
-                        )
-                    } else {
-                        LumaLabScreen(
-                            isSplashFinished = true,
-                            crashMessage = crashMsgState.value,
-                            onDismissCrash = { crashMsgState.value = null },
-                            incomingPlpUri = incomingPlpUriState.value,
-                            onConsumedIncomingPlp = { incomingPlpUriState.value = null },
-                            vm = vm
-                        )
-                    }
-                    LaunchedEffect(isSplashFinished) {
-                        if (!isSplashFinished) return@LaunchedEffect
-                        val appCtx = this@MainActivity.applicationContext
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            runCatching {
-                                org.lumalab.app.engine.FontManager.listBundledFonts(appCtx)
-                                org.lumalab.app.engine.FontManager.loadCachedCustomFontsIndex(appCtx)
-                                org.lumalab.app.engine.AssetCacheManager.ensureCatalogLoadedAsync(appCtx)
-                                org.lumalab.app.engine.BundledAssetManager.loadStickers(appCtx)
-                                org.lumalab.app.engine.BundledAssetManager.loadBackgrounds(appCtx)
-                                org.lumalab.app.engine.BundledAssetManager.loadTextStyles(appCtx)
-                                org.lumalab.app.engine.BundledAssetManager.loadPresets(appCtx)
-                            }
-                        }
-                    }
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF121212))) {
+                    LumaLabScreen(
+                        isSplashFinished = true,
+                        crashMessage = crashMsgState.value,
+                        onDismissCrash = { crashMsgState.value = null },
+                        incomingPlpUri = incomingPlpUriState.value,
+                        onConsumedIncomingPlp = { incomingPlpUriState.value = null },
+                        vm = vm
+                    )
                 }
             }
         }
@@ -224,190 +200,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         @Volatile
         private var crashHandlerInstalled = false
-    }
-}
-
-@Composable
-private fun SplashIntroOverlay(onFinished: () -> Unit) {
-    val context = LocalContext.current
-    val hasStarted = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-    val hasFinished = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-    val hasFallbackTriggered = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-    val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
-    val surfaceRef = remember { mutableStateOf<Surface?>(null) }
-    var videoAspectRatio by remember { mutableFloatStateOf(16f / 9f) }
-    var isVideoRenderingStarted by remember { mutableStateOf(false) }
-    var showFallbackLogo by remember { mutableStateOf(false) }
-    var adaptiveWatchdogMs by remember { mutableLongStateOf(3200L) }
-    val splashStartUptimeMs = remember { android.os.SystemClock.uptimeMillis() }
-    val fallbackAlpha = remember { androidx.compose.animation.core.Animatable(0f) }
-    val instantLogoAlpha by animateFloatAsState(
-        targetValue = if (isVideoRenderingStarted) 0f else 1f,
-        animationSpec = tween(160),
-        label = "instant_splash_logo"
-    )
-    val videoAlpha by animateFloatAsState(
-        targetValue = if (isVideoRenderingStarted) 1f else 0f,
-        animationSpec = tween(140),
-        label = "splash_video_fade"
-    )
-
-    fun finishSplash() {
-        if (hasFinished.compareAndSet(false, true)) {
-            onFinished()
-        }
-    }
-
-    fun triggerCodecFallback() {
-        if (!hasFinished.get() && hasFallbackTriggered.compareAndSet(false, true)) {
-            runCatching { mediaPlayerRef.value?.setSurface(null) }
-            runCatching { mediaPlayerRef.value?.release() }
-            mediaPlayerRef.value = null
-            showFallbackLogo = true
-        }
-    }
-
-    fun startVideoOnSurface(st: SurfaceTexture) {
-        if (!hasStarted.compareAndSet(false, true)) return
-        runCatching {
-            val surface = Surface(st)
-            surfaceRef.value = surface
-            val afd = context.resources.openRawResourceFd(R.raw.logo_animation)
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build()
-                )
-                isLooping = false
-                setVolume(0f, 0f)
-                setSurface(surface)
-                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                afd.close()
-                setOnVideoSizeChangedListener { _, w, h ->
-                    if (w > 0 && h > 0) {
-                        videoAspectRatio = (w.toFloat() / h.toFloat()).coerceIn(0.4f, 3.0f)
-                    }
-                }
-                setOnInfoListener { _, what, _ ->
-                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                        isVideoRenderingStarted = true
-                    }
-                    false
-                }
-                setOnPreparedListener { player ->
-                    val vw = player.videoWidth
-                    val vh = player.videoHeight
-                    if (vw > 0 && vh > 0) {
-                        videoAspectRatio = (vw.toFloat() / vh.toFloat()).coerceIn(0.4f, 3.0f)
-                    }
-                    val durMs = runCatching { player.duration }.getOrDefault(0)
-                    if (durMs > 0) {
-                        adaptiveWatchdogMs = (durMs + 800L).coerceIn(1500L, 4200L)
-                    }
-                    // logo_animation.mp4 is pre-compressed with 1.5x speed baked in (~2.99s); play natively at 1.0f (no static pre-flash)
-                    runCatching { player.start() }.onFailure { triggerCodecFallback() }
-                }
-                setOnCompletionListener { finishSplash() }
-                setOnErrorListener { _, _, _ ->
-                    triggerCodecFallback()
-                    true
-                }
-                prepareAsync()
-            }
-            mediaPlayerRef.value = mp
-        }.onFailure {
-            triggerCodecFallback()
-        }
-    }
-
-    // Consume back press cleanly during splash so user never exits prematurely
-    androidx.activity.compose.BackHandler(enabled = true) {}
-
-    // Crisp 700ms centered app logo fade fallback if codec fails on an OEM device
-    LaunchedEffect(showFallbackLogo) {
-        if (showFallbackLogo) {
-            fallbackAlpha.animateTo(1f, tween(220))
-            delay(280L)
-            fallbackAlpha.animateTo(0f, tween(200))
-            finishSplash()
-        }
-    }
-
-    // 3.5s safety watchdog so splash never hangs on OEM devices
-    LaunchedEffect(adaptiveWatchdogMs, showFallbackLogo) {
-        if (showFallbackLogo) return@LaunchedEffect
-        val elapsed = (android.os.SystemClock.uptimeMillis() - splashStartUptimeMs).coerceAtLeast(0L)
-        val remaining = (adaptiveWatchdogMs - elapsed).coerceAtLeast(50L)
-        delay(remaining)
-        finishSplash()
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { mediaPlayerRef.value?.setSurface(null) }
-            runCatching { mediaPlayerRef.value?.stop() }
-            runCatching { mediaPlayerRef.value?.release() }
-            mediaPlayerRef.value = null
-            runCatching { surfaceRef.value?.release() }
-            surfaceRef.value = null
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-        contentAlignment = Alignment.Center
-    ) {
-        if (showFallbackLogo) {
-            Image(
-                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground),
-                contentDescription = "LumaLab",
-                modifier = Modifier
-                    .size(116.dp)
-                    .graphicsLayer { alpha = fallbackAlpha.value }
-            )
-        } else {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxWidth(0.62f)
-                    .aspectRatio(videoAspectRatio)
-                    .graphicsLayer { alpha = videoAlpha },
-                factory = { ctx ->
-                    TextureView(ctx).apply {
-                        isOpaque = true
-                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                                startVideoOnSurface(st)
-                            }
-
-                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
-
-                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                runCatching { mediaPlayerRef.value?.setSurface(null) }
-                                runCatching { mediaPlayerRef.value?.release() }
-                                mediaPlayerRef.value = null
-                                runCatching { surfaceRef.value?.release() }
-                                surfaceRef.value = null
-                                return true
-                            }
-
-                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                                if (!isVideoRenderingStarted && mediaPlayerRef.value?.isPlaying == true) {
-                                    isVideoRenderingStarted = true
-                                }
-                            }
-                        }
-                        // Guard against SurfaceTexture already being available before listener attach
-                        if (isAvailable) {
-                            surfaceTexture?.let { startVideoOnSurface(it) }
-                        }
-                    }
-                }
-            )
-        }
     }
 }
 
@@ -649,6 +441,7 @@ fun LumaLabScreen(
 ) {
     val project by vm.project.collectAsState()
     val ui by vm.ui.collectAsState()
+    val hasFirstCanvasRendered by vm.hasFirstCanvasRendered.collectAsState()
     val clipboardSummary by vm.clipboardSummary.collectAsState()
     val canUndoBatchAlign by vm.canUndoBatchAlign.collectAsState()
     val context = LocalContext.current
@@ -701,7 +494,8 @@ fun LumaLabScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(hasFirstCanvasRendered) {
+        if (!hasFirstCanvasRendered) return@LaunchedEffect
         if (PixelLabStorage.hasAllFilesAccess(context)) {
             PixelLabStorage.ensureLumaLabDirs(context)
             vm.refreshLibraries()
@@ -866,7 +660,8 @@ fun LumaLabScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(hasFirstCanvasRendered) {
+        if (!hasFirstCanvasRendered) return@LaunchedEffect
         val enabled = withContext(Dispatchers.IO) { GitHubAutoUpdater.isAutoCheckEnabled(context) }
         autoCheckUpdatesEnabled = enabled
         if (GitHubAutoUpdater.isNetworkAvailable(context)) {
@@ -910,6 +705,7 @@ fun LumaLabScreen(
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
                 vm.saveAutosaveNow()
             } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                if (!vm.hasFirstCanvasRendered.value) return@LifecycleEventObserver
                 if (PixelLabStorage.hasAllFilesAccess(context)) {
                     PixelLabStorage.ensureLumaLabDirs(context)
                 }
@@ -1054,6 +850,17 @@ fun LumaLabScreen(
                         onToggleAutoCheckUpdates = { toggleAutoCheckUpdates() },
                         onExitApp = { showExitEditorConfirm = true },
                         onOpenProSuiteDialog = { activeProSuiteDialog = it }
+                    )
+                }
+
+                // Subtle non-blocking 2dp progress hairline under top toolbar only during active heavy project decode
+                if (ui.isOpeningProject) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = Color.White,
+                        trackColor = Color(0xFF1E1E1E)
                     )
                 }
 
@@ -1243,6 +1050,17 @@ fun LumaLabScreen(
                             }.onFailure { vm.showMessage("Camera unavailable") }
                         },
                         onOpenProSuiteDialog = { activeProSuiteDialog = it }
+                    )
+                }
+
+                // Subtle non-blocking 2dp progress hairline under top toolbar only during active heavy project decode
+                if (ui.isOpeningProject) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = Color.White,
+                        trackColor = Color(0xFF1E1E1E)
                     )
                 }
             }
@@ -1445,49 +1263,6 @@ fun LumaLabScreen(
             onImportExternal = { vm.setDialogFlags(showStorageImportDialog = true) },
             onDismiss = { if (!ui.isOpeningProject) vm.setDialogFlags(showProjectBrowserDialog = false) }
         )
-    }
-
-    if (ui.isOpeningProject) {
-        RootFullScreenOverlay(onBack = {}) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xA6000000))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier
-                        .widthIn(min = 210.dp, max = 300.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF16161B))
-                        .border(1.dp, Color(0xFF2E323D), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 24.dp, vertical = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        trackColor = Color(0xFF262626),
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.size(34.dp)
-                    )
-                    Text(
-                        text = "Opening ${ui.openingProjectName ?: "project"}...",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-        }
     }
 
     LumaLabProjectAndAiDialogs(
@@ -2391,6 +2166,7 @@ private fun LumaCanvasWorkspaceHost(
         onClickOverflowBadge = onClickOverflowBadgeCb,
         onUpdateWrapEdgePoints = onUpdateWrapEdgePointsCb,
         isStartupLoading = !ui.isStartupReady,
+        onFirstCanvasReady = { vm.markFirstCanvasReady() },
         modifier = Modifier.fillMaxSize()
     )
 }

@@ -1,5 +1,10 @@
 package org.lumalab.app.ui.components
 
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.os.Build
+import android.view.Surface
+import android.view.TextureView
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -18,12 +23,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.lumalab.app.R
 import org.lumalab.app.model.RulerUnit
 import org.lumalab.app.ui.icons.LumaLabIcons
@@ -454,8 +466,13 @@ fun TopGlassBar(
                 }
             }
 
-            // Center spacer between quick actions and history/view controls
-            Spacer(modifier = Modifier.weight(1f))
+            // Center pixel-fitted 1.0x looping logo video between quick actions and history/view controls
+            ToolbarLogoLoopView(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .padding(horizontal = 6.dp)
+            )
 
             // Right: Undo, Redo, Zoom+%, Grid, Scale/Ruler, Layers
             Row(
@@ -593,6 +610,141 @@ fun TopGlassBar(
                 onClearClipboard()
             }
         )
+    }
+}
+
+@Composable
+private fun ToolbarLogoLoopView(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current
+    val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
+    val surfaceRef = remember { mutableStateOf<Surface?>(null) }
+    val isPrepared = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val isResumed = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+    var videoAspectRatio by remember { mutableFloatStateOf(214f / 140f) }
+
+    fun releasePlayer() {
+        isPrepared.set(false)
+        runCatching { mediaPlayerRef.value?.setSurface(null) }
+        runCatching { mediaPlayerRef.value?.stop() }
+        runCatching { mediaPlayerRef.value?.release() }
+        mediaPlayerRef.value = null
+        runCatching { surfaceRef.value?.release() }
+        surfaceRef.value = null
+    }
+
+    fun startLoopOnSurface(st: SurfaceTexture) {
+        releasePlayer()
+        runCatching {
+            val surface = Surface(st)
+            surfaceRef.value = surface
+            val afd = context.resources.openRawResourceFd(R.raw.logo_toolbar_loop)
+            val mp = MediaPlayer().apply {
+                isLooping = true
+                setVolume(0f, 0f)
+                setSurface(surface)
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                setOnVideoSizeChangedListener { _, w, h ->
+                    if (w > 0 && h > 0) {
+                        videoAspectRatio = (w.toFloat() / h.toFloat()).coerceIn(0.5f, 3.0f)
+                    }
+                }
+                setOnPreparedListener { player ->
+                    val vw = player.videoWidth
+                    val vh = player.videoHeight
+                    if (vw > 0 && vh > 0) {
+                        videoAspectRatio = (vw.toFloat() / vh.toFloat()).coerceIn(0.5f, 3.0f)
+                    }
+                    isPrepared.set(true)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        runCatching { player.playbackParams = player.playbackParams.setSpeed(1.0f) }
+                    }
+                    if (isResumed.get()) {
+                        runCatching { player.start() }
+                    }
+                }
+                setOnErrorListener { _, _, _ -> true }
+                prepareAsync()
+            }
+            mediaPlayerRef.value = mp
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isResumed.set(true)
+                    val mp = mediaPlayerRef.value
+                    if (mp != null && isPrepared.get()) {
+                        runCatching { if (!mp.isPlaying) mp.start() }
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
+                    isResumed.set(false)
+                    val mp = mediaPlayerRef.value
+                    if (mp != null) {
+                        runCatching { if (mp.isPlaying) mp.pause() }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            releasePlayer()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .background(Color.Black)
+            .clipToBounds(),
+        contentAlignment = Alignment.Center
+    ) {
+        val maxW = maxWidth
+        val maxH = maxHeight
+        if (maxW > 16.dp && maxH > 12.dp) {
+            val maxWPx = with(density) { maxW.toPx() }
+            val maxHPx = with(density) { maxH.toPx() }
+            val fitWByHeightPx = maxHPx * videoAspectRatio
+            val targetWPx = minOf(maxWPx, fitWByHeightPx)
+            val targetHPx = targetWPx / videoAspectRatio
+            val targetWDp = with(density) { targetWPx.toDp() }
+            val targetHDp = with(density) { targetHPx.toDp() }
+
+            AndroidView(
+                modifier = Modifier
+                    .size(width = targetWDp, height = targetHDp)
+                    .background(Color.Black),
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        isOpaque = true
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                startLoopOnSurface(st)
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = Unit
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                releasePlayer()
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                        }
+                        if (isAvailable) {
+                            surfaceTexture?.let { startLoopOnSurface(it) }
+                        }
+                    }
+                }
+            )
+        }
     }
 }
 

@@ -19,8 +19,8 @@ android {
         applicationId = "org.lumalab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "1.0.22"
+        versionCode = 23
+        versionName = "1.0.23"
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         buildConfigField("long", "BUILD_TIME_UTC", "${buildTimeUtc}L")
 
@@ -33,6 +33,7 @@ android {
         release {
             isDebuggable = false
             isMinifyEnabled = false
+            isShrinkResources = false
             signingConfig = signingConfigs.getByName("debug")
         }
     }

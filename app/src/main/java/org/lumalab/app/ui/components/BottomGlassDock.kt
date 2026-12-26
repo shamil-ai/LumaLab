@@ -5,11 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
 import android.graphics.Bitmap
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Paint as AndroidPaint
-import android.graphics.Path as AndroidPath
-import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
@@ -58,16 +54,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -1002,32 +994,7 @@ private fun LiquidGlassTabBar(
     }
 
     val scope = rememberCoroutineScope()
-    val agslShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching {
-                RuntimeShader(
-                    """
-                    uniform float2 uCenter;
-                    uniform float2 uSize;
-                    uniform float uSlosh;
-                    half4 main(float2 fragCoord) {
-                        float2 uv = (fragCoord - uCenter) / max(uSize * 0.5, float2(1.0));
-                        float r2 = dot(uv, uv);
-                        float rim = smoothstep(0.35, 1.0, r2);
-                        float topSpec = smoothstep(-0.2, -0.95, uv.y + uSlosh * 0.18 * uv.x);
-                        float botSpec = smoothstep(0.35, 0.98, uv.y);
-                        half3 cyanPrism = half3(0.25, 0.77, 1.0);
-                        half3 violetPrism = half3(0.49, 0.30, 1.0);
-                        half3 edgeTint = mix(cyanPrism, violetPrism, clamp(uv.x * 0.5 + 0.5, 0.0, 1.0));
-                        half3 col = half3(1.0) * (0.14 + topSpec * 0.32 + botSpec * 0.14) + edgeTint * (rim * 0.28);
-                        float alpha = clamp(0.14 + rim * 0.22 + topSpec * 0.18, 0.12, 0.44);
-                        return half4(col * alpha, alpha);
-                    }
-                    """.trimIndent()
-                )
-            }.getOrNull()
-        } else null
-    }
+    val dropletPath = remember { Path() }
 
     Box(
         modifier = Modifier
@@ -1112,9 +1079,10 @@ private fun LiquidGlassTabBar(
             val bottom = centerY + pillH / 2f
             val r = pillH / 2f
 
-            // Organic cubic Bezier liquid-droplet capsule path (tilts leading crest subtly)
+            // Organic cubic Bezier capsule path (reused zero-allocation Path)
             val k = 0.55228f * r
-            val dropletPath = Path().apply {
+            dropletPath.reset()
+            dropletPath.apply {
                 moveTo(left + r, top)
                 lineTo(right - r, top)
                 cubicTo(right - r + k + lean * 0.25f, top, right + lean * 0.35f, centerY - k, right + lean * 0.22f, centerY)
@@ -1125,103 +1093,22 @@ private fun LiquidGlassTabBar(
                 close()
             }
 
-            // 1. Subtle 6dp outer soft drop shadow
-            drawIntoCanvas { c ->
-                val shadowPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                    color = 0x70000000
-                    maskFilter = BlurMaskFilter(6.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
-                }
-                val ap = AndroidPath().apply {
-                    addRoundRect(left, top + 1.5.dp.toPx(), right, bottom + 1.5.dp.toPx(), r, r, AndroidPath.Direction.CW)
-                }
-                c.nativeCanvas.drawPath(ap, shadowPaint)
-            }
-
-            // 2. Translucent clear liquid-glass capsule (AGSL lens shader on API 33+, layered fallback on all devices)
-            if (agslShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                agslShader.setFloatUniform("uCenter", curCenterX, centerY)
-                agslShader.setFloatUniform("uSize", pillW, pillH)
-                agslShader.setFloatUniform("uSlosh", sloshWobble)
-                drawPath(path = dropletPath, brush = ShaderBrush(agslShader))
-            } else {
-                drawPath(
-                    path = dropletPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0x36FFFFFF),
-                            Color(0x1EFFFFFF),
-                            Color(0x28FFFFFF)
-                        ),
-                        startY = top,
-                        endY = bottom
-                    )
-                )
-            }
-
-            // 3. Inner radial lens glow
+            // Crisp flat monochrome #262626 capsule with subtle 1dp #3A3A3A border (zero live blur / zero shader overdraw)
+            drawPath(path = dropletPath, color = Color(0xFF262626))
             drawPath(
                 path = dropletPath,
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x2CFFFFFF), Color.Transparent),
-                    center = Offset(curCenterX + lean * 0.3f, centerY - pillH * 0.12f),
-                    radius = pillW * 0.55f
-                )
-            )
-
-            // 4. Monochrome glass edge refraction
-            drawPath(
-                path = dropletPath,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color(0x55FFFFFF),
-                        Color(0x22FFFFFF),
-                        Color(0x44A3A3A3),
-                        Color(0x55FFFFFF)
-                    ),
-                    startX = left,
-                    endX = right
-                ),
-                style = Stroke(width = 1.6.dp.toPx())
-            )
-
-            // 5. Crisp top-left and bottom-right glossy specular rim crescents
-            val specInset = 1.6.dp.toPx()
-            drawPath(
-                path = Path().apply {
-                    moveTo(left + r * 0.72f, top + specInset)
-                    lineTo(right - r * 0.85f, top + specInset)
-                },
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, Color(0xDDFFFFFF), Color(0xAAFFFFFF), Color.Transparent),
-                    startX = left + r * 0.5f,
-                    endX = right - r * 0.5f
-                ),
-                style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
-            )
-            drawPath(
-                path = Path().apply {
-                    moveTo(left + r * 0.9f, bottom - specInset)
-                    lineTo(right - r * 0.68f, bottom - specInset)
-                },
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.Transparent, Color(0x88FFFFFF), Color(0x55E5E5E5), Color.Transparent),
-                    startX = left + r * 0.5f,
-                    endX = right - r * 0.5f
-                ),
-                style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                color = Color(0xFF3A3A3A),
+                style = Stroke(width = 1.dp.toPx())
             )
         }
 
-        // Tab icons sitting cleanly above the liquid glass droplet, magnifying & brightening as droplet passes over
+        // Tab icons sitting cleanly above the capsule; read bubblePos.value inside graphicsLayer for zero recompositions
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val continuous = bubblePos.value
             tabs.forEachIndexed { idx, (tab, iconRes, desc) ->
-                val focus = (1f - abs(continuous - idx.toFloat())).coerceIn(0f, 1f)
-                val iconScale = 1f + 0.14f * focus
-                val iconTint = lerp(LumaColors.TextMuted, Color.White, focus)
+                val isSelectedTab = idx == activeIdx
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1231,10 +1118,12 @@ private fun LiquidGlassTabBar(
                     PixelLabIcon(
                         resId = iconRes,
                         contentDescription = desc,
-                        tint = iconTint,
+                        tint = if (isSelectedTab) Color.White else LumaColors.TextMuted,
                         modifier = Modifier
                             .size(21.dp)
                             .graphicsLayer {
+                                val focus = (1f - abs(bubblePos.value - idx.toFloat())).coerceIn(0f, 1f)
+                                val iconScale = 1f + 0.14f * focus
                                 scaleX = iconScale
                                 scaleY = iconScale
                             }

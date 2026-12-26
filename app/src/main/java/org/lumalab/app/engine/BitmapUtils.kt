@@ -31,9 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.lumalab.app.LumaLabApplication
-import org.lumalab.app.model.CanvasBackground
-import org.lumalab.app.model.CanvasLayer
-import org.lumalab.app.model.ImageLayer
+import org.lumalab.app.model.*
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -619,8 +617,15 @@ object BitmapUtils {
 
     fun clearPinnedProxies() {
         pinnedProjectProxies.clearAll()
+        // Keep the lightweight New Project cover cached across resets so New Project opens in <10ms
+        val preservedCover = lastValidByPath[NEW_PROJECT_COVER_PATH]?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
         lastValidByPath.clear()
+        if (preservedCover != null) {
+            lastValidByPath[NEW_PROJECT_COVER_PATH] = preservedCover
+        }
     }
+
+    const val NEW_PROJECT_COVER_PATH = "asset:presets/new_project_cover.webp"
 
     fun quantizeProxyDim(requestedDim: Int): Int {
         return when {
@@ -763,42 +768,193 @@ object BitmapUtils {
     suspend fun predecodeProjectLayers(
         layers: List<CanvasLayer>,
         background: CanvasBackground,
-        maxParallel: Int = memoryBudget.decodeParallelism
-    ) = withContext(decodeDispatcher) {
-        val sem = Semaphore(maxParallel.coerceIn(1, 8))
+        maxParallel: Int = if (DeviceTierManager.isLowRamTier) 4 else 6,
+        globalFilterMaskPath: String? = null
+    ) = coroutineScope {
+        val sem = Semaphore(maxParallel.coerceIn(2, 8))
         val jobs = mutableListOf<Deferred<Boolean>>()
+
         if (background is CanvasBackground.Image && background.imagePath.isNotBlank()) {
             val bgEdge = minOf(DeviceTierManager.maxEffectEdgePx, DeviceTierManager.maxWorkingProxyEdgePx)
-            jobs += async {
+            val isDefaultCover = background.imagePath == NEW_PROJECT_COVER_PATH
+            jobs += async(Dispatchers.IO) {
                 sem.withPermit {
-                    val ok565 = getCachedBitmap(background.imagePath, bgEdge, allowSyncDecode = true, pinForProject = true, preferRgb565 = true) != null
-                    val okArgb = getCachedBitmap(background.imagePath, MAX_DISPLAY_PROXY_DIM, allowSyncDecode = true, pinForProject = true, preferRgb565 = false) != null
-                    ok565 || okArgb
-                }
-            }
-        }
-        layers.forEach { layer ->
-            if (layer is ImageLayer && layer.isVisible && layer.imagePath.isNotBlank()) {
-                val dim = computeLayerProxyDim(layer)
-                jobs += async {
-                    sem.withPermit {
-                        getCachedBitmap(layer.imagePath, dim, allowSyncDecode = true, pinForProject = true) != null
+                    try {
+                        getCachedBitmap(
+                            path = background.imagePath,
+                            maxDim = bgEdge,
+                            allowSyncDecode = true,
+                            pinForProject = !isDefaultCover,
+                            preferRgb565 = true
+                        ) != null
+                    } catch (_: Throwable) {
+                        false
                     }
                 }
             }
         }
-        var completed = 0
-        jobs.forEach { job ->
-            if (job.await()) {
-                completed++
-                if (completed % 6 == 0) {
-                    notifyAsyncUpdate()
+
+        if (!globalFilterMaskPath.isNullOrBlank()) {
+            jobs += async(Dispatchers.IO) {
+                sem.withPermit {
+                    try {
+                        MaskRenderer.getOrLoadMaskBitmap(globalFilterMaskPath) != null
+                    } catch (_: Throwable) {
+                        false
+                    }
                 }
             }
         }
-        if (completed > 0) {
+
+        val seenTextures = HashSet<String>(8)
+        val seenMasks = HashSet<String>(8)
+
+        layers.forEach { layer ->
+            if (!layer.isVisible) return@forEach
+            if (layer is ImageLayer && layer.imagePath.isNotBlank()) {
+                val dim = computeLayerProxyDim(layer)
+                jobs += async(Dispatchers.IO) {
+                    sem.withPermit {
+                        try {
+                            val bmp = getCachedBitmap(layer.imagePath, dim, allowSyncDecode = true, pinForProject = true)
+                            if (bmp != null && !bmp.isRecycled && alphaTightBoundsCache[layer.imagePath] == null) {
+                                alphaTightBoundsCache[layer.imagePath] = computeAlphaTightBoundsSync(bmp)
+                            }
+                            bmp != null
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                }
+            }
+
+            val texPath = when (layer) {
+                is ImageLayer -> layer.texturePath
+                is TextLayer -> layer.texturePath
+                is ShapeLayer -> layer.texturePath
+                is DrawingLayer -> layer.texturePath
+                is BezierLayer -> layer.texturePath
+                is ArrowLayer -> layer.texturePath
+                is VectorLayer -> layer.texturePath
+                is GroupLayer -> layer.texturePath
+            }
+            if (!texPath.isNullOrBlank() && seenTextures.add(texPath)) {
+                jobs += async(Dispatchers.IO) {
+                    sem.withPermit {
+                        try {
+                            getCachedBitmap(texPath, 1024, allowSyncDecode = true, pinForProject = true) != null
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                }
+            }
+
+            val rasterMaskPath = when (layer) {
+                is ImageLayer -> layer.rasterMask.takeIf { it.enabled }?.maskPath
+                is TextLayer -> layer.rasterMask.takeIf { it.enabled }?.maskPath
+                is ShapeLayer -> layer.rasterMask.takeIf { it.enabled }?.maskPath
+                is DrawingLayer -> layer.rasterMask.takeIf { it.enabled }?.maskPath
+                is BezierLayer -> layer.rasterMask.takeIf { it.enabled }?.maskPath
+                is ArrowLayer -> layer.rasterMask.takeIf { it.enabled }?.maskPath
+                is VectorLayer -> layer.rasterMask.takeIf { it.enabled }?.maskPath
+                is GroupLayer -> null
+            }
+            if (!rasterMaskPath.isNullOrBlank() && seenMasks.add(rasterMaskPath)) {
+                jobs += async(Dispatchers.IO) {
+                    sem.withPermit {
+                        try {
+                            MaskRenderer.getOrLoadMaskBitmap(rasterMaskPath) != null
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                }
+            }
+
+            val psBrushMask = when (layer) {
+                is ImageLayer -> layer.psFilter.takeIf { it.brushMaskEnabled }?.brushMaskPath
+                is TextLayer -> layer.psFilter.takeIf { it.brushMaskEnabled }?.brushMaskPath
+                is ShapeLayer -> layer.psFilter.takeIf { it.brushMaskEnabled }?.brushMaskPath
+                is DrawingLayer -> layer.psFilter.takeIf { it.brushMaskEnabled }?.brushMaskPath
+                is BezierLayer -> layer.psFilter.takeIf { it.brushMaskEnabled }?.brushMaskPath
+                is ArrowLayer -> layer.psFilter.takeIf { it.brushMaskEnabled }?.brushMaskPath
+                is VectorLayer -> layer.psFilter.takeIf { it.brushMaskEnabled }?.brushMaskPath
+                is GroupLayer -> layer.psFilter.takeIf { it.brushMaskEnabled }?.brushMaskPath
+            }
+            if (!psBrushMask.isNullOrBlank() && seenMasks.add(psBrushMask)) {
+                jobs += async(Dispatchers.IO) {
+                    sem.withPermit {
+                        try {
+                            MaskRenderer.getOrLoadMaskBitmap(psBrushMask) != null
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                }
+            }
+        }
+
+        if (jobs.isEmpty()) return@coroutineScope
+        val results = jobs.awaitAll()
+        if (results.any { it }) {
             notifyAsyncUpdate()
         }
+    }
+
+    fun collectActiveFontKeys(state: ProjectState): List<String> {
+        val keys = LinkedHashSet<String>(8)
+        for (layer in state.layers) {
+            if (!layer.isVisible) continue
+            when (layer) {
+                is TextLayer -> {
+                    if (layer.fontKey.isNotBlank()) keys.add(layer.fontKey)
+                    layer.dropCapFontKey?.takeIf { it.isNotBlank() }?.let { keys.add(it) }
+                    for (sp in layer.fontSpans) {
+                        if (sp.fontKey.isNotBlank()) keys.add(sp.fontKey)
+                    }
+                }
+                is BezierLayer -> {
+                    if (layer.textOnPathEnabled && layer.pathFontKey.isNotBlank()) {
+                        keys.add(layer.pathFontKey)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return keys.toList()
+    }
+
+    /**
+     * Decodes all canvas-critical bitmaps (background, active layers, textures, masks) AND
+     * only the specific fonts used by active text layers in parallel on Dispatchers.IO.
+     * Isolated per-asset so corrupt/missing files never crash or stall loading.
+     */
+    suspend fun predecodeProjectCriticalAssets(
+        state: ProjectState,
+        maxParallel: Int = if (DeviceTierManager.isLowRamTier) 4 else 6,
+        notifyFonts: Boolean = false
+    ) = coroutineScope {
+        val bitmapJob = async(Dispatchers.IO) {
+            runCatching {
+                predecodeProjectLayers(
+                    layers = state.layers,
+                    background = state.background,
+                    maxParallel = maxParallel,
+                    globalFilterMaskPath = state.globalEffects.filterBrushMaskPath
+                )
+            }
+        }
+        val fontKeys = collectActiveFontKeys(state)
+        val fontJob = async(Dispatchers.IO) {
+            runCatching {
+                if (fontKeys.isNotEmpty()) {
+                    FontManager.preloadTypefacesParallel(fontKeys, notify = notifyFonts)
+                }
+            }
+        }
+        bitmapJob.await()
+        fontJob.await()
     }
 
     fun notifyAsyncUpdate() {

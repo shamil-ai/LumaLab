@@ -11,7 +11,14 @@ GRADLE_VERSION_CODE="${GRADLE_VERSION_CODE:-4}"
 TAG="${LUMALAB_TAG:-v${GRADLE_VERSION_NAME}}"
 REPO="shamil-ai/LumaLab"
 APK_NAME="LumaLab-${TAG}.apk"
-BUILT_APK="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
+BUILD_VARIANT="${LUMALAB_BUILD_TYPE:-release}"
+if [ "$BUILD_VARIANT" = "debug" ]; then
+    BUILT_APK="$REPO_DIR/app/build/outputs/apk/debug/app-debug.apk"
+    GRADLE_TASK="assembleDebug"
+else
+    BUILT_APK="$REPO_DIR/app/build/outputs/apk/release/app-release.apk"
+    GRADLE_TASK="assembleRelease"
+fi
 HISTORY_DIR="$HOME/lumalab_release_history"
 STAGE_DIR="$REPO_DIR/.release_tmp"
 mkdir -p "$STAGE_DIR" "$HISTORY_DIR"
@@ -27,11 +34,11 @@ test -f app/src/main/java/org/lumalab/app/engine/DeltaApkPatcher.kt
 grep -q "6238986403" app/src/main/java/org/lumalab/app/ui/components/UpdateDialog.kt
 echo "Invariants OK."
 
-echo "=== [2/9] Building Debug APK ==="
+echo "=== [2/9] Building Release APK ($GRADLE_TASK) ==="
 if [ "${LUMALAB_SKIP_BUILD:-0}" = "1" ] && [ -s "$BUILT_APK" ]; then
     echo "LUMALAB_SKIP_BUILD=1: Using existing up-to-date APK at $BUILT_APK"
 else
-    gradle assembleDebug --console=plain
+    gradle "$GRADLE_TASK" --console=plain
 fi
 if [ ! -s "$BUILT_APK" ]; then
     echo "ERROR: Built APK not found at $BUILT_APK" >&2

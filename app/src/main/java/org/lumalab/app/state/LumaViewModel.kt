@@ -91,8 +91,8 @@ enum class BatchToolMode {
 
 @Immutable
 data class LumaUiState(
-    val isSplashFinished: Boolean = false,
-    val isStartupReady: Boolean = false,
+    val isSplashFinished: Boolean = true,
+    val isStartupReady: Boolean = true,
     val activeTab: BottomTab = BottomTab.TEXT,
     val activeTool: ToolKey = ToolKey.NONE,
     val isZoomMode: Boolean = false,
@@ -241,6 +241,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val _ui = MutableStateFlow(LumaUiState(savedProjects = MyProjectsRepository.projectsFlow.value))
     val ui: StateFlow<LumaUiState> = _ui.asStateFlow()
 
+    private val _hasFirstCanvasRendered = MutableStateFlow(false)
+    val hasFirstCanvasRendered: StateFlow<Boolean> = _hasFirstCanvasRendered.asStateFlow()
+
     private val _liveTransform = MutableStateFlow<LiveTransformPreview?>(null)
     val liveTransform: StateFlow<LiveTransformPreview?> = _liveTransform.asStateFlow()
     val clipboardSummary: StateFlow<ClipboardSummary?> = LumaLayerClipboard.summary
@@ -317,28 +320,32 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        // Pre-warm ONLY the 22KB default canvas cover into memoryCache on Dispatchers.IO.
+        // All non-critical warmups (OpenCV, FontManager 8750-font scan, MyProjects, AssetCache, AI, Updates)
+        // are strictly deferred until AFTER the first canvas frame is visible on screen.
         viewModelScope.launch(Dispatchers.IO) {
-            val ctx = getApplication<Application>()
             runCatching {
                 BitmapUtils.getCachedBitmap(
-                    path = "asset:presets/new_project_cover.webp",
-                    maxDim = DeviceTierManager.maxWorkingProxyEdgePx,
+                    path = BitmapUtils.NEW_PROJECT_COVER_PATH,
+                    maxDim = minOf(DeviceTierManager.maxEffectEdgePx, DeviceTierManager.maxWorkingProxyEdgePx),
                     allowSyncDecode = true,
+                    pinForProject = false,
                     preferRgb565 = true
                 )
-                AssetCacheManager.initPreferences(ctx)
             }
-            _ui.update { it.copy(isStartupReady = true) }
+            _ui.update { if (it.isStartupReady) it else it.copy(isStartupReady = true) }
         }
     }
 
-    private fun triggerPostSplashWarmups() {
+    private fun triggerPostCanvasWarmups() {
         if (deferredWarmupsTriggered) return
         deferredWarmupsTriggered = true
+        val ctx = getApplication<Application>()
         runCatching { org.lumalab.app.LumaLabApplication.instance.startDeferredWarmups() }
         viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.yield()
-            val recents = runCatching { FontManager.getRecentFontKeys(getApplication()) }.getOrDefault(emptyList())
+            runCatching { AssetCacheManager.initPreferences(ctx) }
+            val recents = runCatching { FontManager.getRecentFontKeys(ctx) }.getOrDefault(emptyList())
             if (recents.isNotEmpty()) {
                 _ui.update { it.copy(recentFontKeys = recents) }
             }
@@ -371,7 +378,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markSplashFinished() {
         _ui.update { if (it.isSplashFinished) it else it.copy(isSplashFinished = true) }
-        triggerPostSplashWarmups()
+    }
+
+    fun markFirstCanvasReady() {
+        if (!_hasFirstCanvasRendered.value) {
+            _hasFirstCanvasRendered.value = true
+            triggerPostCanvasWarmups()
+        }
     }
 
     fun dismissRecoverSessionDialog(discardAutosave: Boolean = false) {
@@ -398,11 +411,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun preloadBundledAssets() {
         val ctx = getApplication<Application>()
-        // Load fast bundled font catalog first; load heavy visual asset packs lazily on demand or after idle delay
-        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
-            val fonts = FontManager.listBundledFonts(ctx)
+        // Run non-critical bundled catalog hydration on Dispatchers.IO (never BitmapUtils.decodeDispatcher)
+        viewModelScope.launch(Dispatchers.IO) {
+            val fonts = runCatching { FontManager.listBundledFonts(ctx) }.getOrDefault(FontManager.builtInFonts)
             _ui.update { it.copy(bundledFonts = fonts) }
-            kotlinx.coroutines.delay(1800L)
+            kotlinx.coroutines.delay(600L)
             ensureStickersLoaded()
             ensureTextStylesLoaded()
             ensureBackgroundsLoaded()
@@ -415,7 +428,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         AssetCacheManager.ensureCatalogLoadedAsync(ctx)
         if (cur.stickers.isNotEmpty() && cur.proStickers.isNotEmpty()) return
-        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
+        viewModelScope.launch(Dispatchers.IO) {
             val stickers = BundledAssetManager.loadStickers(ctx)
             val proStickers = BundledAssetManager.loadProStickers(ctx)
             _ui.update {
@@ -431,7 +444,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private fun ensureBackgroundsLoaded() {
         if (_ui.value.bundledBackgrounds.isNotEmpty()) return
         val ctx = getApplication<Application>()
-        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
+        viewModelScope.launch(Dispatchers.IO) {
             val bgs = BundledAssetManager.loadBackgrounds(ctx)
             _ui.update { it.copy(bundledBackgrounds = bgs) }
         }
@@ -440,7 +453,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private fun ensureTextStylesLoaded() {
         if (_ui.value.plabTextStyles.isNotEmpty()) return
         val ctx = getApplication<Application>()
-        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
+        viewModelScope.launch(Dispatchers.IO) {
             val styles = BundledAssetManager.loadTextStyles(ctx)
             _ui.update { it.copy(plabTextStyles = styles) }
         }
@@ -449,7 +462,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private fun ensurePresetsLoaded() {
         if (_ui.value.plabPresets.isNotEmpty()) return
         val ctx = getApplication<Application>()
-        viewModelScope.launch(BitmapUtils.decodeDispatcher) {
+        viewModelScope.launch(Dispatchers.IO) {
             val presets = BundledAssetManager.loadPresets(ctx)
             _ui.update { it.copy(plabPresets = presets) }
         }
@@ -552,14 +565,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 val namedState = parsed.copy(projectName = cleanName)
                 val savedKey = ProjectSerializer.saveProject(ctx, namedState, cleanName)
                 refreshLibraries(force = true)
-                BitmapUtils.clearPinnedProxies()
-                viewModelScope.launch(Dispatchers.IO) {
-                    runCatching { BitmapUtils.predecodeProjectLayers(namedState.layers, namedState.background, maxParallel = 6) }
+                withContext(Dispatchers.IO) {
+                    BitmapUtils.clearPinnedProxies()
+                    runCatching { BitmapUtils.predecodeProjectCriticalAssets(namedState) }
                 }
                 commitProjectChange { namedState }
                 _ui.update {
                     it.copy(
-                        isBusy = false,
                         activeTool = ToolKey.NONE,
                         isDrawMode = false,
                         currentProjectSource = savedKey,
@@ -570,7 +582,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             } catch (t: Throwable) {
                 _ui.update {
                     it.copy(
-                        isBusy = false,
                         fileErrorReport = FileErrorReport(
                             title = "Import Failed",
                             message = t.message ?: "Unexpected error while opening shared file.",
@@ -578,6 +589,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+            } finally {
+                _ui.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -1813,7 +1826,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             projectName = "New Project",
             canvasWidth = 1080,
             canvasHeight = 1080,
-            background = CanvasBackground.Image("asset:presets/new_project_cover.webp"),
+            background = CanvasBackground.Image(BitmapUtils.NEW_PROJECT_COVER_PATH),
             layers = emptyList(),
             selectedLayerId = null
         )
@@ -1829,9 +1842,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 BitmapUtils.getCachedBitmap(
-                    path = "asset:presets/new_project_cover.webp",
-                    maxDim = DeviceTierManager.maxWorkingProxyEdgePx,
+                    path = BitmapUtils.NEW_PROJECT_COVER_PATH,
+                    maxDim = minOf(DeviceTierManager.maxEffectEdgePx, DeviceTierManager.maxWorkingProxyEdgePx),
                     allowSyncDecode = true,
+                    pinForProject = false,
                     preferRgb565 = true
                 )
             }
@@ -2392,8 +2406,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun applyPlabPreset(preset: PlabPreset) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
-            val state = withContext(Dispatchers.Default) {
-                BundledAssetManager.plabPresetToProjectState(ctx, preset)
+            val state = withContext(Dispatchers.IO) {
+                val parsed = BundledAssetManager.plabPresetToProjectState(ctx, preset).withSyncedActivePage()
+                BitmapUtils.clearPinnedProxies()
+                runCatching { BitmapUtils.predecodeProjectCriticalAssets(parsed) }
+                parsed
             }
             commitProjectChange { state }
             _ui.update { it.copy(activeTool = ToolKey.NONE, isDrawMode = false, isMaskEditMode = false) }
@@ -4465,22 +4482,24 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyPreset(preset: PosterPreset) {
-        val next = preset.createProject()
-        BitmapUtils.clearPinnedProxies()
-        commitProjectChange { next }
+        val next = preset.createProject().withSyncedActivePage()
         viewModelScope.launch {
-            BitmapUtils.predecodeProjectLayers(next.layers, next.background)
+            withContext(Dispatchers.IO) {
+                BitmapUtils.clearPinnedProxies()
+                runCatching { BitmapUtils.predecodeProjectCriticalAssets(next) }
+            }
+            commitProjectChange { next }
+            _ui.update {
+                it.copy(
+                    activeTool = ToolKey.NONE,
+                    isDrawMode = false,
+                    isMaskEditMode = false,
+                    currentProjectSource = null,
+                    currentProjectDisplayName = null
+                )
+            }
+            showMessage("Loaded preset: ${preset.title}")
         }
-        _ui.update {
-            it.copy(
-                activeTool = ToolKey.NONE,
-                isDrawMode = false,
-                isMaskEditMode = false,
-                currentProjectSource = null,
-                currentProjectDisplayName = null
-            )
-        }
-        showMessage("Loaded preset: ${preset.title}")
     }
 
     fun saveCurrentProjectInPlace() {
@@ -4546,14 +4565,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     val synced = raw.withSyncedActivePage()
                     BitmapUtils.clearPinnedProxies()
                     runCatching {
-                        synced.layers.forEach { layer ->
-                            when (layer) {
-                                is TextLayer -> FontManager.loadTypefaceAsync(layer.fontKey)
-                                is BezierLayer -> if (layer.textOnPathEnabled) FontManager.loadTypefaceAsync(layer.pathFontKey)
-                                else -> Unit
-                            }
-                        }
-                        BitmapUtils.predecodeProjectLayers(synced.layers, synced.background, maxParallel = 6)
+                        BitmapUtils.predecodeProjectCriticalAssets(synced, notifyFonts = false)
                     }
                     synced
                 }
@@ -4608,21 +4620,35 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun recoverAutosave() {
         val ctx = getApplication<Application>()
-        _ui.update { it.copy(showRecoverSessionDialog = false) }
+        _ui.update {
+            it.copy(
+                showRecoverSessionDialog = false,
+                isBusy = true,
+                isOpeningProject = true,
+                openingProjectName = "Last Session"
+            )
+        }
         viewModelScope.launch {
-            val loaded = AutoSaveManager.loadRecoverySnapshot(ctx) ?: ProjectSerializer.loadAutosave(ctx)
-            if (loaded != null) {
-                hasUserEditedSession = true
-                BitmapUtils.clearPinnedProxies()
-                viewModelScope.launch(Dispatchers.IO) {
-                    runCatching { BitmapUtils.predecodeProjectLayers(loaded.layers, loaded.background, maxParallel = 6) }
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    val raw = AutoSaveManager.loadRecoverySnapshot(ctx) ?: ProjectSerializer.loadAutosave(ctx)
+                        ?: return@withContext null
+                    val synced = raw.withSyncedActivePage()
+                    BitmapUtils.clearPinnedProxies()
+                    runCatching { BitmapUtils.predecodeProjectCriticalAssets(synced, notifyFonts = false) }
+                    synced
                 }
-                _project.value = loaded
-                syncUndoFlags()
-                _ui.update { it.copy(currentProjectSource = null, currentProjectDisplayName = loaded.projectName) }
-                showMessage("Recovered last session")
-            } else {
-                showMessage("No autosave found")
+                if (loaded != null) {
+                    hasUserEditedSession = true
+                    _project.value = loaded
+                    syncUndoFlags()
+                    _ui.update { it.copy(currentProjectSource = null, currentProjectDisplayName = loaded.projectName) }
+                    showMessage("Recovered last session")
+                } else {
+                    showMessage("No autosave found")
+                }
+            } finally {
+                _ui.update { it.copy(isBusy = false, isOpeningProject = false, openingProjectName = null) }
             }
         }
     }
@@ -5164,10 +5190,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else null
 
-                withContext(Dispatchers.Default) {
+                withContext(Dispatchers.IO) {
                     runCatching {
                         BitmapUtils.clearPinnedProxies()
-                        BitmapUtils.predecodeProjectLayers(namedState.layers, namedState.background)
+                        BitmapUtils.predecodeProjectCriticalAssets(namedState, notifyFonts = false)
                     }
                 }
                 commitProjectChange { namedState }

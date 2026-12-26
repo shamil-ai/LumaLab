@@ -11,10 +11,15 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lumalab.app.LumaLabApplication
@@ -611,10 +616,13 @@ object FontManager {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val fontScanDispatcher = Dispatchers.IO.limitedParallelism(1)
+
     suspend fun scanAllDeviceFonts(
         context: Context,
         onProgress: (partial: List<FontEntry>, foundCount: Int) -> Unit = { _, _ -> }
-    ): List<FontEntry> = withContext(BitmapUtils.decodeDispatcher) {
+    ): List<FontEntry> = withContext(fontScanDispatcher) {
         val result = scanAllDeviceFontsBlocking(context, onProgress)
         saveCachedCustomFontsIndex(context, result)
         fuzzyFontIndex = null
@@ -985,13 +993,45 @@ object FontManager {
         return count
     }
 
-    suspend fun loadTypefaceAsync(fontKey: String): Typeface = withContext(BitmapUtils.decodeDispatcher) {
+    suspend fun loadTypefaceAsync(fontKey: String): Typeface = withContext(Dispatchers.IO) {
         val wasCached = typefaceLru.get(fontKey) != null
         val loaded = resolveBaseTypeface(fontKey)
         if (!wasCached && typefaceLru.get(fontKey) != null) {
             notifyFontsChanged()
         }
         loaded
+    }
+
+    /**
+     * Decodes ONLY the specific font keys needed by the active project in parallel on Dispatchers.IO.
+     * Each individual font is isolated in runCatching so a missing/corrupt font never stalls loading.
+     */
+    suspend fun preloadTypefacesParallel(
+        fontKeys: Collection<String>,
+        notify: Boolean = true
+    ) {
+        val unique = fontKeys.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && typefaceLru.get(it) == null }
+            .distinct()
+            .toList()
+        if (unique.isEmpty()) return
+        val anyLoaded = AtomicBoolean(false)
+        coroutineScope {
+            unique.map { key ->
+                async(Dispatchers.IO) {
+                    runCatching {
+                        resolveBaseTypeface(key)
+                        if (typefaceLru.get(key) != null) {
+                            anyLoaded.set(true)
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        if (notify && anyLoaded.get()) {
+            notifyFontsChanged()
+        }
     }
 
     private val fontDisplayNameCache = java.util.concurrent.ConcurrentHashMap<String, String>()

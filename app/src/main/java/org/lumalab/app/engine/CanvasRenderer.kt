@@ -1229,14 +1229,22 @@ object CanvasRenderer {
                     val effClip = applyClipPanZoomTransform(clipLayer)
                     compositeSingleLayerOntoBitmap(groupComp, effClip, canvasW, canvasH, sx, sy, bitmapMaxDim, synchronous)
                 }
+                val scratch = scratchDraw.get() ?: ScratchDrawObjects()
                 val mc = Canvas(groupComp)
-                mc.drawBitmap(baseBmp, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-                })
+                val maskP = scratch.paint2.apply {
+                    reset()
+                    flags = Paint.ANTI_ALIAS_FLAG
+                    xfermode = scratch.dstInXfermode
+                }
+                mc.drawBitmap(baseBmp, 0f, 0f, maskP)
                 if (!baseBmp.isRecycled) baseBmp.recycle()
 
                 if (group.base.blendMode == LayerBlendMode.NORMAL) {
-                    Canvas(dstBmp).drawBitmap(groupComp, 0f, 0f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    val blitP = scratch.paint3.apply {
+                        reset()
+                        flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+                    }
+                    Canvas(dstBmp).drawBitmap(groupComp, 0f, 0f, blitP)
                 } else {
                     BlendModeEngine.compositePixelBlend(dstBmp, groupComp, group.base.blendMode)
                 }
@@ -5316,13 +5324,19 @@ object CanvasRenderer {
         val bufScale = minOf(1f, safeMaxDim.toFloat() / maxOf(totalW, totalH).coerceAtLeast(1f))
         val bw = (layer.width.finiteOr(100f).coerceAtLeast(1f) * bufScale).roundToInt().coerceIn(16, safeMaxDim)
         val bh = (layer.height.finiteOr(100f).coerceAtLeast(1f) * bufScale).roundToInt().coerceIn(16, safeMaxDim)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        val scratch = scratchDraw.get() ?: ScratchDrawObjects()
+        val paint = scratch.paint3.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
+        }
+        val imgPaint = scratch.paint.apply {
+            reset()
+            flags = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
             colorFilter = adjColorFilter
         }
         val offBmp = BitmapUtils.safeCreateBitmap(bw, bh)
         val offCanvas = Canvas(offBmp)
-        val offRect = RectF(0f, 0f, bw.toFloat(), bh.toFloat())
+        val offRect = scratch.rectF2.apply { set(0f, 0f, bw.toFloat(), bh.toFloat()) }
         offCanvas.drawBitmap(bmp, src, offRect, imgPaint)
 
         if (hasTexture) {
@@ -5337,9 +5351,11 @@ object CanvasRenderer {
                 layerScaleY = layer.scaleY
             )
             if (texShader != null) {
-                val texPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val texPaint = scratch.paint2.apply {
+                    reset()
+                    flags = Paint.ANTI_ALIAS_FLAG
                     shader = texShader
-                    xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+                    xfermode = scratch.srcInXfermode
                 }
                 offCanvas.save()
                 offCanvas.translate(bw / 2f, bh / 2f)
@@ -5348,8 +5364,10 @@ object CanvasRenderer {
             }
         }
         if (hasColorOverlay) {
-            val overlayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            val overlayPaint = scratch.paint2.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                xfermode = scratch.srcInXfermode
                 val baseAlpha = if (layer.colorOverlayGradient != null) {
                     shader = buildGradientShader(layer.colorOverlayGradient, 0f, 0f, bw.toFloat(), bh.toFloat())
                     255
@@ -5364,12 +5382,20 @@ object CanvasRenderer {
         }
         if (cornerR > 0.5f) {
             val scaledR = cornerR * (bw.toFloat() / layer.width.coerceAtLeast(1f))
-            val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val maskPaint = scratch.paint2.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
                 color = Color.WHITE
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                xfermode = scratch.dstInXfermode
+            }
+            val roundPaint = scratch.fillPaint.apply {
+                reset()
+                flags = Paint.ANTI_ALIAS_FLAG
+                style = Paint.Style.FILL
+                color = Color.WHITE
             }
             val roundBmp = BitmapUtils.safeCreateBitmap(bw, bh)
-            Canvas(roundBmp).drawRoundRect(offRect, scaledR, scaledR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+            Canvas(roundBmp).drawRoundRect(offRect, scaledR, scaledR, roundPaint)
             offCanvas.drawBitmap(roundBmp, 0f, 0f, maskPaint)
             if (!roundBmp.isRecycled) roundBmp.recycle()
         }
