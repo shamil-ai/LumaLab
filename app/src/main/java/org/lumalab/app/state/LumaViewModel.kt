@@ -685,6 +685,16 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         if (snap != _project.value) pushHistory(snap)
     }
 
+    fun cancelGestureBatch() {
+        activeMaskStrokePath = null
+        _liveTransform.value = null
+        val snap = gestureSnapshot ?: return
+        gestureSnapshot = null
+        if (_project.value != snap) {
+            _project.value = snap
+        }
+    }
+
     private fun commitProjectChange(recordHistory: Boolean = true, transform: (ProjectState) -> ProjectState) {
         val current = _project.value
         val updated = transform(current)
@@ -918,7 +928,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateZoomPercent(pct: Int) {
-        _zoomPercentFlow.value = pct.coerceIn(100, 800)
+        _zoomPercentFlow.value = pct.coerceIn(25, 800)
     }
 
     fun toggleGrid() {
@@ -6456,7 +6466,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             _ui.update { it.copy(aiStatusMessage = "Generating image ${idx + 1}/$count...") }
                             val varPrompt = if (count == 1) cleanPrompt else "$cleanPrompt, distinct composition variation ${idx + 1}"
-                            val res = AiStudioEngine.generateAiImage(config, varPrompt, reqW, reqH)
+                            val res = AiStudioEngine.generateAiImage(
+                                config = config,
+                                prompt = varPrompt,
+                                targetW = reqW,
+                                targetH = reqH,
+                                context = ctx,
+                                aspectRatio = aspectRatioLabel.takeIf { it != "Canvas" }
+                            )
                             val bmp = res.getOrNull()
                             if (bmp != null && !bmp.isRecycled) {
                                 val savedPath = withContext(Dispatchers.IO) {
@@ -6569,24 +6586,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
                             }
                         } else {
-                            if (config.billingMode == AiBillingMode.FREE) {
-                                appendAiChat(
-                                    AiChatMessage(
-                                        isUser = false,
-                                        text = "Generative pixel-level image editing requires Paid mode (Gemini Nano Banana 3 / OpenAI). For Free mode, ask to 'remove bg' (on-device cutout) or use Design Agent for editable layer restyling.",
-                                        isError = true
-                                    )
-                                )
-                                _ui.update { it.copy(aiBusy = false, aiStatusMessage = null) }
-                                return@launch
-                            }
-                            _ui.update { it.copy(aiStatusMessage = "Editing selected layer with ${config.provider.displayName}...") }
-                            val gemCfg = if (config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank()) config
-                            else AiStudioEngine.loadConfigForProvider(ctx, AiProvider.GEMINI)
-                            val editRes = AiStudioEngine.editImageWithGemini(gemCfg, srcBmp, cleanPrompt)
+                            val imgModeLabel = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
+                            val imgMdlLabel = config.imageModel.ifBlank { config.model }
+                            _ui.update { it.copy(aiStatusMessage = "Editing selected layer (${config.billingMode.label} • ${imgModeLabel.displayName})...") }
+                            val editRes = AiStudioEngine.editAiImage(ctx, config, srcBmp, cleanPrompt)
                             editedBmp = editRes.getOrNull()
                             errNote = editRes.exceptionOrNull()?.message
-                            usedModeLabel = "${gemCfg.provider.displayName} (${gemCfg.model})"
+                            usedModeLabel = "${imgModeLabel.displayName} ($imgMdlLabel)"
                         }
 
                         if (editedBmp == null || editedBmp.isRecycled) {

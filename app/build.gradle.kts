@@ -19,8 +19,8 @@ android {
         applicationId = "org.lumalab.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.0.23"
+        versionCode = 24
+        versionName = "1.0.24"
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
         buildConfigField("long", "BUILD_TIME_UTC", "${buildTimeUtc}L")
 

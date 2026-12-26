@@ -56,12 +56,10 @@ object AiDesignAgent {
     ): AiDesignAgentRunResult = withContext(Dispatchers.Default) {
         val t0 = System.currentTimeMillis()
         val steps = mutableListOf(
-            AiChatStep("Fonts", "...", done = false),
-            AiChatStep("References", "...", done = false),
-            AiChatStep("Background", "...", done = false),
-            AiChatStep("Photo", "...", done = false),
-            AiChatStep("Text", "...", done = false),
-            AiChatStep("Visual Check", "...", done = false)
+            AiChatStep("Selecting Fonts", "...", done = false),
+            AiChatStep("Generating Background/Images", "...", done = false),
+            AiChatStep("Placing Layers", "...", done = false),
+            AiChatStep("Checking Alignment", "...", done = false)
         )
         fun markStep(idx: Int, elapsedMs: Long, statusMsg: String) {
             val sec = String.format(Locale.US, "%.1fs", elapsedMs / 1000f)
@@ -69,17 +67,10 @@ object AiDesignAgent {
             onChecklistUpdate(steps.toList(), statusMsg)
         }
 
-        // Step 1: Fonts catalog
-        onChecklistUpdate(steps.toList(), "Indexing Malayalam/English fonts...")
-        val malFonts = installedFonts.filter {
-            it.languageCategory.equals("Malayalam", true) || it.folderGroup.contains("Malayalam", true) ||
-                it.displayName.contains("Malayalam", true) || it.displayName.startsWith("FKL", true) ||
-                it.displayName.startsWith("ML", true)
-        }.map { it.displayName }.distinct().take(20)
-        val engFonts = installedFonts.filter {
-            it.languageCategory.equals("English", true) || it.folderGroup.equals("Display", true) || it.folderGroup.equals("Modern", true)
-        }.map { it.displayName }.distinct().take(20)
-        markStep(0, System.currentTimeMillis() - t0, "Loaded ${installedFonts.size} fonts")
+        // Step 1: Fonts catalog (Unicode-safe Malayalam, Arabic, Hindi & English shortlist from font_index_v2.json)
+        onChecklistUpdate(steps.toList(), "Selecting Fonts (${installedFonts.size} indexed)...")
+        val shortlist = FontManager.buildAiInstalledFontShortlist(context, installedFonts)
+        markStep(0, System.currentTimeMillis() - t0, "Selected fonts (${installedFonts.size} indexed)")
         currentCoroutineContext().ensureActive()
 
         // Step 2: Process up to 6 tagged References + BrandKit
@@ -89,8 +80,6 @@ object AiDesignAgent {
         val styleB64 = styleRefs.mapNotNull { ref ->
             runCatching { AiStudioEngine.bitmapToJpegB64(ref.bitmap, 512f, 80) }.getOrNull()
         }
-        markStep(1, System.currentTimeMillis() - t0, "Prepared ${photoRefs.size} photo & ${styleRefs.size} style refs")
-        currentCoroutineContext().ensureActive()
 
         // Request structured JSON tool-call plan from Cloud LLM in active Free | Paid mode
         val brandJson = if (brandKit != null && brandKit.injectIntoAi) {
@@ -105,8 +94,10 @@ object AiDesignAgent {
         } else "none"
 
         val sysPrompt = buildAgentSystemPrompt(
-            installedMalayalam = malFonts,
-            installedEnglish = engFonts,
+            installedMalayalam = shortlist.malayalamUnicode,
+            installedEnglish = shortlist.english,
+            installedArabic = shortlist.arabic,
+            installedHindi = shortlist.hindi,
             photoCount = photoRefs.size,
             styleCount = styleRefs.size,
             brandJson = brandJson,
@@ -114,7 +105,7 @@ object AiDesignAgent {
             existingHeight = initialProject.canvasHeight
         )
 
-        onChecklistUpdate(steps.toList(), "Planning editable poster layers...")
+        onChecklistUpdate(steps.toList(), "Generating Background/Images & Layout Plan...")
         val llmResp = if (config.provider != AiProvider.LOCAL) {
             AiStudioEngine.executeStructuredPrompt(
                 context = context,
@@ -148,8 +139,8 @@ object AiDesignAgent {
             synthesizedFallback
         }
 
-        // Step 3-5: Execute strict validated JSON tool calls cleanly
-        onChecklistUpdate(steps.toList(), "Applying background, photos & typography...")
+        // Execute strict validated JSON tool calls cleanly (including real zero-text image generation for addBackground/addImage)
+        onChecklistUpdate(steps.toList(), "Placing Layers (Background, Images & Text)...")
         val exec1 = AiToolExecutor.executePlanJson(
             context = context,
             initialProject = initialProject,
@@ -157,11 +148,12 @@ object AiDesignAgent {
             installedFonts = installedFonts,
             photoRefs = photoRefs,
             billingConfig = config,
-            allowImageGeneration = false // Fast deterministic gradient/backdrop + real photo placements unless user explicitly asks image model
+            allowImageGeneration = true,
+            pinnedHeadingFontKey = config.pinnedHeadingFontKey,
+            pinnedBodyFontKey = config.pinnedBodyFontKey
         )
-        markStep(2, System.currentTimeMillis() - t0, "Background ready")
-        markStep(3, System.currentTimeMillis() - t0, "Photos placed (${photoRefs.size})")
-        markStep(4, System.currentTimeMillis() - t0, "Editable text layers placed")
+        markStep(1, System.currentTimeMillis() - t0, "Background/Images ready")
+        markStep(2, System.currentTimeMillis() - t0, "Layers placed (${exec1.createdLayerIds.size})")
         currentCoroutineContext().ensureActive()
 
         var finalState = exec1.state
@@ -169,8 +161,8 @@ object AiDesignAgent {
         var totalOutTok = llmResp.telemetry.outputTokens
         var totalCost = llmResp.telemetry.estimatedCostUsd
 
-        // Step 6: Render compact preview & run 1 Vision Correction Pass (only move/resize/align/setStyle)
-        onChecklistUpdate(steps.toList(), "Running Vision layout & contrast check...")
+        // Step 4: Render compact preview & run 1 Vision Correction Pass (only move/resize/align/setStyle)
+        onChecklistUpdate(steps.toList(), "Checking Alignment & Contrast...")
         val previewBeforeVision = renderCompactPreview(finalState, maxEdge = 512)
         if (previewBeforeVision != null && config.provider != AiProvider.LOCAL && GitHubAutoUpdater.isNetworkAvailable(context)) {
             val previewB64 = AiStudioEngine.bitmapToJpegB64(previewBeforeVision, 512f, 80)
@@ -218,7 +210,7 @@ object AiDesignAgent {
         // Guarantee programmatic overlap & boundary safety after Vision pass
         finalState = AiToolExecutor.enforceLayoutGeometry(finalState)
         val finalThumb = renderCompactPreview(finalState, maxEdge = 360)
-        markStep(5, System.currentTimeMillis() - t0, "Visual Check passed")
+        markStep(3, System.currentTimeMillis() - t0, "Alignment & layout verified")
 
         val fulfilledProvider = if (llmResp.success) llmResp.telemetry.fulfilledBy else "Local Blueprint"
         val fulfilledModel = if (llmResp.success) llmResp.telemetry.modelUsed else "deterministic-json"
@@ -275,6 +267,8 @@ object AiDesignAgent {
     fun buildAgentSystemPrompt(
         installedMalayalam: List<String>,
         installedEnglish: List<String>,
+        installedArabic: List<String> = emptyList(),
+        installedHindi: List<String> = emptyList(),
         photoCount: Int,
         styleCount: Int,
         brandJson: String,
@@ -286,19 +280,22 @@ object AiDesignAgent {
         Output STRICT JSON ONLY of shape: {"toolCalls": [ { "tool": "...", "args": { ... } } ]}.
         Allowed tools:
         - createCanvas(width, height, name, clearExisting)
-        - addBackground(type="solid"|"gradient", color, startColor, endColor, angle, imagePrompt?)
-        - addImage(refIndex, name, xPercent, yPercent, widthPercent, heightPercent, removeBg, cornerRadius)
+        - addBackground(type="solid"|"gradient"|"image", color, startColor, endColor, angle, imagePrompt?)
+        - addImage(refIndex?, imagePrompt?, name, xPercent, yPercent, widthPercent, heightPercent, removeBg, cornerRadius)
         - addText(text, name, xPercent, yPercent, widthPercent, fontSize, color, gradientEndColor?, fontHint?, bold, italic, underline, alignment, strokeColor?, strokeWidth?, shadowEnabled, textBgColor?, textBgRadius?)
         - addShape(shapeType="ROUNDED_RECT"|"CIRCLE"|"RECTANGLE", name, xPercent, yPercent, widthPercent, heightPercent, fillColor, cornerRadius, opacity)
         - setStyle, move, resize, align, group, renameLayer.
         Rules:
         - Current canvas: ${existingWidth}x${existingHeight}. Resize via createCanvas only if prompt specifies dimensions or format.
         - Attached Photo refs (0..${(photoCount - 1).coerceAtLeast(-1)}): place every attached Photo via addImage(refIndex=i, removeBg=true when subject/person/Santa). Style refs count: $styleCount.
-        - Any imagePrompt in addBackground/addImage MUST describe clean background/graphic with ZERO text/letters/numbers.
+        - For poster backgrounds, scenes, illustrations, or product art when helpful, emit addBackground(type="image", imagePrompt="...") or addImage(imagePrompt="..."). Every imagePrompt MUST describe clean artwork/background ONLY with ZERO text, ZERO letters, ZERO words, ZERO numbers, ZERO watermarks.
         - Keep generous padding so no layer overlaps or clips outside 4%..96% bounds.
-        - Preserve exact spelling of Malayalam / Arabic / English strings from the user's prompt.
-        - Installed Malayalam fonts: ${installedMalayalam.joinToString(", ").ifBlank { "NotoSansMalayalam" }}
-        - Installed English fonts: ${installedEnglish.joinToString(", ").ifBlank { "Poppins, Montserrat" }}
+        - Preserve exact spelling of Malayalam / Arabic / Hindi / English strings from the user's prompt.
+        - Pick fontHint from the user's REAL installed fonts below matching script & style:
+          • Installed Malayalam (Unicode): ${installedMalayalam.joinToString(", ").ifBlank { "NotoSansMalayalam" }}
+          • Installed English: ${installedEnglish.joinToString(", ").ifBlank { "Poppins, Montserrat" }}
+          • Installed Arabic: ${installedArabic.joinToString(", ").ifBlank { "Amiri, Cairo" }}
+          • Installed Hindi: ${installedHindi.joinToString(", ").ifBlank { "NotoSansDevanagari" }}
         - Active Brand Kit: $brandJson
     """.trimIndent()
 

@@ -2070,6 +2070,7 @@ private fun LumaCanvasWorkspaceHost(
     val onEditShapeOrVectorAsPenToolCb = remember(vm) { { id: String -> vm.convertLayerToBezierPenTool(id) } }
     val onBeginGestureCb = remember(vm) { { vm.beginGestureBatch() } }
     val onEndGestureCb = remember(vm) { { vm.endGestureBatch() } }
+    val onCancelGestureCb = remember(vm) { { vm.cancelGestureBatch() } }
     val onTransformLayerCb = remember(vm) { { x: Float?, y: Float?, sx: Float?, sy: Float?, rot: Float? -> vm.updateSelectedLayerTransform(x, y, sx, sy, rot, recordHistory = false) } }
     val onUpdateShapeGeometryCb = remember(vm) { { x: Float, y: Float, w: Float, h: Float, cr: Float, crPct: Float? -> vm.updateSelectedShapeGeometry(x, y, w, h, cr, crPct, recordHistory = false) } }
     val onUpdateBezierGeometryCb = remember(vm) { { x: Float, y: Float, w: Float, h: Float, sx: Float, sy: Float -> vm.updateSelectedBezierGeometry(x, y, w, h, sx, sy, recordHistory = false) } }
@@ -2152,6 +2153,7 @@ private fun LumaCanvasWorkspaceHost(
         onEditShapeOrVectorAsPenTool = onEditShapeOrVectorAsPenToolCb,
         onBeginGesture = onBeginGestureCb,
         onEndGesture = onEndGestureCb,
+        onCancelGesture = onCancelGestureCb,
         onTransformLayer = onTransformLayerCb,
         onUpdateShapeGeometry = onUpdateShapeGeometryCb,
         onUpdateBezierGeometry = onUpdateBezierGeometryCb,

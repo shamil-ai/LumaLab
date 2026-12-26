@@ -91,7 +91,9 @@ object AiToolExecutor {
         installedFonts: List<FontEntry>,
         photoRefs: List<AiReferenceAttachment> = emptyList(),
         billingConfig: AiConfig = AiConfig(),
-        allowImageGeneration: Boolean = false
+        allowImageGeneration: Boolean = false,
+        pinnedHeadingFontKey: String? = null,
+        pinnedBodyFontKey: String? = null
     ): ToolPlanExecutionResult = withContext(Dispatchers.Default) {
         val root = extractJsonObjectOrNull(planJsonText)
             ?: return@withContext ToolPlanExecutionResult(
@@ -143,19 +145,23 @@ object AiToolExecutor {
 
                     "addBackground" -> {
                         val bgType = args.optString("type", "gradient").trim().lowercase(Locale.US)
-                        val imgPrompt = args.optString("imagePrompt", "").trim()
+                        val imgPrompt = args.optString("imagePrompt", "").ifBlank { args.optString("prompt", "") }.trim()
                         val newBg: CanvasBackground = when {
                             imgPrompt.isNotBlank() && allowImageGeneration -> {
                                 val enforced = enforceZeroTextImagePrompt(imgPrompt)
+                                val capEdge = DeviceTierManager.maxEffectEdgePx.coerceIn(768, 1280)
                                 val imgRes = AiStudioEngine.generateAiImage(
                                     config = billingConfig,
                                     prompt = enforced,
-                                    targetW = min(1024, state.canvasWidth.coerceIn(512, 1024)),
-                                    targetH = min(1024, state.canvasHeight.coerceIn(512, 1024))
+                                    targetW = min(capEdge, state.canvasWidth.coerceIn(512, capEdge)),
+                                    targetH = min(capEdge, state.canvasHeight.coerceIn(512, capEdge)),
+                                    context = context
                                 )
                                 val bmp = imgRes.getOrNull()
                                 val savedPath = if (bmp != null && !bmp.isRecycled) {
-                                    BitmapUtils.saveBitmapAsProjectAsset(context, bmp).also {
+                                    withContext(Dispatchers.IO) {
+                                        BitmapUtils.saveBitmapAsProjectAsset(context, bmp)
+                                    }.also {
                                         if (!bmp.isRecycled) bmp.recycle()
                                     }
                                 } else null
@@ -186,7 +192,7 @@ object AiToolExecutor {
 
                     "addImage" -> {
                         val refIdx = args.optInt("refIndex", -1)
-                        val imgPrompt = args.optString("imagePrompt", "").trim()
+                        val imgPrompt = args.optString("imagePrompt", "").ifBlank { args.optString("prompt", "") }.trim()
                         val layerName = args.optString("name", "Image Layer").ifBlank { "Image Layer" }
                         val cw = state.canvasWidth.toFloat()
                         val ch = state.canvasHeight.toFloat()
@@ -200,7 +206,8 @@ object AiToolExecutor {
                             refIdx in photoRefs.indices -> photoRefs[refIdx].bitmap
                             imgPrompt.isNotBlank() && allowImageGeneration -> {
                                 val enforced = enforceZeroTextImagePrompt(imgPrompt)
-                                AiStudioEngine.generateAiImage(billingConfig, enforced, 896, 896).getOrNull()
+                                val capEdge = DeviceTierManager.maxEffectEdgePx.coerceIn(768, 1024)
+                                AiStudioEngine.generateAiImage(billingConfig, enforced, capEdge, capEdge, context = context).getOrNull()
                             }
                             else -> null
                         }
@@ -272,7 +279,17 @@ object AiToolExecutor {
                             TextAlignMode.valueOf(args.optString("alignment", "CENTER").uppercase(Locale.US))
                         }.getOrDefault(TextAlignMode.CENTER)
                         val fontHint = args.optString("fontHint", "").ifBlank { args.optString("font", "") }
-                        val fontKey = resolveScriptMatchedFontKey(installedFonts, fontHint, txt, bold)
+                        val isHeadingCandidate = bold || rawFs >= (min(cw, ch) * 0.048f) ||
+                            layerName.contains("head", true) || layerName.contains("title", true)
+                        val pinnedKey = if (isHeadingCandidate) pinnedHeadingFontKey else (pinnedBodyFontKey ?: pinnedHeadingFontKey)
+                        val fontKey = resolveScriptMatchedFontKey(
+                            installedFonts = installedFonts,
+                            fontHint = fontHint,
+                            text = txt,
+                            bold = bold,
+                            context = context,
+                            pinnedFontKey = pinnedKey
+                        )
                         val gradEnd = args.optString("gradientEndColor", "").takeIf { it.isNotBlank() }?.let {
                             GradientConfig(color, parseColorHex(it, color), GradientType.LINEAR, 90f)
                         }
@@ -624,35 +641,95 @@ object AiToolExecutor {
         installedFonts: List<FontEntry>,
         fontHint: String?,
         text: String,
-        bold: Boolean
+        bold: Boolean,
+        context: Context? = null,
+        pinnedFontKey: String? = null
     ): String {
-        if (!fontHint.isNullOrBlank()) {
-            installedFonts.firstOrNull {
-                it.displayName.equals(fontHint, ignoreCase = true) ||
-                    it.displayName.contains(fontHint, ignoreCase = true)
-            }?.let { return it.key }
-        }
         val hasMalayalam = text.any { it in '\u0D00'..'\u0D7F' }
         val hasArabic = text.any { it in '\u0600'..'\u06FF' }
-        if (hasMalayalam) {
-            val malFonts = installedFonts.filter {
-                it.languageCategory.equals("Malayalam", true) ||
-                    it.folderGroup.contains("Malayalam", true) ||
-                    it.key.contains("malayalam", true) ||
-                    it.displayName.contains("Manjari", true) ||
-                    it.displayName.contains("Gayathri", true) ||
-                    it.displayName.contains("NotoSansMalayalam", true) ||
-                    it.displayName.startsWith("FKL", true) ||
-                    it.displayName.startsWith("ML", true)
+        val hasHindi = text.any { it in '\u0900'..'\u097F' }
+        val targetScript = when {
+            hasMalayalam -> "Malayalam"
+            hasArabic -> "Arabic"
+            hasHindi -> "Hindi"
+            else -> "English"
+        }
+
+        fun isFontSafeForScript(entry: FontEntry): Boolean {
+            if (targetScript == "English") return true
+            if (FontClassifier.isLegacyAsciiFontName(entry.displayName) || FontClassifier.isLegacyAsciiFontName(entry.key)) {
+                // Never assign a legacy ASCII-mapped FSL/FML/ML-TT/KrutiDev font to Unicode Malayalam/Hindi!
+                return false
             }
-            malFonts.firstOrNull { bold && (it.displayName.contains("Bold", true) || it.styleCategory.contains("Bold", true)) }
+            if (context != null) {
+                return FontClassifier.hasTrueUnicodeScriptGlyphs(context, entry.key, targetScript)
+            }
+            return entry.languageCategory.equals(targetScript, true) ||
+                entry.folderGroup.contains(targetScript, true)
+        }
+
+        // 1. Honor user's pinned font ONLY if it safely renders the target script
+        if (!pinnedFontKey.isNullOrBlank()) {
+            val pinnedEntry = installedFonts.firstOrNull { it.key == pinnedFontKey }
+            if (pinnedEntry != null && isFontSafeForScript(pinnedEntry)) {
+                return pinnedEntry.key
+            } else if (targetScript == "English") {
+                return pinnedFontKey
+            }
+        }
+
+        // 2. Match requested fontHint (exact -> case-insensitive normalized -> partial) with Script Safety guard
+        if (!fontHint.isNullOrBlank()) {
+            val hintClean = fontHint.trim()
+            val hintNorm = hintClean.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            val matchedHint = installedFonts.firstOrNull { it.displayName.equals(hintClean, ignoreCase = true) }
+                ?: installedFonts.firstOrNull {
+                    it.displayName.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "") == hintNorm && hintNorm.isNotEmpty()
+                }
+                ?: installedFonts.firstOrNull { it.displayName.contains(hintClean, ignoreCase = true) }
+            if (matchedHint != null && isFontSafeForScript(matchedHint)) {
+                return matchedHint.key
+            }
+        }
+
+        // 3. Script + style fallback (strictly Unicode-safe for Malayalam, Arabic, Hindi)
+        if (hasMalayalam) {
+            val safeMalFonts = installedFonts.filter {
+                !FontClassifier.isLegacyAsciiFontName(it.displayName) &&
+                    !FontClassifier.isLegacyAsciiFontName(it.key) &&
+                    (
+                        (context != null && FontClassifier.hasTrueUnicodeScriptGlyphs(context, it.key, "Malayalam")) ||
+                            (context == null && (it.languageCategory.equals("Malayalam", true) || it.folderGroup.contains("Malayalam", true)))
+                        )
+            }
+            safeMalFonts.firstOrNull { bold && (it.displayName.contains("Bold", true) || it.styleCategory.contains("Bold", true)) }
                 ?.let { return it.key }
-            malFonts.firstOrNull()?.let { return it.key }
+            safeMalFonts.firstOrNull()?.let { return it.key }
+            return if (bold) "system:sans-bold" else "system:sans"
         }
         if (hasArabic) {
-            installedFonts.firstOrNull {
-                it.languageCategory.equals("Arabic", true) || it.folderGroup.contains("Arabic", true)
-            }?.let { return it.key }
+            val safeArFonts = installedFonts.filter {
+                (context != null && FontClassifier.hasTrueUnicodeScriptGlyphs(context, it.key, "Arabic")) ||
+                    (context == null && (it.languageCategory.equals("Arabic", true) || it.folderGroup.contains("Arabic", true)))
+            }
+            safeArFonts.firstOrNull { bold && (it.displayName.contains("Bold", true) || it.styleCategory.contains("Calligraphy", true)) }
+                ?.let { return it.key }
+            safeArFonts.firstOrNull()?.let { return it.key }
+            return if (bold) "system:sans-bold" else "system:sans"
+        }
+        if (hasHindi) {
+            val safeHiFonts = installedFonts.filter {
+                !FontClassifier.isLegacyAsciiFontName(it.displayName) &&
+                    !FontClassifier.isLegacyAsciiFontName(it.key) &&
+                    (
+                        (context != null && FontClassifier.hasTrueUnicodeScriptGlyphs(context, it.key, "Hindi")) ||
+                            (context == null && it.languageCategory.equals("Hindi", true))
+                        )
+            }
+            safeHiFonts.firstOrNull { bold && (it.displayName.contains("Bold", true) || it.styleCategory.contains("Bold", true)) }
+                ?.let { return it.key }
+            safeHiFonts.firstOrNull()?.let { return it.key }
+            return if (bold) "system:sans-bold" else "system:sans"
         }
         return if (bold) {
             installedFonts.firstOrNull {
@@ -689,7 +766,12 @@ object AiToolExecutor {
                 val nextItalic = if (args.has("italic")) args.optBoolean("italic") else layer.isItalic
                 val nextUnder = if (args.has("underline")) args.optBoolean("underline") else layer.isUnderline
                 val nextFontKey = if (args.has("fontHint") || args.has("font")) {
-                    resolveScriptMatchedFontKey(installedFonts, args.optString("fontHint").ifBlank { args.optString("font") }, layer.text, nextBold)
+                    resolveScriptMatchedFontKey(
+                        installedFonts = installedFonts,
+                        fontHint = args.optString("fontHint").ifBlank { args.optString("font") },
+                        text = layer.text,
+                        bold = nextBold
+                    )
                 } else layer.fontKey
                 val nextGrad = if (args.has("gradientEndColor")) {
                     val endC = parseColorHex(args.optString("gradientEndColor"), nextColor)

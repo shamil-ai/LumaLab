@@ -12,15 +12,22 @@ import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Hardware-backed Android Keystore (AES/GCM/NoPadding) key vault for all AI provider API keys.
- * - Encrypts keys before persisting to SharedPreferences
- * - Migrates legacy plaintext or older encrypted keys transparently
- * - NEVER logs keys to Logcat or analytics
+ * - Strictly isolates `free_` and `paid_` key namespaces so Free mode NEVER reads Paid keys.
+ * - Encrypts keys before persisting to SharedPreferences.
+ * - Migrates legacy keys transparently into the matching Free/Paid namespace.
+ * - NEVER logs keys to Logcat or analytics.
  */
 object AiKeyStore {
     private const val PREFS_NAME = "lumalab_ai_secure_vault"
-    private const val LEGACY_SECURE_PREFS = "lumalab_ai_secure_prefs"
     private const val LEGACY_STUDIO_PREFS = "lumalab_ai_studio_prefs"
     private const val KEY_ALIAS = "lumalab_ai_master_gcm_key_v1"
+
+    private val PAID_ONLY_PROVIDERS = setOf(
+        AiProvider.OPENAI,
+        AiProvider.CLAUDE,
+        AiProvider.XAI,
+        AiProvider.DEEPSEEK
+    )
 
     private fun getOrCreateKey(): SecretKey? = runCatching {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -95,33 +102,72 @@ object AiKeyStore {
         return ""
     }
 
-    fun saveProviderKey(context: Context, provider: AiProvider, rawKey: String) {
-        saveKey(context, "prov_${provider.name}", rawKey)
-        // Clear any legacy plaintext entry cleanly
+    private fun slotForProvider(provider: AiProvider, billingMode: AiBillingMode): String {
+        val prefix = if (billingMode == AiBillingMode.PAID) "paid_" else "free_"
+        return "$prefix${provider.name}"
+    }
+
+    fun saveProviderKey(
+        context: Context,
+        provider: AiProvider,
+        billingMode: AiBillingMode,
+        rawKey: String
+    ) {
+        val effectiveMode = if (provider in PAID_ONLY_PROVIDERS) AiBillingMode.PAID else billingMode
+        saveKey(context, slotForProvider(provider, effectiveMode), rawKey)
         context.applicationContext.getSharedPreferences(LEGACY_STUDIO_PREFS, Context.MODE_PRIVATE)
             .edit().remove("api_key_${provider.name}").apply()
     }
 
-    fun loadProviderKey(context: Context, provider: AiProvider): String {
-        val direct = loadKey(context, "prov_${provider.name}")
+    fun loadProviderKey(
+        context: Context,
+        provider: AiProvider,
+        billingMode: AiBillingMode
+    ): String {
+        // Hard isolation: Free mode NEVER reads paid-only keys or paid_ slots
+        if (billingMode == AiBillingMode.FREE && provider in PAID_ONLY_PROVIDERS) return ""
+        val slot = slotForProvider(provider, billingMode)
+        val direct = loadKey(context, slot)
         if (direct.isNotBlank()) return direct
+
         val appCtx = context.applicationContext
-        // Transparent one-time migration from legacy storage
-        if (provider == AiProvider.GEMINI) {
-            val legacyGem = GeminiApiClient.loadLegacyKeyOnly(appCtx)
-            if (legacyGem.isNotBlank()) {
-                saveProviderKey(appCtx, AiProvider.GEMINI, legacyGem)
-                return legacyGem
-            }
+        val legacySlot = "prov_${provider.name}"
+        val legacyVaultKey = loadKey(appCtx, legacySlot)
+        val shouldMigrateHere = if (provider in PAID_ONLY_PROVIDERS) {
+            billingMode == AiBillingMode.PAID
+        } else {
+            billingMode == AiBillingMode.FREE
         }
-        val legacyStudio = appCtx.getSharedPreferences(LEGACY_STUDIO_PREFS, Context.MODE_PRIVATE)
-        val legacyPlain = legacyStudio.getString("api_key_${provider.name}", "")?.trim().orEmpty()
-        if (legacyPlain.isNotBlank()) {
-            saveProviderKey(appCtx, provider, legacyPlain)
-            return legacyPlain
+
+        if (shouldMigrateHere) {
+            if (legacyVaultKey.isNotBlank()) {
+                saveProviderKey(appCtx, provider, billingMode, legacyVaultKey)
+                saveKey(appCtx, legacySlot, "")
+                return legacyVaultKey
+            }
+            if (provider == AiProvider.GEMINI) {
+                val legacyGem = GeminiApiClient.loadLegacyKeyOnly(appCtx)
+                if (legacyGem.isNotBlank()) {
+                    saveProviderKey(appCtx, AiProvider.GEMINI, AiBillingMode.FREE, legacyGem)
+                    return legacyGem
+                }
+            }
+            val legacyStudio = appCtx.getSharedPreferences(LEGACY_STUDIO_PREFS, Context.MODE_PRIVATE)
+            val legacyPlain = legacyStudio.getString("api_key_${provider.name}", "")?.trim().orEmpty()
+            if (legacyPlain.isNotBlank()) {
+                saveProviderKey(appCtx, provider, billingMode, legacyPlain)
+                return legacyPlain
+            }
         }
         return ""
     }
+
+    fun saveProviderKey(context: Context, provider: AiProvider, rawKey: String) {
+        saveProviderKey(context, provider, AiRouter.loadBillingMode(context), rawKey)
+    }
+
+    fun loadProviderKey(context: Context, provider: AiProvider): String =
+        loadProviderKey(context, provider, AiRouter.loadBillingMode(context))
 
     fun saveBgProviderKey(context: Context, provider: BgRemoveProvider, rawKey: String) {
         saveKey(context, "bg_${provider.name}", rawKey)

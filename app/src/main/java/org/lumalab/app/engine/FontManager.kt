@@ -1336,6 +1336,54 @@ object FontManager {
         }
     }
 
+    data class InstalledFontShortlist(
+        val malayalamUnicode: List<String>,
+        val english: List<String>,
+        val arabic: List<String>,
+        val hindi: List<String>
+    )
+
+    fun buildAiInstalledFontShortlist(context: Context, installedFonts: List<FontEntry>): InstalledFontShortlist {
+        val pool = if (installedFonts.isNotEmpty()) installedFonts else (loadCachedCustomFontsIndex(context) + listBundledFonts(context))
+        val mal = pool.filter { entry ->
+            (entry.languageCategory.equals("Malayalam", true) || entry.folderGroup.contains("Malayalam", true) ||
+                entry.displayName.contains("Malayalam", true)) &&
+                !FontClassifier.isLegacyAsciiFontName(entry.displayName) &&
+                !FontClassifier.isLegacyAsciiFontName(entry.key) &&
+                FontClassifier.hasTrueUnicodeScriptGlyphs(context, entry.key, "Malayalam")
+        }.sortedByDescending {
+            it.styleCategory.contains("Bold", true) || it.displayName.contains("Bold", true) || it.styleCategory.contains("Calligraphy", true)
+        }.map { it.displayName }.distinct().take(18)
+
+        val eng = pool.filter { entry ->
+            entry.languageCategory.equals("English", true) ||
+                entry.folderGroup in listOf("Display", "Modern", "Signature", "Basic")
+        }.sortedByDescending {
+            it.styleCategory.contains("Bold", true) || it.styleCategory.contains("Sans", true) || it.styleCategory.contains("Script", true)
+        }.map { it.displayName }.distinct().take(18)
+
+        val arb = pool.filter { entry ->
+            (entry.languageCategory.equals("Arabic", true) || entry.languageCategory.equals("Urdu", true) ||
+                entry.folderGroup.contains("Arabic", true)) &&
+                FontClassifier.hasTrueUnicodeScriptGlyphs(context, entry.key, "Arabic")
+        }.sortedByDescending {
+            it.styleCategory.contains("Calligraphy", true) || it.styleCategory.contains("Bold", true)
+        }.map { it.displayName }.distinct().take(14)
+
+        val hin = pool.filter { entry ->
+            entry.languageCategory.equals("Hindi", true) &&
+                !FontClassifier.isLegacyAsciiFontName(entry.displayName) &&
+                FontClassifier.hasTrueUnicodeScriptGlyphs(context, entry.key, "Hindi")
+        }.map { it.displayName }.distinct().take(12)
+
+        return InstalledFontShortlist(
+            malayalamUnicode = mal,
+            english = eng,
+            arabic = arb,
+            hindi = hin
+        )
+    }
+
     private fun resolveDisplayName(context: Context, uri: Uri): String? {
         return try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

@@ -1,12 +1,7 @@
 package org.lumalab.app.engine
 
 import android.content.Context
-import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.util.Locale
 
 enum class AiCapability {
@@ -46,7 +41,7 @@ data class AiModelDescriptor(
         AiActiveChip.DESIGN_AGENT -> AiCapability.CHAT in capabilities
         AiActiveChip.GENERATE_IMAGE -> AiCapability.IMAGE_GENERATE in capabilities
         AiActiveChip.EDIT_IMAGE -> AiCapability.IMAGE_EDIT in capabilities
-        AiActiveChip.UPSCALE_4K -> true // 4K Upscale always works on-device via Tiled4KUpscaler / Real-ESRGAN
+        AiActiveChip.UPSCALE_4K -> true
     }
 }
 
@@ -84,9 +79,9 @@ data class AiExecutionTelemetry(
 }
 
 /**
- * Unified AI capability router & strict billing guardrail controller.
- * - Single capability matrix across Chat, Vision, Image Generate, Image Edit, Upscale & BG Remove.
- * - Enforces Free | Paid isolation: Free mode NEVER falls back to a Paid endpoint.
+ * Unified AI capability router & strict Free vs Paid isolation controller.
+ * - Completely separate model catalogs and encrypted key vaults (`free_` vs `paid_`).
+ * - Enforces Free | Paid isolation: Free mode NEVER reads paid keys or hits paid endpoints.
  * - Estimates Paid image generation/edit costs for user confirmation before sending.
  */
 object AiRouter {
@@ -95,25 +90,48 @@ object AiRouter {
     private const val KEY_BILLING_MODE = "billing_mode"
 
     val modelRegistry: List<AiModelDescriptor> = listOf(
-        // --- FREE MODE CLOUD CHAT / VISION ---
+        // ============================================================
+        // FREE MODE CATALOG (Strictly Free Tier + Local Offline Only)
+        // ============================================================
         AiModelDescriptor(
             provider = AiProvider.GEMINI,
             modelId = "gemini-2.5-flash",
-            displayName = "Gemini 2.5 Flash (Free Tier)",
+            displayName = "Gemini 2.5 Flash (Free Chat/Vision)",
             billingMode = AiBillingMode.FREE,
             capabilities = setOf(AiCapability.CHAT, AiCapability.VISION)
         ),
         AiModelDescriptor(
             provider = AiProvider.GEMINI,
             modelId = "gemini-2.0-flash",
-            displayName = "Gemini 2.0 Flash (Free Tier)",
+            displayName = "Gemini 2.0 Flash (Free Chat/Vision)",
+            billingMode = AiBillingMode.FREE,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION)
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.OPENROUTER,
+            modelId = "openrouter/free",
+            displayName = "OpenRouter Free Auto (:free)",
+            billingMode = AiBillingMode.FREE,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION)
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.OPENROUTER,
+            modelId = "google/gemma-4-26b-a4b-it:free",
+            displayName = "Gemma 4 26B A4B (OpenRouter :free)",
+            billingMode = AiBillingMode.FREE,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION)
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.OPENROUTER,
+            modelId = "nvidia/nemotron-3.5-super-vl:free",
+            displayName = "Nemotron 3.5 Super VL (OpenRouter :free)",
             billingMode = AiBillingMode.FREE,
             capabilities = setOf(AiCapability.CHAT, AiCapability.VISION)
         ),
         AiModelDescriptor(
             provider = AiProvider.GROQ,
             modelId = "meta-llama/llama-4-scout-17b-16e-instruct",
-            displayName = "Llama 4 Scout 17B (Groq Free)",
+            displayName = "Llama 4 Scout 17B Vision (Groq Free)",
             billingMode = AiBillingMode.FREE,
             capabilities = setOf(AiCapability.CHAT, AiCapability.VISION)
         ),
@@ -125,11 +143,11 @@ object AiRouter {
             capabilities = setOf(AiCapability.CHAT)
         ),
         AiModelDescriptor(
-            provider = AiProvider.OPENROUTER,
-            modelId = "openrouter/free",
-            displayName = "OpenRouter Free Router",
+            provider = AiProvider.HUGGINGFACE,
+            modelId = "Qwen/Qwen2.5-72B-Instruct",
+            displayName = "Qwen 2.5 72B (HF Free Chat)",
             billingMode = AiBillingMode.FREE,
-            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION)
+            capabilities = setOf(AiCapability.CHAT)
         ),
         AiModelDescriptor(
             provider = AiProvider.MISTRAL,
@@ -152,27 +170,27 @@ object AiRouter {
             billingMode = AiBillingMode.FREE,
             capabilities = setOf(AiCapability.CHAT)
         ),
-        AiModelDescriptor(
-            provider = AiProvider.HUGGINGFACE,
-            modelId = "Qwen/Qwen2.5-72B-Instruct",
-            displayName = "Qwen 2.5 72B (HF Free)",
-            billingMode = AiBillingMode.FREE,
-            capabilities = setOf(AiCapability.CHAT)
-        ),
-        // --- FREE IMAGE GEN ---
+        // --- FREE IMAGE GENERATION & EDITING ---
         AiModelDescriptor(
             provider = AiProvider.POLLINATIONS,
             modelId = "flux",
-            displayName = "Pollinations FLUX (Free)",
+            displayName = "Pollinations FLUX (Free / Zero-Key)",
             billingMode = AiBillingMode.FREE,
-            capabilities = setOf(AiCapability.IMAGE_GENERATE)
+            capabilities = setOf(AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT)
         ),
         AiModelDescriptor(
             provider = AiProvider.HUGGINGFACE,
             modelId = "black-forest-labs/FLUX.1-schnell",
             displayName = "FLUX.1 Schnell (HF Free)",
             billingMode = AiBillingMode.FREE,
-            capabilities = setOf(AiCapability.IMAGE_GENERATE)
+            capabilities = setOf(AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT)
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.HUGGINGFACE,
+            modelId = "black-forest-labs/FLUX.1-dev",
+            displayName = "FLUX.1 Dev (HF Free)",
+            billingMode = AiBillingMode.FREE,
+            capabilities = setOf(AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT)
         ),
         // --- LOCAL MODELS (FREE OFFLINE) ---
         AiModelDescriptor(
@@ -194,12 +212,42 @@ object AiRouter {
         AiModelDescriptor(
             provider = AiProvider.LOCAL,
             modelId = "sd15-mobile-npu",
-            displayName = "Stable Diffusion 1.5 (Experimental Offline)",
+            displayName = "Stable Diffusion 1.5 (Offline)",
             billingMode = AiBillingMode.FREE,
             capabilities = setOf(AiCapability.IMAGE_GENERATE),
             minRamGb = 5.5
         ),
-        // --- PAID MODE MODELS (EXPLICIT KEY & CONFIRMATION REQUIRED) ---
+
+        // ============================================================
+        // PAID MODE CATALOG (Dedicated Paid Chat/Vision + Paid Img Gen/Edit)
+        // ============================================================
+        AiModelDescriptor(
+            provider = AiProvider.GEMINI,
+            modelId = "gemini-4-carbon",
+            displayName = "Gemini 4 Carbon (Paid Flagship)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
+            estInputUsdPer1k = 0.00125,
+            estOutputUsdPer1k = 0.01
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.GEMINI,
+            modelId = "gemini-4-neon",
+            displayName = "Gemini 4 Neon (Paid Fast Agent)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
+            estInputUsdPer1k = 0.0005,
+            estOutputUsdPer1k = 0.003
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.GEMINI,
+            modelId = "gemini-helium",
+            displayName = "Gemini Helium (Paid Reasoning)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
+            estInputUsdPer1k = 0.001,
+            estOutputUsdPer1k = 0.005
+        ),
         AiModelDescriptor(
             provider = AiProvider.GEMINI,
             modelId = "gemini-2.5-pro",
@@ -209,45 +257,99 @@ object AiRouter {
             estInputUsdPer1k = 0.00125,
             estOutputUsdPer1k = 0.01
         ),
+        // --- PAID GEMINI / IMAGEN IMAGE MODELS ---
         AiModelDescriptor(
             provider = AiProvider.GEMINI,
             modelId = "gemini-nano-banana-3",
-            displayName = "Gemini Nano Banana 3 (Paid Gen/Edit)",
+            displayName = "Nano Banana 3 (1K/2K/4K + Alpha)",
             billingMode = AiBillingMode.PAID,
-            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION, AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT),
-            estImageUsd = 0.039
+            capabilities = setOf(AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT),
+            estImageUsd = 0.045
         ),
         AiModelDescriptor(
             provider = AiProvider.GEMINI,
-            modelId = "gemini-2.5-flash-image",
-            displayName = "Gemini Flash Image (Nano Banana)",
+            modelId = "gemini-nano-banana-2.1",
+            displayName = "Nano Banana 2.1 (Paid Gen/Edit)",
             billingMode = AiBillingMode.PAID,
             capabilities = setOf(AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT),
             estImageUsd = 0.039
         ),
         AiModelDescriptor(
-            provider = AiProvider.OPENAI,
-            modelId = "gpt-4o-mini",
-            displayName = "GPT-4o Mini (Paid)",
+            provider = AiProvider.GEMINI,
+            modelId = "gemini-2.5-flash-image",
+            displayName = "Gemini 2.5 Flash Image (Paid)",
             billingMode = AiBillingMode.PAID,
-            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
-            estInputUsdPer1k = 0.00015,
-            estOutputUsdPer1k = 0.0006
+            capabilities = setOf(AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT),
+            estImageUsd = 0.039
         ),
+        AiModelDescriptor(
+            provider = AiProvider.GEMINI,
+            modelId = "imagen-4.0-fast-generate-001",
+            displayName = "Imagen 4.0 Fast (Paid Gen)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.IMAGE_GENERATE),
+            estImageUsd = 0.02
+        ),
+        // --- PAID OPENAI ---
         AiModelDescriptor(
             provider = AiProvider.OPENAI,
             modelId = "gpt-4o",
-            displayName = "GPT-4o + DALL-E 3 (Paid)",
+            displayName = "GPT-4o (Paid Chat/Vision)",
             billingMode = AiBillingMode.PAID,
-            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION, AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT),
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
             estInputUsdPer1k = 0.0025,
-            estOutputUsdPer1k = 0.01,
+            estOutputUsdPer1k = 0.01
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.OPENAI,
+            modelId = "gpt-4.1",
+            displayName = "GPT-4.1 (Paid Chat/Vision)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
+            estInputUsdPer1k = 0.002,
+            estOutputUsdPer1k = 0.008
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.OPENAI,
+            modelId = "gpt-5",
+            displayName = "GPT-5 (Paid Flagship)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
+            estInputUsdPer1k = 0.005,
+            estOutputUsdPer1k = 0.015
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.OPENAI,
+            modelId = "gpt-image-1",
+            displayName = "OpenAI gpt-image-1 (Paid Gen/Edit)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT),
             estImageUsd = 0.04
+        ),
+        // --- PAID CLAUDE ---
+        AiModelDescriptor(
+            provider = AiProvider.CLAUDE,
+            modelId = "claude-sonnet-4-5",
+            displayName = "Claude Sonnet 4.5 (Paid)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
+            estInputUsdPer1k = 0.003,
+            estOutputUsdPer1k = 0.015
         ),
         AiModelDescriptor(
             provider = AiProvider.CLAUDE,
-            modelId = "claude-sonnet-4-20250514",
-            displayName = "Claude Sonnet 4 (Paid)",
+            modelId = "claude-opus-4-5",
+            displayName = "Claude Opus 4.5 (Paid Flagship)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
+            estInputUsdPer1k = 0.015,
+            estOutputUsdPer1k = 0.075
+        ),
+        // --- PAID OPENROUTER / POLLINATIONS / CUSTOM ---
+        AiModelDescriptor(
+            provider = AiProvider.OPENROUTER,
+            modelId = "anthropic/claude-sonnet-4.5",
+            displayName = "Claude Sonnet 4.5 via OpenRouter (Paid)",
             billingMode = AiBillingMode.PAID,
             capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
             estInputUsdPer1k = 0.003,
@@ -255,12 +357,27 @@ object AiRouter {
         ),
         AiModelDescriptor(
             provider = AiProvider.OPENROUTER,
-            modelId = "anthropic/claude-3.5-sonnet",
-            displayName = "Claude 3.5 Sonnet via OpenRouter (Paid)",
+            modelId = "openai/gpt-4o",
+            displayName = "GPT-4o via OpenRouter (Paid)",
             billingMode = AiBillingMode.PAID,
             capabilities = setOf(AiCapability.CHAT, AiCapability.VISION),
-            estInputUsdPer1k = 0.003,
-            estOutputUsdPer1k = 0.015
+            estInputUsdPer1k = 0.0025,
+            estOutputUsdPer1k = 0.01
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.POLLINATIONS,
+            modelId = "flux",
+            displayName = "Pollinations Paid / Pro (Gen/Edit)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.IMAGE_GENERATE, AiCapability.IMAGE_EDIT),
+            estImageUsd = 0.01
+        ),
+        AiModelDescriptor(
+            provider = AiProvider.CUSTOM,
+            modelId = "custom-model",
+            displayName = "Custom OpenAI Endpoint (Paid)",
+            billingMode = AiBillingMode.PAID,
+            capabilities = setOf(AiCapability.CHAT, AiCapability.VISION, AiCapability.IMAGE_GENERATE)
         ),
         AiModelDescriptor(
             provider = AiProvider.DEEPSEEK,
@@ -298,14 +415,20 @@ object AiRouter {
         chip: AiActiveChip,
         deviceProfile: AiDeviceProfile
     ): List<AiModelDescriptor> = modelRegistry.filter { desc ->
-        val modeMatch = if (mode == AiBillingMode.FREE) {
-            desc.billingMode == AiBillingMode.FREE
-        } else {
-            true // Paid mode allows Paid providers plus Free-tier/local fallbacks explicitly selected
-        }
+        val modeMatch = desc.billingMode == mode
         val ramOk = desc.provider != AiProvider.LOCAL || deviceProfile.totalRamGb >= desc.minRamGb
         modeMatch && ramOk && desc.supportsChip(chip)
     }
+
+    fun chatModelsForMode(mode: AiBillingMode, deviceProfile: AiDeviceProfile): List<AiModelDescriptor> =
+        modelsForModeAndChip(mode, AiActiveChip.DESIGN_AGENT, deviceProfile)
+
+    fun imageModelsForMode(mode: AiBillingMode, deviceProfile: AiDeviceProfile): List<AiModelDescriptor> =
+        modelRegistry.filter { desc ->
+            desc.billingMode == mode &&
+                (desc.provider != AiProvider.LOCAL || deviceProfile.totalRamGb >= desc.minRamGb) &&
+                (AiCapability.IMAGE_GENERATE in desc.capabilities || AiCapability.IMAGE_EDIT in desc.capabilities)
+        }
 
     fun isProviderCapable(
         provider: AiProvider,
@@ -319,16 +442,22 @@ object AiRouter {
     }
 
     /**
-     * Strict Billing Guardrail: in FREE mode NEVER include paid-only providers (OpenAI, Claude, xAI, DeepSeek)
-     * or paid Gemini Nano Banana calls; only allow Free / Local / Free-tier endpoints.
+     * Strict Billing Guardrail: in FREE mode NEVER include paid-only providers (OpenAI, Claude, xAI, DeepSeek, Custom)
+     * or paid Gemini / OpenRouter models; ONLY allow Free / Local / Free-tier endpoints.
      */
     fun isProviderAllowedInMode(provider: AiProvider, modelId: String, mode: AiBillingMode): Boolean {
         if (mode == AiBillingMode.PAID) return true
+        val low = modelId.lowercase(Locale.US)
         return when (provider) {
-            AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.XAI, AiProvider.DEEPSEEK -> false
-            AiProvider.GEMINI -> !modelId.contains("pro", ignoreCase = true) &&
-                !modelId.contains("banana", ignoreCase = true) &&
-                !modelId.contains("image", ignoreCase = true)
+            AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.XAI, AiProvider.DEEPSEEK, AiProvider.CUSTOM -> false
+            AiProvider.GEMINI -> !low.contains("pro") &&
+                !low.contains("banana") &&
+                !low.contains("image") &&
+                !low.contains("imagen") &&
+                !low.contains("carbon") &&
+                !low.contains("neon") &&
+                !low.contains("helium")
+            AiProvider.OPENROUTER -> low.isBlank() || low == "openrouter/free" || low.endsWith(":free")
             else -> true
         }
     }
@@ -339,9 +468,13 @@ object AiRouter {
         variations: Int,
         isEdit: Boolean
     ): PaidCostEstimate {
+        val low = modelId.lowercase(Locale.US)
         val perImage = when {
-            provider == AiProvider.OPENAI -> if (modelId.contains("dall-e-3")) 0.04 else 0.02
+            provider == AiProvider.OPENAI -> if (low.contains("gpt-image-1") || low.contains("dall-e-3")) 0.04 else 0.02
+            provider == AiProvider.GEMINI && low.contains("banana-3") -> 0.045
+            provider == AiProvider.GEMINI && low.contains("imagen") -> 0.02
             provider == AiProvider.GEMINI -> 0.039
+            provider == AiProvider.POLLINATIONS -> 0.01
             else -> 0.02
         }
         val n = variations.coerceIn(1, 4)
@@ -374,7 +507,9 @@ object AiRouter {
             if (!isProviderAllowedInMode(step.provider, step.model, mode)) return
             if (requireVision && step.provider != AiProvider.LOCAL && step.provider != AiProvider.AUTO) {
                 val hasVision = modelRegistry.any {
-                    it.provider == step.provider && AiCapability.VISION in it.capabilities
+                    it.provider == step.provider &&
+                        it.billingMode == mode &&
+                        AiCapability.VISION in it.capabilities
                 }
                 if (!hasVision) return
             }
@@ -383,33 +518,59 @@ object AiRouter {
             }
         }
 
-        // User's configured chain filtered strictly by active Free|Paid mode
         customChain.forEach { addIfValid(it) }
 
-        // Default ordered chain for active mode
-        val defaults = if (mode == AiBillingMode.FREE) {
-            listOf(AiProvider.GEMINI, AiProvider.GROQ, AiProvider.OPENROUTER, AiProvider.MISTRAL, AiProvider.HUGGINGFACE, AiProvider.LOCAL)
-        } else {
-            listOf(AiProvider.GEMINI, AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.OPENROUTER, AiProvider.GROQ, AiProvider.DEEPSEEK)
-        }
-
-        for (prov in defaults) {
-            val key = if (prov.needsKey) AiKeyStore.loadProviderKey(context, prov) else ""
-            if (prov.needsKey && key.isBlank() && prov != AiProvider.OPENROUTER) continue
-            val candidateModel = modelRegistry.firstOrNull {
-                it.provider == prov &&
-                    (mode == AiBillingMode.PAID || it.billingMode == AiBillingMode.FREE) &&
-                    (!requireVision || AiCapability.VISION in it.capabilities)
-            }?.modelId ?: continue
-            addIfValid(
-                FallbackStep(
-                    label = prov.displayName,
-                    provider = prov,
-                    model = candidateModel,
-                    apiKey = key,
-                    baseUrl = prov.defaultBaseUrl
-                )
+        if (mode == AiBillingMode.FREE) {
+            // Free mode ordered chain: Gemini Free -> OpenRouter Free models -> Groq Free -> Mistral -> HF Free -> Local
+            val freeCandidates = listOf(
+                AiProvider.GEMINI to "gemini-2.5-flash",
+                AiProvider.OPENROUTER to "openrouter/free",
+                AiProvider.OPENROUTER to "google/gemma-4-26b-a4b-it:free",
+                AiProvider.OPENROUTER to "nvidia/nemotron-3.5-super-vl:free",
+                AiProvider.GROQ to "meta-llama/llama-4-scout-17b-16e-instruct",
+                AiProvider.MISTRAL to "pixtral-12b-2409",
+                AiProvider.HUGGINGFACE to "Qwen/Qwen2.5-72B-Instruct"
             )
+            for ((prov, mdl) in freeCandidates) {
+                val key = AiKeyStore.loadProviderKey(context, prov, AiBillingMode.FREE)
+                if (prov.needsKey && key.isBlank()) continue
+                addIfValid(
+                    FallbackStep(
+                        label = prov.displayName,
+                        provider = prov,
+                        model = mdl,
+                        apiKey = key,
+                        baseUrl = prov.defaultBaseUrl
+                    )
+                )
+            }
+            // Local Gemma fallback if downloaded
+            AiModelDownloader.downloadedFileFor(context, "gemma-4-e2b-litert")?.let {
+                addIfValid(FallbackStep(label = "Local Gemma 4 E2B", provider = AiProvider.LOCAL, model = "gemma-4-e2b-litert"))
+            }
+        } else {
+            val paidOrder = listOf(
+                AiProvider.GEMINI, AiProvider.OPENAI, AiProvider.CLAUDE,
+                AiProvider.OPENROUTER, AiProvider.GROQ, AiProvider.DEEPSEEK, AiProvider.XAI
+            )
+            for (prov in paidOrder) {
+                val key = AiKeyStore.loadProviderKey(context, prov, AiBillingMode.PAID)
+                if (prov.needsKey && key.isBlank()) continue
+                val candidateModel = modelRegistry.firstOrNull {
+                    it.provider == prov &&
+                        it.billingMode == AiBillingMode.PAID &&
+                        (!requireVision || AiCapability.VISION in it.capabilities)
+                }?.modelId ?: continue
+                addIfValid(
+                    FallbackStep(
+                        label = prov.displayName,
+                        provider = prov,
+                        model = candidateModel,
+                        apiKey = key,
+                        baseUrl = prov.defaultBaseUrl
+                    )
+                )
+            }
         }
         return out
     }

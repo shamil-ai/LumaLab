@@ -1,10 +1,14 @@
 package org.lumalab.app.ui.components
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -130,7 +134,9 @@ fun AiStudioDialog(
     var showSettings by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showAddChainMenu by remember { mutableStateOf(false) }
+    var showAiFontPicker by remember { mutableStateOf(false) }
     var settingsTab by remember { mutableIntStateOf(0) }
+    var keyVaultTab by remember { mutableStateOf(AiRouter.loadBillingMode(ctx)) }
 
     var prompt by remember { mutableStateOf("") }
     var activeChip by remember { mutableStateOf(AiActiveChip.DESIGN_AGENT) }
@@ -183,6 +189,29 @@ fun AiStudioDialog(
     var geminiTesting by remember { mutableStateOf(false) }
     var geminiReport by remember { mutableStateOf<GeminiConnectionReport?>(null) }
     val onDemandDownloads by AiModelDownloader.activeDownloads.collectAsState()
+    val modelsRevision by AiModelDownloader.modelsRevision.collectAsState()
+    var pendingNotifDownload by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        pendingNotifDownload?.let { (id, isRes) ->
+            if (isRes) AiDownloadService.resumeDownload(ctx, id) else AiDownloadService.startDownload(ctx, id)
+        }
+        pendingNotifDownload = null
+    }
+    fun triggerBackgroundModelDownload(modelId: String, isResume: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingNotifDownload = modelId to isResume
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            if (isResume) AiDownloadService.resumeDownload(ctx, modelId) else AiDownloadService.startDownload(ctx, modelId)
+        }
+    }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            AiModelDownloader.restorePausedStates(ctx)
+        }
+    }
     var benchmarkRunning by remember { mutableStateOf(false) }
     var benchmarkProgressText by remember { mutableStateOf("") }
     var benchmarkReport by remember { mutableStateOf<BenchmarkReport?>(null) }
@@ -404,10 +433,11 @@ fun AiStudioDialog(
                                 expanded = showModelMenu,
                                 onDismissRequest = { showModelMenu = false },
                                 containerColor = Color(0xFF171921),
-                                modifier = Modifier.widthIn(min = 265.dp, max = 330.dp)
+                                modifier = Modifier.widthIn(min = 275.dp, max = 340.dp)
                             ) {
+                                val prof = deviceProfile ?: AiDeviceProfiler.probe(ctx)
                                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    // Free | Paid Parity Switch (strict billing isolation)
+                                    // Prominent FREE | PAID Switch (strict isolated key vaults & catalogs)
                                     Row(
                                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF12141B)).padding(3.dp),
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -422,25 +452,69 @@ fun AiStudioDialog(
                                                     .border(1.dp, if (sel) Color.White else Color.Transparent, RoundedCornerShape(8.dp))
                                                     .clickable {
                                                         AiRouter.saveBillingMode(ctx, mode)
-                                                        var nextCfg = cfg.copy(billingMode = mode)
-                                                        if (mode == AiBillingMode.FREE && !AiRouter.isProviderAllowedInMode(nextCfg.provider, nextCfg.model, mode)) {
-                                                            nextCfg = AiStudioEngine.loadConfigForProvider(ctx, AiProvider.AUTO).copy(billingMode = mode, effortLevel = cfg.effortLevel, autoFailover = true)
-                                                        }
-                                                        cfg = nextCfg
-                                                        AiStudioEngine.saveConfig(ctx, nextCfg)
+                                                        keyVaultTab = mode
+                                                        cfg = AiStudioEngine.loadConfig(ctx).copy(
+                                                            effortLevel = cfg.effortLevel,
+                                                            pinnedHeadingFontKey = cfg.pinnedHeadingFontKey,
+                                                            pinnedBodyFontKey = cfg.pinnedBodyFontKey
+                                                        )
                                                     }
                                                     .padding(vertical = 6.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Text(mode.label, color = if (sel) Color.White else mutedText, fontSize = 12.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium)
+                                                Text(mode.label.uppercase(), color = if (sel) Color.White else mutedText, fontSize = 11.5.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium)
                                             }
                                         }
                                     }
                                     Text(
-                                        text = if (cfg.billingMode == AiBillingMode.FREE) "Free mode: Local & free-tier endpoints only (never auto-billed)" else "Paid mode: Uses your encrypted API keys",
+                                        text = if (cfg.billingMode == AiBillingMode.FREE) "Free mode: Free APIs + Local only (never reads Paid keys)" else "Paid mode: Dedicated Paid Chat/Vision + Paid Image models",
                                         color = Color(0xFF9CA3AF),
                                         fontSize = 10.sp
                                     )
+                                    if (cfg.billingMode == AiBillingMode.PAID) {
+                                        Text("Agent Model (Chat / Vision)", color = mutedText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            AiRouter.chatModelsForMode(AiBillingMode.PAID, prof).forEach { desc ->
+                                                val sel = cfg.provider == desc.provider && cfg.model == desc.modelId
+                                                Box(
+                                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                                        .background(if (sel) Color.White else Color(0xFF232734))
+                                                        .clickable {
+                                                            cfg = AiStudioEngine.loadConfigForProvider(ctx, desc.provider, AiBillingMode.PAID).copy(
+                                                                model = desc.modelId,
+                                                                effortLevel = cfg.effortLevel,
+                                                                autoFailover = false,
+                                                                imageProvider = cfg.imageProvider,
+                                                                imageModel = cfg.imageModel,
+                                                                pinnedHeadingFontKey = cfg.pinnedHeadingFontKey,
+                                                                pinnedBodyFontKey = cfg.pinnedBodyFontKey
+                                                            )
+                                                            AiStudioEngine.saveConfig(ctx, cfg)
+                                                        }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(desc.modelId, color = if (sel) Color.Black else Color.White, fontSize = 10.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                                                }
+                                            }
+                                        }
+                                        Text("Image Model (Gen / Edit)", color = mutedText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            AiRouter.imageModelsForMode(AiBillingMode.PAID, prof).forEach { desc ->
+                                                val sel = cfg.imageProvider == desc.provider && cfg.imageModel == desc.modelId
+                                                Box(
+                                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                                        .background(if (sel) Color.White else Color(0xFF232734))
+                                                        .clickable {
+                                                            cfg = cfg.copy(imageProvider = desc.provider, imageModel = desc.modelId)
+                                                            AiStudioEngine.saveConfig(ctx, cfg)
+                                                        }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(desc.modelId, color = if (sel) Color.Black else Color.White, fontSize = 10.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                                                }
+                                            }
+                                        }
+                                    }
                                     Text("Mode / Effort", color = mutedText, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         listOf("Low", "Medium", "High").forEach { lvl ->
@@ -459,21 +533,22 @@ fun AiStudioDialog(
                                     }
                                 }
                                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(borderSubtle))
-                                val prof = deviceProfile ?: AiDeviceProfiler.probe(ctx)
                                 DropdownMenuItem(
                                     text = {
                                         val active = cfg.provider == AiProvider.AUTO
                                         Text((if (active) "● " else "") + "⚡ Auto Chain (${cfg.billingMode.label})", color = geminiCyan, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                     },
-                                    onClick = { cfg = AiStudioEngine.loadConfigForProvider(ctx, AiProvider.AUTO).copy(billingMode = cfg.billingMode, effortLevel = cfg.effortLevel, autoFailover = true); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
+                                    onClick = { cfg = AiStudioEngine.loadConfigForProvider(ctx, AiProvider.AUTO, cfg.billingMode).copy(effortLevel = cfg.effortLevel, autoFailover = true, pinnedHeadingFontKey = cfg.pinnedHeadingFontKey, pinnedBodyFontKey = cfg.pinnedBodyFontKey); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
                                 )
-                                AiRouter.modelsForModeAndChip(cfg.billingMode, activeChip, prof).filter { it.provider == AiProvider.LOCAL }.forEach { locDesc ->
-                                    val dl = AiModelDownloader.downloadedFileFor(ctx, locDesc.modelId) != null
-                                    val isSel = cfg.provider == AiProvider.LOCAL && cfg.model == locDesc.modelId
-                                    DropdownMenuItem(
-                                        text = { Text((if (isSel) "● " else "📱 ") + locDesc.displayName + if (dl) " ✓" else "", color = if (dl) Color(0xFF34D399) else Color(0xFFD1D5DB), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        onClick = { cfg = cfg.copy(provider = AiProvider.LOCAL, model = locDesc.modelId); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
-                                    )
+                                if (cfg.billingMode == AiBillingMode.FREE) {
+                                    AiRouter.modelsForModeAndChip(AiBillingMode.FREE, activeChip, prof).filter { it.provider == AiProvider.LOCAL }.forEach { locDesc ->
+                                        val dl = AiModelDownloader.downloadedFileFor(ctx, locDesc.modelId) != null
+                                        val isSel = cfg.provider == AiProvider.LOCAL && cfg.model == locDesc.modelId
+                                        DropdownMenuItem(
+                                            text = { Text((if (isSel) "● " else "📱 ") + locDesc.displayName + if (dl) " ✓" else "", color = if (dl) Color(0xFF34D399) else Color(0xFFD1D5DB), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            onClick = { cfg = cfg.copy(provider = AiProvider.LOCAL, model = locDesc.modelId); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
+                                        )
+                                    }
                                 }
                                 savedSlots.filter { AiRouter.isProviderAllowedInMode(it.provider, it.model, cfg.billingMode) }.forEach { slot ->
                                     val capable = AiRouter.isProviderCapable(slot.provider, cfg.billingMode, activeChip, prof)
@@ -483,17 +558,19 @@ fun AiStudioDialog(
                                         onClick = { cfg = cfg.copy(provider = slot.provider, apiKey = slot.apiKey, model = slot.model, customBaseUrl = slot.baseUrl); AiStudioEngine.saveConfig(ctx, cfg); showModelMenu = false }
                                     )
                                 }
-                                AiProvider.entries.filter { it != AiProvider.AUTO && it != AiProvider.LOCAL }.forEach { prov ->
-                                    val ready = !prov.needsKey || AiStudioEngine.loadConfigForProvider(ctx, prov).apiKey.isNotBlank()
-                                    val allowedInMode = AiRouter.isProviderAllowedInMode(prov, prov.defaultModel, cfg.billingMode)
+                                val menuProviders = if (cfg.billingMode == AiBillingMode.FREE) {
+                                    listOf(AiProvider.GEMINI, AiProvider.OPENROUTER, AiProvider.GROQ, AiProvider.POLLINATIONS, AiProvider.HUGGINGFACE, AiProvider.MISTRAL, AiProvider.TOGETHER)
+                                } else {
+                                    listOf(AiProvider.GEMINI, AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.OPENROUTER, AiProvider.POLLINATIONS, AiProvider.CUSTOM, AiProvider.DEEPSEEK, AiProvider.XAI)
+                                }
+                                menuProviders.forEach { prov ->
+                                    val ready = !prov.needsKey || AiKeyStore.loadProviderKey(ctx, prov, cfg.billingMode).isNotBlank()
                                     val capableForChip = AiRouter.isProviderCapable(prov, cfg.billingMode, activeChip, prof)
-                                    val isEnabled = allowedInMode && capableForChip
                                     val isSelectedProv = cfg.provider == prov
                                     DropdownMenuItem(
-                                        enabled = isEnabled,
+                                        enabled = capableForChip,
                                         text = {
                                             val suffix = when {
-                                                !allowedInMode -> " (Paid Only)"
                                                 !capableForChip -> " (N/A for ${activeChip.label})"
                                                 ready -> " ✓"
                                                 else -> ""
@@ -501,7 +578,7 @@ fun AiStudioDialog(
                                             Text(
                                                 (if (isSelectedProv) "● " else "☁ ") + "${prov.displayName}$suffix",
                                                 color = when {
-                                                    !isEnabled -> Color(0xFF525866)
+                                                    !capableForChip -> Color(0xFF525866)
                                                     isSelectedProv -> geminiCyan
                                                     ready -> Color.White
                                                     else -> mutedText
@@ -511,20 +588,22 @@ fun AiStudioDialog(
                                             )
                                         },
                                         onClick = {
-                                            cfg = AiStudioEngine.loadConfigForProvider(ctx, prov).copy(
-                                                billingMode = cfg.billingMode,
+                                            val next = AiStudioEngine.loadConfigForProvider(ctx, prov, cfg.billingMode).copy(
                                                 effortLevel = cfg.effortLevel,
-                                                autoFailover = false
+                                                autoFailover = false,
+                                                pinnedHeadingFontKey = cfg.pinnedHeadingFontKey,
+                                                pinnedBodyFontKey = cfg.pinnedBodyFontKey
                                             )
-                                            AiStudioEngine.saveConfig(ctx, cfg)
+                                            cfg = next
+                                            AiStudioEngine.saveConfig(ctx, next)
                                             showModelMenu = false
                                         }
                                     )
                                 }
                                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(borderSubtle))
                                 DropdownMenuItem(
-                                    text = { Text("⚙ API Keys, Local Models & More Settings", color = geminiCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                                    onClick = { showModelMenu = false; showSettings = true }
+                                    text = { Text("⚙ API Keys (${cfg.billingMode.label}), Local Models & Settings", color = geminiCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                                    onClick = { showModelMenu = false; keyVaultTab = cfg.billingMode; showSettings = true }
                                 )
                             }
                         }
@@ -648,136 +727,239 @@ fun AiStudioDialog(
                             }
                             when (settingsTab) {
                                 0 -> {
-                                    Text("Cloud AI Providers (Free & Paid)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                        AiProvider.entries.filter { it != AiProvider.LOCAL }.forEach { prov ->
-                                            val sel = cfg.provider == prov
-                                            Column(
+                                    // Strictly separated Free API Keys vs Paid API Keys Vault Tabs
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF12141B)).border(1.dp, borderSubtle, RoundedCornerShape(12.dp)).padding(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(AiBillingMode.FREE to "Free API Keys", AiBillingMode.PAID to "Paid API Keys").forEach { (tabMode, label) ->
+                                            val sel = keyVaultTab == tabMode
+                                            Box(
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (sel) geminiBlue else bgSurface)
-                                                    .border(1.dp, if (sel) geminiCyan else borderSubtle, RoundedCornerShape(12.dp))
-                                                    .clickable { cfg = AiStudioEngine.loadConfigForProvider(ctx, prov).copy(effortLevel = cfg.effortLevel); AiStudioEngine.saveConfig(ctx, cfg) }
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(if (sel) Color(0xFF262626) else Color.Transparent)
+                                                    .border(1.dp, if (sel) Color.White else Color.Transparent, RoundedCornerShape(9.dp))
+                                                    .clickable {
+                                                        keyVaultTab = tabMode
+                                                        AiRouter.saveBillingMode(ctx, tabMode)
+                                                        cfg = AiStudioEngine.loadConfig(ctx).copy(
+                                                            effortLevel = cfg.effortLevel,
+                                                            pinnedHeadingFontKey = cfg.pinnedHeadingFontKey,
+                                                            pinnedBodyFontKey = cfg.pinnedBodyFontKey
+                                                        )
+                                                    }
+                                                    .padding(vertical = 8.dp),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Text(prov.displayName, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                                Text(prov.badge, color = if (sel) Color(0xFFDBEAFE) else geminiCyan, fontSize = 9.5.sp)
+                                                Text(label, color = if (sel) Color.White else mutedText, fontSize = 12.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium)
                                             }
                                         }
                                     }
 
-                                    if (cfg.provider.needsKey) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1C1C1C))
-                                                .border(1.dp, borderSubtle, RoundedCornerShape(12.dp))
-                                                .clickable { openUrl(cfg.provider.apiKeyUrl) }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("Get ${cfg.provider.displayName} API Key", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                                                Text(cfg.provider.apiKeyUrl, color = mutedText, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            Box(modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF262626)).border(1.dp, Color(0xFF737373), RoundedCornerShape(16.dp)).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                                                Text("Get API ↗", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                            }
-                                        }
+                                    val profVault = deviceProfile ?: AiDeviceProfiler.probe(ctx)
+                                    val vaultProviders = if (keyVaultTab == AiBillingMode.FREE) {
+                                        listOf(AiProvider.GEMINI, AiProvider.OPENROUTER, AiProvider.GROQ, AiProvider.POLLINATIONS, AiProvider.HUGGINGFACE, AiProvider.MISTRAL, AiProvider.TOGETHER)
+                                    } else {
+                                        listOf(AiProvider.GEMINI, AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.OPENROUTER, AiProvider.POLLINATIONS, AiProvider.CUSTOM, AiProvider.DEEPSEEK, AiProvider.XAI)
+                                    }
+                                    val activeVaultProv = if (cfg.provider in vaultProviders) cfg.provider else vaultProviders.first()
 
-                                        Text("Select Model", color = Color(0xFFE5E5E5), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            cfg.provider.models.forEach { m ->
-                                                val active = cfg.model == m
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(16.dp))
-                                                        .background(if (active) Color.White else bgSurface)
-                                                        .border(1.dp, if (active) Color.White else borderSubtle, RoundedCornerShape(16.dp))
-                                                        .clickable { cfg = cfg.copy(model = m); AiStudioEngine.saveConfig(ctx, cfg) }
-                                                        .padding(horizontal = 11.dp, vertical = 6.dp)
-                                                ) { Text(m, color = if (active) Color.Black else Color.White, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal) }
-                                            }
-                                        }
-
-                                        GeminiDarkField("API Key (${cfg.provider.displayName})", cfg.apiKey, "Paste API key...") { cfg = cfg.copy(apiKey = it) }
-                                        GeminiDarkField("Custom Model ID (Override)", cfg.model, cfg.provider.defaultModel) { cfg = cfg.copy(model = it) }
-                                        if (cfg.provider == AiProvider.CUSTOM) {
-                                            GeminiDarkField("Custom Endpoint URL", cfg.customBaseUrl, "https://api.openai.com/v1/chat/completions") { cfg = cfg.copy(customBaseUrl = it) }
-                                        }
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Box(
-                                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF262626))
-                                                    .border(1.dp, Color(0xFF737373), RoundedCornerShape(12.dp))
-                                                    .clickable { AiStudioEngine.saveConfig(ctx, cfg); Toast.makeText(ctx, "Saved ${cfg.provider.displayName}!", Toast.LENGTH_SHORT).show() }
-                                                    .padding(vertical = 12.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) { Text("Save Key", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
-
-                                            if (cfg.provider == AiProvider.GEMINI) {
-                                                Box(
-                                                    modifier = Modifier.weight(1.3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1F1F1F))
-                                                        .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(12.dp))
-                                                        .clickable(enabled = !geminiTesting) {
-                                                            AiStudioEngine.saveConfig(ctx, cfg)
-                                                            geminiTesting = true
-                                                            scope.launch {
-                                                                geminiReport = GeminiApiClient.testConnectionAndModels(cfg.apiKey, cfg.customBaseUrl)
-                                                                geminiTesting = false
-                                                            }
-                                                        }
-                                                        .padding(vertical = 12.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        if (geminiTesting) "Testing..." else "Test Connection & Models",
-                                                        color = Color.White,
-                                                        fontSize = 12.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        geminiReport?.let { rep ->
+                                    Text(
+                                        if (keyVaultTab == AiBillingMode.FREE) "Free API Providers (free_ encrypted vault)" else "Paid API Providers (paid_ encrypted vault)",
+                                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                                    )
+                                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        vaultProviders.forEach { prov ->
+                                            val sel = activeVaultProv == prov
+                                            val hasKey = AiKeyStore.loadProviderKey(ctx, prov, keyVaultTab).isNotBlank()
                                             Column(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(Color(0xFF1A1A1A))
-                                                    .border(1.dp, if (rep.ok) Color(0xFF737373) else Color(0xFF7F1D1D), RoundedCornerShape(10.dp))
-                                                    .padding(10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (sel) Color(0xFF262626) else bgSurface)
+                                                    .border(1.dp, if (sel) Color.White else borderSubtle, RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        cfg = AiStudioEngine.loadConfigForProvider(ctx, prov, keyVaultTab).copy(
+                                                            effortLevel = cfg.effortLevel,
+                                                            pinnedHeadingFontKey = cfg.pinnedHeadingFontKey,
+                                                            pinnedBodyFontKey = cfg.pinnedBodyFontKey
+                                                        )
+                                                        AiStudioEngine.saveConfig(ctx, cfg)
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
                                             ) {
-                                                Text(rep.summary, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                                rep.checks.forEach { (label, ok) ->
-                                                    Text(
-                                                        text = (if (ok) "✓ " else "• ") + label,
-                                                        color = if (ok) Color(0xFF86EFAC) else mutedText,
-                                                        fontSize = 10.5.sp
-                                                    )
-                                                }
+                                                Text(prov.displayName + if (hasKey) " ✓" else "", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    if (keyVaultTab == AiBillingMode.FREE && prov == AiProvider.POLLINATIONS) "OPTIONAL / ZERO-KEY" else if (keyVaultTab == AiBillingMode.PAID) "PAID VAULT" else prov.badge,
+                                                    color = if (sel) Color(0xFFE5E5E5) else mutedText, fontSize = 9.5.sp
+                                                )
                                             }
                                         }
+                                    }
 
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                                            Box(modifier = Modifier.weight(1f)) { GeminiDarkField("Save Extra Slot", slotName, "e.g. Gemini Key 2") { slotName = it } }
+                                    if (keyVaultTab == AiBillingMode.FREE && activeVaultProv == AiProvider.POLLINATIONS) {
+                                        Text(
+                                            "Pollinations Free Key (enter.pollinations.ai -> gen.pollinations.ai) is optional. Zero-Key Classic mode (image.pollinations.ai) works out-of-the-box with NO key!",
+                                            color = Color(0xFF9CA3AF),
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1C1C1C))
+                                            .border(1.dp, borderSubtle, RoundedCornerShape(12.dp))
+                                            .clickable { openUrl(activeVaultProv.apiKeyUrl) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Get ${activeVaultProv.displayName} (${keyVaultTab.label}) Key", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                            Text(activeVaultProv.apiKeyUrl, color = mutedText, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Box(modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF262626)).border(1.dp, Color(0xFF737373), RoundedCornerShape(16.dp)).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                            Text("Get API ↗", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+
+                                    val catalogModelsForProv = AiRouter.modelRegistry.filter {
+                                        it.provider == activeVaultProv && it.billingMode == keyVaultTab
+                                    }.map { it.modelId }.ifEmpty { activeVaultProv.models }.distinct()
+
+                                    Text("Select ${keyVaultTab.label} Model", color = Color(0xFFE5E5E5), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        catalogModelsForProv.forEach { m ->
+                                            val active = cfg.model == m || cfg.imageModel == m
                                             Box(
-                                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF059669))
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .background(if (active) Color.White else bgSurface)
+                                                    .border(1.dp, if (active) Color.White else borderSubtle, RoundedCornerShape(16.dp))
                                                     .clickable {
-                                                        if (cfg.apiKey.isBlank()) Toast.makeText(ctx, "Paste API Key first", Toast.LENGTH_SHORT).show()
-                                                        else {
-                                                            val s = CustomApiSlot(
-                                                                name = slotName.ifBlank { "${cfg.provider.displayName} #${savedSlots.size + 1}" },
-                                                                provider = cfg.provider, apiKey = cfg.apiKey.trim(),
-                                                                model = cfg.model.ifBlank { cfg.provider.defaultModel },
-                                                                baseUrl = cfg.customBaseUrl.ifBlank { cfg.provider.defaultBaseUrl }
-                                                            )
-                                                            savedSlots = AiStudioEngine.saveSlot(ctx, s); slotName = ""
-                                                            Toast.makeText(ctx, "Saved Slot: ${s.name}", Toast.LENGTH_SHORT).show()
+                                                        val desc = AiRouter.modelRegistry.firstOrNull { it.provider == activeVaultProv && it.modelId == m }
+                                                        val isImgOnly = desc != null && AiCapability.CHAT !in desc.capabilities && (AiCapability.IMAGE_GENERATE in desc.capabilities || AiCapability.IMAGE_EDIT in desc.capabilities)
+                                                        cfg = if (isImgOnly) {
+                                                            cfg.copy(provider = activeVaultProv, imageProvider = activeVaultProv, imageModel = m)
+                                                        } else {
+                                                            cfg.copy(provider = activeVaultProv, model = m)
+                                                        }
+                                                        AiStudioEngine.saveConfig(ctx, cfg)
+                                                    }
+                                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                                            ) { Text(m, color = if (active) Color.Black else Color.White, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal) }
+                                        }
+                                    }
+
+                                    if (keyVaultTab == AiBillingMode.PAID) {
+                                        Text("Active Paid Image Model (Gen / Edit)", color = Color(0xFFE5E5E5), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            AiRouter.imageModelsForMode(AiBillingMode.PAID, profVault).forEach { desc ->
+                                                val active = cfg.imageProvider == desc.provider && cfg.imageModel == desc.modelId
+                                                Box(
+                                                    modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                                                        .background(if (active) Color.White else bgSurface)
+                                                        .border(1.dp, if (active) Color.White else borderSubtle, RoundedCornerShape(12.dp))
+                                                        .clickable {
+                                                            cfg = cfg.copy(imageProvider = desc.provider, imageModel = desc.modelId)
+                                                            AiStudioEngine.saveConfig(ctx, cfg)
+                                                        }
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                ) { Text(desc.displayName, color = if (active) Color.Black else Color.White, fontSize = 10.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal) }
+                                            }
+                                        }
+                                    }
+
+                                    val keyLabel = "${activeVaultProv.displayName} (${keyVaultTab.label} Key)"
+                                    val keyVal = if (cfg.provider == activeVaultProv) cfg.apiKey else AiKeyStore.loadProviderKey(ctx, activeVaultProv, keyVaultTab)
+                                    GeminiDarkField(keyLabel, keyVal, if (activeVaultProv == AiProvider.POLLINATIONS && keyVaultTab == AiBillingMode.FREE) "Optional Pollinations Free key..." else "Paste ${keyVaultTab.label} API key...") {
+                                        cfg = cfg.copy(provider = activeVaultProv, billingMode = keyVaultTab, apiKey = it)
+                                    }
+                                    GeminiDarkField("Custom Model ID (Override)", cfg.model, catalogModelsForProv.firstOrNull() ?: activeVaultProv.defaultModel) {
+                                        cfg = cfg.copy(provider = activeVaultProv, model = it)
+                                    }
+                                    if (activeVaultProv == AiProvider.CUSTOM || (keyVaultTab == AiBillingMode.PAID && activeVaultProv == AiProvider.POLLINATIONS)) {
+                                        GeminiDarkField("Custom Endpoint URL", cfg.customBaseUrl, "https://api.openai.com/v1/chat/completions") { cfg = cfg.copy(customBaseUrl = it) }
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(
+                                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF262626))
+                                                .border(1.dp, Color(0xFF737373), RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    val toSave = cfg.copy(provider = activeVaultProv, billingMode = keyVaultTab)
+                                                    cfg = toSave
+                                                    AiStudioEngine.saveConfig(ctx, toSave)
+                                                    Toast.makeText(ctx, "Saved ${activeVaultProv.displayName} (${keyVaultTab.label})!", Toast.LENGTH_SHORT).show()
+                                                }
+                                                .padding(vertical = 12.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) { Text("Save ${keyVaultTab.label} Key", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
+
+                                        if (activeVaultProv == AiProvider.GEMINI) {
+                                            Box(
+                                                modifier = Modifier.weight(1.3f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1F1F1F))
+                                                    .border(1.dp, Color(0xFFE5E5E5), RoundedCornerShape(12.dp))
+                                                    .clickable(enabled = !geminiTesting) {
+                                                        val toSave = cfg.copy(provider = AiProvider.GEMINI, billingMode = keyVaultTab)
+                                                        AiStudioEngine.saveConfig(ctx, toSave)
+                                                        geminiTesting = true
+                                                        scope.launch {
+                                                            geminiReport = GeminiApiClient.testConnectionAndModels(toSave.apiKey, toSave.customBaseUrl)
+                                                            geminiTesting = false
                                                         }
                                                     }
-                                                    .padding(horizontal = 14.dp, vertical = 11.dp)
-                                            ) { Text("+ Slot", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                                    .padding(vertical = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    if (geminiTesting) "Testing..." else "Test Connection & Models",
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
                                         }
+                                    }
+                                    geminiReport?.let { rep ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF1A1A1A))
+                                                .border(1.dp, if (rep.ok) Color(0xFF737373) else Color(0xFF7F1D1D), RoundedCornerShape(10.dp))
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(rep.summary, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            rep.checks.forEach { (label, ok) ->
+                                                Text(
+                                                    text = (if (ok) "✓ " else "• ") + label,
+                                                    color = if (ok) Color(0xFF86EFAC) else mutedText,
+                                                    fontSize = 10.5.sp
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                                        Box(modifier = Modifier.weight(1f)) { GeminiDarkField("Save Extra Slot", slotName, "e.g. ${activeVaultProv.displayName} Slot") { slotName = it } }
+                                        Box(
+                                            modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFF262626)).border(1.dp, Color(0xFF737373), RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    if (cfg.apiKey.isBlank()) Toast.makeText(ctx, "Paste API Key first", Toast.LENGTH_SHORT).show()
+                                                    else {
+                                                        val s = CustomApiSlot(
+                                                            name = slotName.ifBlank { "${activeVaultProv.displayName} #${savedSlots.size + 1}" },
+                                                            provider = activeVaultProv, apiKey = cfg.apiKey.trim(),
+                                                            model = cfg.model.ifBlank { activeVaultProv.defaultModel },
+                                                            baseUrl = cfg.customBaseUrl.ifBlank { activeVaultProv.defaultBaseUrl }
+                                                        )
+                                                        savedSlots = AiStudioEngine.saveSlot(ctx, s); slotName = ""
+                                                        Toast.makeText(ctx, "Saved Slot: ${s.name}", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 11.dp)
+                                        ) { Text("+ Slot", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                                     }
                                 }
 
@@ -797,14 +979,18 @@ fun AiStudioDialog(
                                         )
                                     }
 
-                                    Text("On-Demand Local Weights (filesDir/ai_models • Zero APK Bloat)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text("On-Demand Local Weights (filesDir/ai_models • Background Service)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                     @Suppress("UNUSED_EXPRESSION")
                                     localRefreshKey
+                                    @Suppress("UNUSED_EXPRESSION")
+                                    modelsRevision
                                     val availableWeights = AiModelDownloader.availableForProfile(hw)
                                     availableWeights.forEach { m ->
                                         val isDone = AiModelDownloader.isDownloaded(ctx, m)
                                         val dlState = onDemandDownloads[m.id]
-                                        val isDl = dlState != null
+                                        val isActiveDl = dlState != null && (dlState.state == ModelDownloadState.DOWNLOADING || dlState.state == ModelDownloadState.VERIFYING)
+                                        val isPaused = dlState != null && dlState.state == ModelDownloadState.PAUSED
+                                        val isError = dlState != null && dlState.state == ModelDownloadState.ERROR
                                         val isSelected = cfg.provider == AiProvider.LOCAL && cfg.model == m.id
                                         Column(
                                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -815,40 +1001,97 @@ fun AiStudioDialog(
                                                     AiStudioEngine.saveConfig(ctx, cfg)
                                                 }
                                                 .padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            verticalArrangement = Arrangement.spacedBy(7.dp)
                                         ) {
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     val expTag = if (m.isExperimental) " [Experimental]" else ""
                                                     Text(m.name + expTag, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                                     Text(
-                                                        if (isDone) "Downloaded & Verified • ${m.sizeLabel}" else "${m.sizeLabel} • ${m.backendNote}",
-                                                        color = if (isDone) Color(0xFF34D399) else mutedText, fontSize = 10.5.sp
+                                                        when {
+                                                            isDone -> "Downloaded & Verified • ${m.sizeLabel}"
+                                                            dlState != null -> dlState.statusText
+                                                            else -> "${m.sizeLabel} • ${m.backendNote}"
+                                                        },
+                                                        color = when {
+                                                            isDone -> Color(0xFF34D399)
+                                                            isError -> Color(0xFFFCA5A5)
+                                                            isActiveDl -> Color.White
+                                                            isPaused -> Color(0xFFD1D5DB)
+                                                            else -> mutedText
+                                                        },
+                                                        fontSize = 10.5.sp
                                                     )
                                                     Text(m.licenseNote, color = Color(0xFF6B7280), fontSize = 9.5.sp)
                                                 }
-                                                if (isDl && dlState != null) {
-                                                    Text(dlState.statusText, color = geminiCyan, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                                                } else if (isDone) {
-                                                    Text("Delete", color = Color(0xFFF87171), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable {
-                                                        AiModelDownloader.deleteModel(ctx, m); localRefreshKey++
-                                                    }.padding(4.dp))
-                                                } else {
-                                                    Box(
-                                                        modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Color(0xFF262626)).border(1.dp, Color(0xFF525252), RoundedCornerShape(14.dp))
-                                                            .clickable(enabled = !isDl) {
-                                                                scope.launch {
-                                                                    val r = AiModelDownloader.downloadModel(ctx, m)
-                                                                    localRefreshKey++
-                                                                    if (r.isSuccess) Toast.makeText(ctx, "Downloaded ${m.name}", Toast.LENGTH_SHORT).show()
-                                                                    else Toast.makeText(ctx, "Error: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
-                                                                }
-                                                            }.padding(horizontal = 11.dp, vertical = 6.dp)
-                                                    ) { Text("↓ Download", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                                when {
+                                                    isActiveDl && dlState != null -> {
+                                                        Text(
+                                                            "${(dlState.progress * 100f).toInt().coerceIn(0, 100)}%",
+                                                            color = Color.White,
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                    isDone -> {
+                                                        Text(
+                                                            "Delete",
+                                                            color = Color(0xFFF87171),
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.clickable {
+                                                                AiModelDownloader.deleteModel(ctx, m)
+                                                                localRefreshKey++
+                                                            }.padding(4.dp)
+                                                        )
+                                                    }
+                                                    !isPaused && !isError -> {
+                                                        Box(
+                                                            modifier = Modifier.clip(RoundedCornerShape(14.dp))
+                                                                .background(Color(0xFF262626))
+                                                                .border(1.dp, Color(0xFF525252), RoundedCornerShape(14.dp))
+                                                                .clickable { triggerBackgroundModelDownload(m.id, isResume = false) }
+                                                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                                        ) { Text("↓ Download", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                                    }
                                                 }
                                             }
-                                            if (isDl && dlState != null) {
-                                                LinearProgressIndicator(progress = { dlState.progress }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)), color = Color.White, trackColor = Color(0xFF262626))
+                                            if (dlState != null && !isDone) {
+                                                LinearProgressIndicator(
+                                                    progress = { dlState.progress.coerceIn(0f, 1f) },
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                                    color = if (isPaused) Color(0xFF9CA3AF) else if (isError) Color(0xFFEF4444) else Color.White,
+                                                    trackColor = Color(0xFF262626)
+                                                )
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    if (isActiveDl) {
+                                                        Box(
+                                                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                                                .background(Color(0xFF262626))
+                                                                .border(1.dp, Color(0xFF525252), RoundedCornerShape(10.dp))
+                                                                .clickable { AiDownloadService.pauseDownload(ctx, m.id) }
+                                                                .padding(vertical = 7.dp),
+                                                            contentAlignment = Alignment.Center
+                                                        ) { Text("⏸ Pause", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                                    } else {
+                                                        Box(
+                                                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                                                .background(Color(0xFF262626))
+                                                                .border(1.dp, Color.White, RoundedCornerShape(10.dp))
+                                                                .clickable { triggerBackgroundModelDownload(m.id, isResume = true) }
+                                                                .padding(vertical = 7.dp),
+                                                            contentAlignment = Alignment.Center
+                                                        ) { Text(if (isError) "▶ Retry" else "▶ Resume", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                                            .background(Color(0xFF1A1A1A))
+                                                            .border(1.dp, Color(0xFF525252), RoundedCornerShape(10.dp))
+                                                            .clickable { AiDownloadService.stopDownload(ctx, m.id); localRefreshKey++ }
+                                                            .padding(vertical = 7.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) { Text("✕ Stop", color = Color(0xFFE5E5E5), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                                }
                                             }
                                         }
                                     }
@@ -1486,6 +1729,23 @@ fun AiStudioDialog(
                                                 .clickable { generateThreeLayouts = !generateThreeLayouts }
                                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
+                                        val pinnedFontLabel = remember(cfg.pinnedHeadingFontKey, cfg.pinnedBodyFontKey, ui.userCustomFonts, ui.bundledFonts) {
+                                            val allF = ui.userCustomFonts + ui.bundledFonts
+                                            val hName = cfg.pinnedHeadingFontKey?.let { k -> allF.firstOrNull { it.key == k }?.displayName }
+                                            if (hName != null) "Fonts: ${hName.take(12)}" else "Fonts: Auto"
+                                        }
+                                        Text(
+                                            pinnedFontLabel,
+                                            color = if (cfg.pinnedHeadingFontKey != null || cfg.pinnedBodyFontKey != null) Color.White else Color(0xFFD1D5DB),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (cfg.pinnedHeadingFontKey != null || cfg.pinnedBodyFontKey != null) Color(0xFF262626) else Color(0xFF1A1A1A))
+                                                .border(1.dp, if (cfg.pinnedHeadingFontKey != null || cfg.pinnedBodyFontKey != null) Color.White else Color(0xFF404040), RoundedCornerShape(8.dp))
+                                                .clickable { showAiFontPicker = true }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
                                     }
                                     if (activeBrandProfile?.injectIntoAi == true) {
                                         Text(
@@ -1610,9 +1870,11 @@ fun AiStudioDialog(
                                                         (activeChip == AiActiveChip.EDIT_IMAGE && !pText.contains("remove bg", true) && !pText.contains("cutout", true))
                                                     )
                                                 if (needsPaidConfirm) {
+                                                    val estProv = cfg.imageProvider.takeIf { it != AiProvider.AUTO } ?: cfg.provider
+                                                    val estMdl = cfg.imageModel.ifBlank { cfg.model.ifBlank { estProv.defaultModel } }
                                                     val est = AiRouter.estimatePaidImageCost(
-                                                        provider = cfg.provider,
-                                                        modelId = cfg.model.ifBlank { cfg.provider.defaultModel },
+                                                        provider = estProv,
+                                                        modelId = estMdl,
                                                         variations = if (activeChip == AiActiveChip.GENERATE_IMAGE) variationsCount else 1,
                                                         isEdit = activeChip == AiActiveChip.EDIT_IMAGE
                                                     )
@@ -1704,6 +1966,102 @@ fun AiStudioDialog(
                     ) {
                         Text("✎", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text("Chat", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAiFontPicker) {
+        val allInstalledFonts = remember(ui.userCustomFonts, ui.bundledFonts) {
+            (ui.userCustomFonts + ui.bundledFonts).distinctBy { it.key }
+        }
+        var fontQuery by remember { mutableStateOf("") }
+        var fontScriptTab by remember { mutableStateOf("All") }
+        var assignTarget by remember { mutableIntStateOf(0) } // 0 = Heading, 1 = Body
+        val filteredFonts = remember(allInstalledFonts, fontQuery, fontScriptTab) {
+            allInstalledFonts.filter { entry ->
+                val scriptOk = when (fontScriptTab) {
+                    "All" -> true
+                    "Malayalam" -> (entry.languageCategory.equals("Malayalam", true) || entry.folderGroup.contains("Malayalam", true)) &&
+                        !FontClassifier.isLegacyAsciiFontName(entry.displayName)
+                    "Arabic" -> entry.languageCategory.equals("Arabic", true) || entry.languageCategory.equals("Urdu", true) || entry.folderGroup.contains("Arabic", true)
+                    "Hindi" -> entry.languageCategory.equals("Hindi", true) && !FontClassifier.isLegacyAsciiFontName(entry.displayName)
+                    else -> entry.languageCategory.equals("English", true) || entry.folderGroup in listOf("Basic", "Display", "Modern")
+                }
+                val qOk = fontQuery.isBlank() || entry.displayName.contains(fontQuery, ignoreCase = true)
+                scriptOk && qOk
+            }.take(120)
+        }
+        androidx.compose.ui.window.Dialog(onDismissRequest = { showAiFontPicker = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF141414))
+                    .border(1.dp, Color(0xFF333333), RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("AI Design Agent Fonts", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("Reset Auto", color = Color(0xFFD1D5DB), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable {
+                        cfg = cfg.copy(pinnedHeadingFontKey = null, pinnedBodyFontKey = null)
+                        showAiFontPicker = false
+                    }.padding(4.dp))
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "Heading Font", 1 to "Body Font").forEach { (idx, lbl) ->
+                        val sel = assignTarget == idx
+                        Box(
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) Color(0xFF262626) else Color(0xFF1A1A1A))
+                                .border(1.dp, if (sel) Color.White else Color(0xFF333333), RoundedCornerShape(8.dp))
+                                .clickable { assignTarget = idx }.padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) { Text(lbl, color = Color.White, fontSize = 11.5.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal) }
+                    }
+                }
+                GeminiDarkField("Search installed fonts", fontQuery, "Type font name...") { fontQuery = it }
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("All", "Malayalam", "English", "Arabic", "Hindi").forEach { tab ->
+                        val sel = fontScriptTab == tab
+                        Text(
+                            tab,
+                            color = if (sel) Color.Black else Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) Color.White else Color(0xFF262626))
+                                .clickable { fontScriptTab = tab }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(filteredFonts, key = { it.key }) { entry ->
+                        val isPinned = (assignTarget == 0 && cfg.pinnedHeadingFontKey == entry.key) ||
+                            (assignTarget == 1 && cfg.pinnedBodyFontKey == entry.key)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                .background(if (isPinned) Color(0xFF262626) else Color(0xFF1A1A1A))
+                                .border(1.dp, if (isPinned) Color.White else Color(0xFF262626), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    cfg = if (assignTarget == 0) cfg.copy(pinnedHeadingFontKey = entry.key)
+                                    else cfg.copy(pinnedBodyFontKey = entry.key)
+                                    showAiFontPicker = false
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.displayName, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${entry.languageCategory} • ${entry.styleCategory}", color = Color(0xFF9CA3AF), fontSize = 9.5.sp)
+                            }
+                            if (isPinned) Text("✓", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

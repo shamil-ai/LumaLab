@@ -573,6 +573,71 @@ object FontClassifier {
         return sb.toString() to bestName
     }
 
+    private val scriptSupportCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    fun isLegacyAsciiFontName(nameOrPath: String): Boolean {
+        val low = nameOrPath.trim().lowercase()
+        if (low.isEmpty()) return false
+        val tokens = tokenize(low)
+        val asciiTokens = setOf(
+            "fsl", "fml", "mltt", "mvm", "fkl", "akb",
+            "krutidev", "kruti", "devlys", "chanakya"
+        )
+        if (tokens.any { it in asciiTokens }) return true
+        val base = low.substringAfterLast('/').substringAfterLast(':')
+        return base.startsWith("fsl") ||
+            base.startsWith("fml") ||
+            base.startsWith("fm-") ||
+            base.startsWith("fm_") ||
+            base.startsWith("ml-") ||
+            base.startsWith("ml_") ||
+            base.startsWith("mltt") ||
+            base.startsWith("mvm") ||
+            base.startsWith("fkl") ||
+            base.startsWith("akb") ||
+            base.startsWith("shree-mal")
+    }
+
+    fun hasTrueUnicodeScriptGlyphs(
+        context: android.content.Context,
+        fontKey: String,
+        script: String
+    ): Boolean {
+        if (fontKey.startsWith("system:")) {
+            return script.equals("English", ignoreCase = true)
+        }
+        val cacheKey = "$fontKey|$script"
+        scriptSupportCache[cacheKey]?.let { return it }
+
+        if ((script.equals("Malayalam", true) || script.equals("Hindi", true)) && isLegacyAsciiFontName(fontKey)) {
+            scriptSupportCache[cacheKey] = false
+            return false
+        }
+
+        val meta = runCatching {
+            when {
+                fontKey.startsWith("file:") -> parseSfntFromFile(File(fontKey.removePrefix("file:")))
+                fontKey.startsWith("asset:") -> context.assets.open(fontKey.removePrefix("asset:")).use { ins ->
+                    parseSfntFromBytes(ins.readBytes())
+                }
+                else -> null
+            }
+        }.getOrNull()
+
+        val ok = if (meta != null) {
+            when {
+                script.equals("Malayalam", true) -> meta.malayalamCount >= 6
+                script.equals("Arabic", true) || script.equals("Urdu", true) -> meta.arabicCount >= 12
+                script.equals("Hindi", true) -> meta.hindiCount >= 8
+                else -> meta.latinCount >= 20
+            }
+        } else {
+            false
+        }
+        scriptSupportCache[cacheKey] = ok
+        return ok
+    }
+
     private fun overlapCount(s1: Int, e1: Int, s2: Int, e2: Int): Int {
         val lo = maxOf(s1, s2)
         val hi = minOf(e1, e2)

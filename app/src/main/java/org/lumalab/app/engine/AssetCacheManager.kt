@@ -1116,8 +1116,8 @@ object AssetCacheManager {
 
     private fun unzipToRoot(zipFile: File, destRoot: File, stripLeadingPrefix: String?) {
         val canonicalDest = destRoot.canonicalPath
-        ZipInputStream(BufferedInputStream(zipFile.inputStream(), 65536)).use { zis ->
-            val buf = ByteArray(32768)
+        ZipInputStream(BufferedInputStream(zipFile.inputStream(), 131_072)).use { zis ->
+            val buf = ByteArray(131_072)
             var entry = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
@@ -1215,17 +1215,22 @@ object AssetCacheManager {
             }
             if (conn.responseCode !in 200..299) return false
             val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedBytes
-            BufferedInputStream(conn.inputStream, 65536).use { ins ->
+            BufferedInputStream(conn.inputStream, 262_144).use { ins ->
                 FileOutputStream(destFile).use { fos ->
-                    BufferedOutputStream(fos, 65536).use { bos ->
-                        val buf = ByteArray(32768)
+                    BufferedOutputStream(fos, 262_144).use { bos ->
+                        val buf = ByteArray(262_144)
                         var readTotal = 0L
+                        var lastEmitMs = 0L
                         var n = ins.read(buf)
                         while (n > 0) {
                             bos.write(buf, 0, n)
                             readTotal += n
                             if (total > 0L && onProgress != null) {
-                                onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (now - lastEmitMs >= 350L || readTotal >= total) {
+                                    lastEmitMs = now
+                                    onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+                                }
                             }
                             n = ins.read(buf)
                         }

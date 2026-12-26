@@ -180,6 +180,7 @@ fun CanvasWorkspace(
     onEditShapeOrVectorAsPenTool: (String) -> Unit = {},
     onBeginGesture: () -> Unit,
     onEndGesture: () -> Unit,
+    onCancelGesture: () -> Unit = {},
     onTransformLayer: (x: Float?, y: Float?, scaleX: Float?, scaleY: Float?, rotation: Float?) -> Unit,
     onUpdateShapeGeometry: (x: Float, y: Float, width: Float, height: Float, cornerRadius: Float, cornerRadiusPercent: Float?) -> Unit = { _, _, _, _, _, _ -> },
     onUpdateBezierGeometry: (x: Float, y: Float, width: Float, height: Float, scaleX: Float, scaleY: Float) -> Unit = { _, _, _, _, _, _ -> },
@@ -406,7 +407,7 @@ fun CanvasWorkspace(
     var zoomAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(project.projectId) {
-        snapshotFlow { (userZoom.coerceIn(1.0f, 8.0f) * 100f).roundToInt().coerceIn(100, 800) }
+        snapshotFlow { (userZoom.coerceIn(0.25f, 8.0f) * 100f).roundToInt().coerceIn(25, 800) }
             .distinctUntilChanged()
             .collect { pct -> onZoomPercentChanged(pct) }
     }
@@ -414,8 +415,8 @@ fun CanvasWorkspace(
     LaunchedEffect(resetZoomTrigger) {
         if (resetZoomTrigger > 0) {
             zoomAnimJob?.cancel()
-            val startZ = userZoom.coerceIn(1.0f, 8.0f)
-            val startPan = if (startZ <= 1.001f) Offset.Zero else userPan
+            val startZ = userZoom.coerceIn(0.25f, 8.0f)
+            val startPan = userPan
             if (abs(startZ - 1f) < 0.01f && startPan.getDistance() < 1f) {
                 userZoom = 1.0f
                 userPan = Offset.Zero
@@ -424,9 +425,9 @@ fun CanvasWorkspace(
                     val anim = Animatable(0f)
                     anim.animateTo(1f, tween(200, easing = FastOutSlowInEasing)) {
                         val t = value
-                        val nextZ = (startZ + (1.0f - startZ) * t).coerceIn(1.0f, 8.0f)
+                        val nextZ = (startZ + (1.0f - startZ) * t).coerceIn(0.25f, 8.0f)
                         userZoom = nextZ
-                        userPan = if (nextZ <= 1.001f) Offset.Zero else Offset(startPan.x * (1f - t), startPan.y * (1f - t))
+                        userPan = Offset(startPan.x * (1f - t), startPan.y * (1f - t))
                     }
                     userZoom = 1.0f
                     userPan = Offset.Zero
@@ -450,16 +451,16 @@ fun CanvasWorkspace(
     val currentCanvasH by rememberUpdatedState(project.canvasHeight)
     val currentLayers by rememberUpdatedState(project.layers)
     val currentSelectedLayerId by rememberUpdatedState(project.selectedLayerId)
-    val currentZoom by rememberUpdatedState(userZoom.coerceIn(1.0f, 8.0f))
-    val currentPanOffset by rememberUpdatedState(if (userZoom <= 1.001f) Offset.Zero else userPan)
+    val currentZoom by rememberUpdatedState(userZoom.coerceIn(0.25f, 8.0f))
+    val currentPanOffset by rememberUpdatedState(userPan)
 
-    fun curTotalScale(): Float = currentBaseScale * currentZoom.coerceIn(1.0f, 8.0f)
+    fun curTotalScale(): Float = currentBaseScale * currentZoom.coerceIn(0.25f, 8.0f)
     fun curArtboardOrigin(): Offset {
-        val clampedZ = currentZoom.coerceIn(1.0f, 8.0f)
+        val clampedZ = currentZoom.coerceIn(0.25f, 8.0f)
         val ts = currentBaseScale * clampedZ
         val sw = currentCanvasW * ts
         val sh = currentCanvasH * ts
-        val pan = if (clampedZ <= 1.001f) Offset.Zero else currentPanOffset
+        val pan = currentPanOffset
         return Offset(
             x = (currentViewport.width - sw) / 2f + pan.x,
             y = (currentViewport.height - sh) / 2f + pan.y
@@ -1004,13 +1005,13 @@ fun CanvasWorkspace(
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         val projNow = currentProject
         val bScale = currentBaseScale
-        val oldZoom = currentZoom.coerceIn(1.0f, 8.0f)
+        val oldZoom = currentZoom.coerceIn(0.25f, 8.0f)
         val safeFactor = if (zoomFactor.isFinite() && zoomFactor > 0.01f) zoomFactor.coerceIn(0.15f, 6f) else 1f
         val safePanX = if (panDelta.x.isFinite()) panDelta.x else 0f
         val safePanY = if (panDelta.y.isFinite()) panDelta.y else 0f
         val safeCentX = if (centroid.x.isFinite()) centroid.x else vpNow.width / 2f
         val safeCentY = if (centroid.y.isFinite()) centroid.y else vpNow.height / 2f
-        val minZoom = 1.0f
+        val minZoom = 0.25f
         val maxZoom = 8.0f
         val newZoom = (oldZoom * safeFactor).coerceIn(minZoom, maxZoom)
         val ratio = if (oldZoom > 0.0001f) newZoom / oldZoom else 1f
@@ -1019,42 +1020,36 @@ fun CanvasWorkspace(
 
         val scaledW = projNow.canvasWidth * bScale * newZoom
         val scaledH = projNow.canvasHeight * bScale * newZoom
-        val zoomProgress = ((newZoom - minZoom) / 0.15f).coerceIn(0f, 1f)
-        val boundX = maxOf(vpNow.width * 0.25f, (scaledW - vpNow.width * 0.35f) * 0.5f + 48f) * zoomProgress
-        val boundY = maxOf(vpNow.height * 0.25f, (scaledH - vpNow.height * 0.35f) * 0.5f + 48f) * zoomProgress
+        val boundX = maxOf(vpNow.width * 0.45f, scaledW * 0.5f + vpNow.width * 0.25f)
+        val boundY = maxOf(vpNow.height * 0.45f, scaledH * 0.5f + vpNow.height * 0.25f)
 
-        if (newZoom <= 1.001f) {
-            userZoom = minZoom
-            userPan = Offset.Zero
-        } else {
-            val curPan = currentPanOffset
-            userZoom = newZoom
-            userPan = Offset(
-                x = ((curPan.x - focal.x) * ratio + focal.x + safePanX).coerceIn(-boundX, boundX),
-                y = ((curPan.y - focal.y) * ratio + focal.y + safePanY).coerceIn(-boundY, boundY)
-            )
-        }
+        val curPan = currentPanOffset
+        userZoom = newZoom
+        userPan = Offset(
+            x = ((curPan.x - focal.x) * ratio + focal.x + safePanX).coerceIn(-boundX, boundX),
+            y = ((curPan.y - focal.y) * ratio + focal.y + safePanY).coerceIn(-boundY, boundY)
+        )
     }
 
     fun animateZoomTo(targetZoom: Float, focalScreen: Offset? = null) {
-        val clamped = targetZoom.coerceIn(1.0f, 8.0f)
+        val clamped = targetZoom.coerceIn(0.25f, 8.0f)
         val vpNow = currentViewport
         if (vpNow.width <= 0 || vpNow.height <= 0) return
         zoomAnimJob?.cancel()
-        val startZ = currentZoom.coerceIn(1.0f, 8.0f)
-        val startPan = if (startZ <= 1.001f) Offset.Zero else currentPanOffset
+        val startZ = currentZoom.coerceIn(0.25f, 8.0f)
+        val startPan = currentPanOffset
         val vpCenter = Offset(vpNow.width / 2f, vpNow.height / 2f)
         val focal = (focalScreen ?: vpCenter) - vpCenter
         val ratio = if (startZ > 0.0001f) clamped / startZ else 1f
-        val endPan = if (clamped <= 1.005f) {
+        val endPan = if (clamped <= 1.005f && focalScreen == null) {
             Offset.Zero
         } else {
             val projNow = currentProject
             val bScale = currentBaseScale
             val scaledW = projNow.canvasWidth * bScale * clamped
             val scaledH = projNow.canvasHeight * bScale * clamped
-            val boundX = maxOf(vpNow.width * 0.25f, (scaledW - vpNow.width * 0.35f) * 0.5f + 48f)
-            val boundY = maxOf(vpNow.height * 0.25f, (scaledH - vpNow.height * 0.35f) * 0.5f + 48f)
+            val boundX = maxOf(vpNow.width * 0.45f, scaledW * 0.5f + vpNow.width * 0.25f)
+            val boundY = maxOf(vpNow.height * 0.45f, scaledH * 0.5f + vpNow.height * 0.25f)
             Offset(
                 x = ((startPan.x - focal.x) * ratio + focal.x).coerceIn(-boundX, boundX),
                 y = ((startPan.y - focal.y) * ratio + focal.y).coerceIn(-boundY, boundY)
@@ -1064,15 +1059,15 @@ fun CanvasWorkspace(
             val anim = Animatable(0f)
             anim.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) {
                 val t = value
-                val nextZ = (startZ + (clamped - startZ) * t).coerceIn(1.0f, 8.0f)
+                val nextZ = (startZ + (clamped - startZ) * t).coerceIn(0.25f, 8.0f)
                 userZoom = nextZ
-                userPan = if (nextZ <= 1.001f) Offset.Zero else Offset(
+                userPan = Offset(
                     x = startPan.x + (endPan.x - startPan.x) * t,
                     y = startPan.y + (endPan.y - startPan.y) * t
                 )
             }
             userZoom = clamped
-            userPan = if (clamped <= 1.001f) Offset.Zero else endPan
+            userPan = endPan
         }
     }
 
@@ -1137,10 +1132,50 @@ fun CanvasWorkspace(
                     )
                     var pts = listOf(StrokePoint(firstCanvas.x, firstCanvas.y))
                     activeStrokePoints = pts
+                    var multiDrawCancelled = false
+                    var prevDrawPressed = 1
+                    var skipDrawTransition = 0
+                    var smoothedDrawCentroid: Offset? = null
 
                     try {
                     while (true) {
                         val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount == 0) break
+                        if (pressedCount != prevDrawPressed) {
+                            smoothedDrawCentroid = null
+                            skipDrawTransition = 1
+                            prevDrawPressed = pressedCount
+                        }
+                        if (pressedCount >= 2) {
+                            if (!multiDrawCancelled) {
+                                multiDrawCancelled = true
+                                pts = emptyList()
+                                activeStrokePoints = emptyList()
+                                isZoomPanGestureActive = true
+                                zoomAnimJob?.cancel()
+                            }
+                            if (skipDrawTransition > 0) {
+                                skipDrawTransition--
+                            } else {
+                                val rawZoom = event.calculateZoom()
+                                val rawPan = event.calculatePan()
+                                val rawCentroid = event.calculateCentroid(useCurrent = true)
+                                if (rawCentroid != Offset.Unspecified) {
+                                    val stab = smoothedDrawCentroid?.let { lerp(it, rawCentroid, 0.55f) } ?: rawCentroid
+                                    smoothedDrawCentroid = stab
+                                    if (abs(rawZoom - 1f) >= 0.0005f || rawPan.getDistance() >= 0.25f) {
+                                        applyPinchZoomAndPan(rawZoom, rawPan, stab)
+                                    }
+                                }
+                            }
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+                        if (multiDrawCancelled) {
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         if (!change.pressed) {
                             change.consume()
@@ -1160,19 +1195,21 @@ fun CanvasWorkspace(
                         }
                     }
 
-                    onCommitDrawStroke(
-                        DrawStroke(
-                            points = pts,
-                            color = drawColor,
-                            width = drawSize,
-                            isEraser = drawIsEraser,
-                            smoothness = drawSmoothness,
-                            fillInside = drawFillInside,
-                            isDashed = drawIsDashed,
-                            isNeon = drawIsNeon,
-                            neonRadius = drawNeonRadius
+                    if (!multiDrawCancelled && pts.isNotEmpty()) {
+                        onCommitDrawStroke(
+                            DrawStroke(
+                                points = pts,
+                                color = drawColor,
+                                width = drawSize,
+                                isEraser = drawIsEraser,
+                                smoothness = drawSmoothness,
+                                fillInside = drawFillInside,
+                                isDashed = drawIsDashed,
+                                isNeon = drawIsNeon,
+                                neonRadius = drawNeonRadius
+                            )
                         )
-                    )
+                    }
                     } finally {
                         isZoomPanGestureActive = false
                         activeStrokePoints = emptyList()
@@ -1210,6 +1247,8 @@ fun CanvasWorkspace(
                     var activeBezierIdx = -1
                     var activeBezierLayerNodeIdx = -1
                     var activeWrapEdgeNodeIdx = -1
+                    var pendingEmptyDeselect = false
+                    var pendingSelectLayerId: String? = null
 
                     // 0-wrap-edge. Edge wrap polygon contour node drag (only while object is selected)
                     if (mode == ActiveHandle.NONE && !currentPreviewMode && selected != null) {
@@ -1745,13 +1784,16 @@ fun CanvasWorkspace(
                         } else if ((nearRulerEdge || !hitIsSelected) && tryHitExistingRulerGuide()) {
                             // Reposition existing ruler guide cleanly
                         } else if (hit != null) {
-                            onSelectLayer(hit.id)
-                            onSelectRulerGuide(null)
+                            if (hit.id != selected?.id) {
+                                pendingSelectLayerId = hit.id
+                            } else {
+                                onSelectRulerGuide(null)
+                            }
                             mode = ActiveHandle.MOVE
                             activeLayer = hit
                         } else {
-                            onSelectLayer(null)
-                            onSelectRulerGuide(null)
+                            // Defer deselection until 1-finger tap release so 2-finger pinch/pan never deselects active layer
+                            pendingEmptyDeselect = true
                         }
                     }
 
@@ -1947,36 +1989,16 @@ fun CanvasWorkspace(
 
                         if (pressedCount != prevPressedCount) {
                             smoothedPinchCentroid = null
-                            skipTransitionFrames = 2
+                            skipTransitionFrames = 1
                             prevPressedCount = pressedCount
                         }
 
-                        // 2-finger guard: prevent accidental single-finger nudge when placing 2 fingers down!
-                        // When Zoom Mode is ON -> pinch-zoom & pan cleanly; when OFF -> support quick 2-finger Undo tap!
+                        // Always-on direct 2-finger pinch-zoom & 2-finger pan:
+                        // Immediately cancel/suppress any in-progress 1-finger drag (zero displacement & zero dirty Undo!)
                         if (pressedCount >= 2) {
                             if (!multiTouchLocked) {
                                 multiTouchLocked = true
-                                val quickSecondFinger = (android.os.SystemClock.uptimeMillis() - gestureStartMs) < 260L
-                                if (isDirectTransformMode && liveGestureLayerId != null) {
-                                    if (moved && target != null && !quickSecondFinger) {
-                                        if (mode == ActiveHandle.TEXT_FONT_SIZE && target is TextLayer) {
-                                            val ratio = (abs(liveScaleX) / abs(startScaleX).coerceAtLeast(0.001f)).coerceAtLeast(0.03f)
-                                            onCommitTextCornerResize(liveX, liveY, ratio, 1)
-                                        } else if (mode == ActiveHandle.TEXT_BOX_WIDTH && target is TextLayer && liveTextWidth > 0f) {
-                                            onTransformLayer(liveX, liveY, null, null, null)
-                                            onUpdateTextBox(liveTextWidth, null, null)
-                                        } else if (mode == ActiveHandle.TEXT_BOX_HEIGHT && target is TextLayer && liveTextHeight > 0f) {
-                                            onTransformLayer(liveX, liveY, null, null, null)
-                                            onUpdateTextBox(null, null, liveTextHeight)
-                                        } else if (target is ShapeLayer && liveShapeWidth > 0f && liveShapeHeight > 0f) {
-                                            onUpdateShapeGeometry(liveX, liveY, liveShapeWidth, liveShapeHeight, liveShapeCornerRadius, liveShapeCornerPct)
-                                        } else if (target is BezierLayer && liveBezierWidth > 0f && liveBezierHeight > 0f) {
-                                            onUpdateBezierGeometry(liveX, liveY, liveBezierWidth, liveBezierHeight, liveBezierScaleX, liveBezierScaleY)
-                                        } else {
-                                            onTransformLayer(liveX, liveY, liveScaleX, liveScaleY, liveRotation)
-                                        }
-                                    }
-                                    onEndGesture()
+                                if (liveGestureLayerId != null || moved || shouldBatchNonTransform) {
                                     liveGestureLayerId = null
                                     liveTextWidth = 0f
                                     liveTextHeight = 0f
@@ -1988,12 +2010,19 @@ fun CanvasWorkspace(
                                     moved = false
                                     snapVerticalPos = null
                                     snapHorizontalPos = null
+                                    liveRotationDeg = null
+                                    onCancelGesture()
                                 }
+                                draggedRulerGuide = null
+                                draggedRulerDeleteCue = false
+                                draggedRulerScreenPos = null
+                                liveBrushPointerScreen = null
+                                freeformPenNormPts = emptyList()
+                                pendingEmptyDeselect = false
+                                pendingSelectLayerId = null
                                 mode = ActiveHandle.NONE
-                                if (currentZoomMode) {
-                                    isZoomPanGestureActive = true
-                                    zoomAnimJob?.cancel()
-                                }
+                                isZoomPanGestureActive = true
+                                zoomAnimJob?.cancel()
                             }
                             if (skipTransitionFrames > 0) {
                                 skipTransitionFrames--
@@ -2004,10 +2033,10 @@ fun CanvasWorkspace(
                                 twoFingerPanDist += rawPan.getDistance()
                                 twoFingerZoomDelta += abs(rawZoom - 1f)
                                 if (rawCentroid != Offset.Unspecified) {
-                                    val stab = smoothedPinchCentroid?.let { lerp(it, rawCentroid, 0.35f) } ?: rawCentroid
+                                    val stab = smoothedPinchCentroid?.let { lerp(it, rawCentroid, 0.55f) } ?: rawCentroid
                                     smoothedPinchCentroid = stab
-                                    val zoomMoved = abs(rawZoom - 1f) >= 0.0025f
-                                    val panMoved = rawPan.getDistance() >= 1.2f && (currentZoomMode || currentZoom > 1.005f || twoFingerZoomDelta >= 0.02f)
+                                    val zoomMoved = abs(rawZoom - 1f) >= 0.0005f
+                                    val panMoved = rawPan.getDistance() >= 0.25f
                                     if (zoomMoved || panMoved) {
                                         isZoomPanGestureActive = true
                                         zoomAnimJob?.cancel()
@@ -2039,6 +2068,10 @@ fun CanvasWorkspace(
                                 moved = true
                                 moveOriginScreen = curScreen
                                 if (isDirectTransformMode && target != null && !target.isLocked) {
+                                    if (target.id != currentSelectedLayerId) {
+                                        onSelectLayer(target.id)
+                                        onSelectRulerGuide(null)
+                                    }
                                     onBeginGesture()
                                     liveX = target.x
                                     liveY = target.y
@@ -3056,11 +3089,17 @@ fun CanvasWorkspace(
                         }
                     }
 
-                    if (multiTouchLocked && !currentZoomMode) {
+                    if (multiTouchLocked) {
                         val elapsed = android.os.SystemClock.uptimeMillis() - gestureStartMs
-                        if (elapsed < 260L && twoFingerPanDist < 14f && twoFingerZoomDelta < 0.04f) {
+                        if (!currentZoomMode && elapsed < 240L && twoFingerPanDist < 10f && twoFingerZoomDelta < 0.02f) {
                             currentTwoFingerUndo()
                         }
+                    } else if (!moved && pendingEmptyDeselect) {
+                        onSelectLayer(null)
+                        onSelectRulerGuide(null)
+                    } else if (!moved && pendingSelectLayerId != null) {
+                        onSelectLayer(pendingSelectLayerId)
+                        onSelectRulerGuide(null)
                     } else if (mode == ActiveHandle.MASK_BRUSH_STROKE) {
                         onPaintRasterMaskStroke(lastBrushNorm.x, lastBrushNorm.y, lastBrushNorm.x, lastBrushNorm.y, true)
                     } else if (mode == ActiveHandle.FILTER_BRUSH_STROKE) {

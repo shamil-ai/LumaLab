@@ -50,11 +50,15 @@ object GeminiApiClient {
     val CHAT_AGENT_MODELS = listOf(
         "gemini-2.5-flash",
         "gemini-2.0-flash",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-helium",
         "gemini-2.5-pro"
     )
 
     val IMAGE_ENGINE_MODELS = listOf(
         "gemini-nano-banana-3",
+        "gemini-nano-banana-2.1",
         "gemini-2.5-flash-image",
         "gemini-2.0-flash-preview-image-generation"
     )
@@ -318,13 +322,43 @@ object GeminiApiClient {
         transparentBackground: Boolean = false,
         aspectRatio: String? = null,
         resolution: String? = null,
-        baseUrl: String = DEFAULT_BASE_URL
+        baseUrl: String = DEFAULT_BASE_URL,
+        preferredModel: String? = null
     ): Result<Bitmap> = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
-        if (key.isBlank()) return@withContext Result.failure(IllegalStateException("Google AI Studio API Key required for Nano Banana generation."))
+        if (key.isBlank()) return@withContext Result.failure(IllegalStateException("Google AI Studio API Key required for Nano Banana / Imagen generation."))
         runCatching {
             val base = baseUrl.ifBlank { DEFAULT_BASE_URL }.trimEnd('/')
-            val models = IMAGE_ENGINE_MODELS
+            val pref = preferredModel?.trim().orEmpty()
+            // Dedicated Imagen 4.0 Fast (:predict endpoint) when selected & no source image
+            if (pref.contains("imagen", ignoreCase = true) && sourceBitmap == null) {
+                val predictBody = JSONObject().apply {
+                    put("instances", JSONArray().put(JSONObject().put("prompt", prompt.trim())))
+                    put(
+                        "parameters",
+                        JSONObject().apply {
+                            put("sampleCount", 1)
+                            if (!aspectRatio.isNullOrBlank() && aspectRatio in listOf("1:1", "3:4", "4:3", "9:16", "16:9")) {
+                                put("aspectRatio", aspectRatio)
+                            }
+                        }
+                    )
+                }.toString()
+                val resp = httpPost(URL("$base/models/$pref:predict?key=$key"), predictBody)
+                val preds = JSONObject(resp).optJSONArray("predictions")
+                val b64 = preds?.optJSONObject(0)?.optString("bytesBase64Encoded", "")
+                if (!b64.isNullOrBlank()) {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bmp != null) return@runCatching bmp
+                }
+            }
+
+            val models = if (pref.isNotBlank() && !pref.contains("imagen", ignoreCase = true)) {
+                (listOf(pref) + IMAGE_ENGINE_MODELS).distinct()
+            } else {
+                IMAGE_ENGINE_MODELS
+            }
             val fullPrompt = buildString {
                 append(prompt.trim())
                 if (transparentBackground) {

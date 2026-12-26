@@ -47,7 +47,11 @@ enum class AiProvider(
     ),
     GEMINI(
         "Google Gemini", "FREE TIER", "gemini-2.5-flash",
-        listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro", "gemini-nano-banana-3", "gemini-2.5-flash-image"),
+        listOf(
+            "gemini-2.5-flash", "gemini-2.0-flash",
+            "gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-2.5-pro",
+            "gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-2.5-flash-image", "imagen-4.0-fast-generate-001"
+        ),
         "https://generativelanguage.googleapis.com/v1beta",
         "https://aistudio.google.com/apikey"
     ),
@@ -59,19 +63,19 @@ enum class AiProvider(
     ),
     OPENROUTER(
         "OpenRouter", "FREE + PAID", "openrouter/free",
-        listOf("openrouter/free", "google/gemini-3.8-flash", "anthropic/claude-3.5-sonnet", "openai/gpt-4o-mini"),
+        listOf("openrouter/free", "google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-super-vl:free", "anthropic/claude-sonnet-4.5", "openai/gpt-4o"),
         "https://openrouter.ai/api/v1/chat/completions",
         "https://openrouter.ai/keys"
     ),
     CLAUDE(
-        "Anthropic Claude", "PAID", "claude-sonnet-4-20250514",
-        listOf("claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"),
+        "Anthropic Claude", "PAID", "claude-sonnet-4-5",
+        listOf("claude-sonnet-4-5", "claude-opus-4-5", "claude-sonnet-4-20250514"),
         "https://api.anthropic.com/v1/messages",
         "https://console.anthropic.com/settings/keys"
     ),
     OPENAI(
-        "OpenAI (GPT)", "PAID", "gpt-4o-mini",
-        listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"),
+        "OpenAI (GPT)", "PAID", "gpt-4o",
+        listOf("gpt-4o", "gpt-4.1", "gpt-5", "gpt-image-1", "gpt-4o-mini"),
         "https://api.openai.com/v1/chat/completions",
         "https://platform.openai.com/api-keys"
     ),
@@ -101,15 +105,15 @@ enum class AiProvider(
     ),
     HUGGINGFACE(
         "Hugging Face", "FREE TIER", "Qwen/Qwen2.5-72B-Instruct",
-        listOf("Qwen/Qwen2.5-72B-Instruct", "meta-llama/Llama-3.3-70B-Instruct", "black-forest-labs/FLUX.1-schnell"),
+        listOf("Qwen/Qwen2.5-72B-Instruct", "black-forest-labs/FLUX.1-schnell", "black-forest-labs/FLUX.1-dev"),
         "https://router.huggingface.co/v1/chat/completions",
         "https://huggingface.co/settings/tokens"
     ),
     POLLINATIONS(
         "Pollinations", "FREE IMG", "flux",
-        listOf("flux", "flux-realism", "turbo"),
-        "https://image.pollinations.ai/prompt",
-        "https://pollinations.ai",
+        listOf("flux", "flux-realism", "turbo", "kontext"),
+        "https://gen.pollinations.ai",
+        "https://enter.pollinations.ai",
         needsKey = false
     ),
     CUSTOM(
@@ -478,7 +482,11 @@ data class AiConfig(
     val bgProvider: BgRemoveProvider = BgRemoveProvider.REMOVE_BG,
     val bgApiKey: String = "",
     val bgCustomUrl: String = "",
-    val billingMode: AiBillingMode = AiBillingMode.FREE
+    val billingMode: AiBillingMode = AiBillingMode.FREE,
+    val imageProvider: AiProvider = AiProvider.AUTO,
+    val imageModel: String = "",
+    val pinnedHeadingFontKey: String? = null,
+    val pinnedBodyFontKey: String? = null
 )
 
 
@@ -593,12 +601,28 @@ object AiStudioEngine {
     private const val PREFS = "lumalab_ai_studio_prefs"
     private val liveModelCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<String>>>()
 
-    private fun sanitizeSavedModel(prov: AiProvider, saved: String): String {
+    private fun sanitizeSavedModel(
+        prov: AiProvider,
+        saved: String,
+        billingMode: AiBillingMode = AiBillingMode.FREE
+    ): String {
         val m = saved.trim()
-        if (m.isBlank()) return prov.defaultModel
+        if (m.isBlank()) {
+            return if (billingMode == AiBillingMode.PAID) {
+                when (prov) {
+                    AiProvider.GEMINI -> "gemini-4-carbon"
+                    AiProvider.OPENROUTER -> "anthropic/claude-sonnet-4.5"
+                    else -> prov.defaultModel
+                }
+            } else prov.defaultModel
+        }
         return when {
-            prov == AiProvider.OPENROUTER && m.equals("google/gemini-2.0-flash-exp:free", true) -> "openrouter/free"
-            prov == AiProvider.GEMINI && (m.contains("hydrogen", true) || m.contains("helium", true)) -> "gemini-2.5-flash"
+            billingMode == AiBillingMode.FREE && prov == AiProvider.OPENROUTER &&
+                m != "openrouter/free" && !m.endsWith(":free", true) -> "openrouter/free"
+            billingMode == AiBillingMode.FREE && prov == AiProvider.GEMINI &&
+                !AiRouter.isProviderAllowedInMode(prov, m, AiBillingMode.FREE) -> "gemini-2.5-flash"
+            prov == AiProvider.GEMINI && m.contains("hydrogen", true) ->
+                if (billingMode == AiBillingMode.PAID) "gemini-4-carbon" else "gemini-2.5-flash"
             else -> m
         }
     }
@@ -753,44 +777,72 @@ object AiStudioEngine {
 
     fun loadConfig(context: Context): AiConfig {
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val prov = runCatching { AiProvider.valueOf((sp.getString("provider", AiProvider.AUTO.name) ?: AiProvider.AUTO.name)) }.getOrDefault(AiProvider.AUTO)
-        val bgProv = runCatching { BgRemoveProvider.valueOf((sp.getString("bg_provider", BgRemoveProvider.REMOVE_BG.name) ?: BgRemoveProvider.REMOVE_BG.name)) }.getOrDefault(BgRemoveProvider.REMOVE_BG)
         val billingMode = AiRouter.loadBillingMode(context)
+        val modeKey = billingMode.name
+        val provRaw = sp.getString("provider_$modeKey", null) ?: sp.getString("provider", AiProvider.AUTO.name)
+        var prov = runCatching { AiProvider.valueOf(provRaw ?: AiProvider.AUTO.name) }.getOrDefault(AiProvider.AUTO)
+        if (billingMode == AiBillingMode.FREE && !AiRouter.isProviderAllowedInMode(prov, prov.defaultModel, AiBillingMode.FREE)) {
+            prov = AiProvider.AUTO
+        }
+        val defaultImgProv = if (billingMode == AiBillingMode.PAID) AiProvider.GEMINI else AiProvider.POLLINATIONS
+        val defaultImgMdl = if (billingMode == AiBillingMode.PAID) "gemini-nano-banana-3" else "flux"
+        val imgProvRaw = sp.getString("image_provider_$modeKey", defaultImgProv.name)
+        var imgProv = runCatching { AiProvider.valueOf(imgProvRaw ?: defaultImgProv.name) }.getOrDefault(defaultImgProv)
+        if (billingMode == AiBillingMode.FREE && !AiRouter.isProviderAllowedInMode(imgProv, defaultImgMdl, AiBillingMode.FREE)) {
+            imgProv = AiProvider.POLLINATIONS
+        }
+        val imgMdl = sp.getString("image_model_$modeKey", defaultImgMdl)?.takeIf { it.isNotBlank() } ?: defaultImgMdl
+        val bgProv = runCatching { BgRemoveProvider.valueOf((sp.getString("bg_provider", BgRemoveProvider.REMOVE_BG.name) ?: BgRemoveProvider.REMOVE_BG.name)) }.getOrDefault(BgRemoveProvider.REMOVE_BG)
+        val savedMdl = sp.getString("model_${modeKey}_${prov.name}", null) ?: sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel
+        val savedUrl = sp.getString("custom_url_${modeKey}_${prov.name}", null) ?: sp.getString("custom_url_${prov.name}", "") ?: ""
         return AiConfig(
             provider = prov,
-            apiKey = if (prov.needsKey) AiKeyStore.loadProviderKey(context, prov) else "",
-            model = sanitizeSavedModel(prov, sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel),
-            customBaseUrl = sp.getString("custom_url_${prov.name}", "") ?: "",
+            apiKey = if (prov != AiProvider.AUTO && prov != AiProvider.LOCAL) AiKeyStore.loadProviderKey(context, prov, billingMode) else "",
+            model = sanitizeSavedModel(prov, savedMdl, billingMode),
+            customBaseUrl = savedUrl,
             autoFailover = sp.getBoolean("auto_failover", true),
             effortLevel = sp.getString("effort_level", "Medium") ?: "Medium",
             bgProvider = bgProv,
             bgApiKey = AiKeyStore.loadBgProviderKey(context, bgProv),
             bgCustomUrl = sp.getString("bg_custom_url", "") ?: "",
-            billingMode = billingMode
+            billingMode = billingMode,
+            imageProvider = imgProv,
+            imageModel = imgMdl
         )
     }
 
-    fun loadConfigForProvider(context: Context, prov: AiProvider): AiConfig {
-        val cur = loadConfig(context)
+    fun loadConfigForProvider(
+        context: Context,
+        prov: AiProvider,
+        billingMode: AiBillingMode = AiRouter.loadBillingMode(context)
+    ): AiConfig {
+        val cur = loadConfig(context).copy(billingMode = billingMode)
         val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val modeKey = billingMode.name
+        val savedMdl = sp.getString("model_${modeKey}_${prov.name}", null) ?: sp.getString("model_${prov.name}", "") ?: ""
+        val savedUrl = sp.getString("custom_url_${modeKey}_${prov.name}", null) ?: sp.getString("custom_url_${prov.name}", "") ?: ""
         return cur.copy(
             provider = prov,
-            apiKey = if (prov.needsKey) AiKeyStore.loadProviderKey(context, prov) else "",
-            model = sanitizeSavedModel(prov, sp.getString("model_${prov.name}", prov.defaultModel) ?: prov.defaultModel),
-            customBaseUrl = sp.getString("custom_url_${prov.name}", "") ?: ""
+            apiKey = if (prov != AiProvider.AUTO && prov != AiProvider.LOCAL) AiKeyStore.loadProviderKey(context, prov, billingMode) else "",
+            model = sanitizeSavedModel(prov, savedMdl, billingMode),
+            customBaseUrl = savedUrl
         )
     }
 
     fun saveConfig(context: Context, cfg: AiConfig) {
         AiRouter.saveBillingMode(context, cfg.billingMode)
-        if (cfg.provider != AiProvider.AUTO && cfg.provider != AiProvider.LOCAL && cfg.provider != AiProvider.POLLINATIONS) {
-            AiKeyStore.saveProviderKey(context, cfg.provider, cfg.apiKey)
+        val modeKey = cfg.billingMode.name
+        if (cfg.provider != AiProvider.AUTO && cfg.provider != AiProvider.LOCAL) {
+            AiKeyStore.saveProviderKey(context, cfg.provider, cfg.billingMode, cfg.apiKey)
         }
         AiKeyStore.saveBgProviderKey(context, cfg.bgProvider, cfg.bgApiKey)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("provider", cfg.provider.name)
-            .putString("model_${cfg.provider.name}", cfg.model.trim().ifBlank { cfg.provider.defaultModel })
-            .putString("custom_url_${cfg.provider.name}", cfg.customBaseUrl.trim())
+            .putString("provider_$modeKey", cfg.provider.name)
+            .putString("model_${modeKey}_${cfg.provider.name}", cfg.model.trim().ifBlank { cfg.provider.defaultModel })
+            .putString("custom_url_${modeKey}_${cfg.provider.name}", cfg.customBaseUrl.trim())
+            .putString("image_provider_$modeKey", cfg.imageProvider.name)
+            .putString("image_model_$modeKey", cfg.imageModel.trim())
             .putBoolean("auto_failover", cfg.autoFailover)
             .putString("effort_level", cfg.effortLevel)
             .putString("bg_provider", cfg.bgProvider.name)
@@ -976,7 +1028,7 @@ object AiStudioEngine {
         fun addStep(s: FallbackStep) {
             // Strict Billing Guardrail: NEVER auto-switch Free mode to a Paid API
             if (!AiRouter.isProviderAllowedInMode(s.provider, s.model, mode)) return
-            val resolvedKey = if (s.apiKey.isNotBlank()) s.apiKey else loadConfigForProvider(context, s.provider).apiKey
+            val resolvedKey = if (s.apiKey.isNotBlank()) s.apiKey else loadConfigForProvider(context, s.provider, mode).apiKey
             if (s.provider.needsKey && resolvedKey.isBlank()) return
             val sig = "${s.provider.name}:${s.model}:${resolvedKey.take(10)}"
             if (seen.add(sig)) plan.add(s.copy(apiKey = resolvedKey))
@@ -999,12 +1051,14 @@ object AiStudioEngine {
         if (primary.provider == AiProvider.AUTO || primary.autoFailover) {
             loadFallbackChain(context).forEach { addStep(it) }
             loadSavedSlots(context).forEach { slot ->
-                addStep(FallbackStep(label = slot.name, provider = slot.provider, model = slot.model, apiKey = slot.apiKey, baseUrl = slot.baseUrl))
+                if (AiRouter.isProviderAllowedInMode(slot.provider, slot.model, mode)) {
+                    addStep(FallbackStep(label = slot.name, provider = slot.provider, model = slot.model, apiKey = slot.apiKey, baseUrl = slot.baseUrl))
+                }
             }
             val cloudOrder = if (mode == AiBillingMode.FREE) {
                 listOf(
-                    AiProvider.GEMINI, AiProvider.GROQ, AiProvider.OPENROUTER,
-                    AiProvider.MISTRAL, AiProvider.TOGETHER, AiProvider.HUGGINGFACE, AiProvider.CUSTOM
+                    AiProvider.GEMINI, AiProvider.OPENROUTER, AiProvider.GROQ,
+                    AiProvider.MISTRAL, AiProvider.TOGETHER, AiProvider.HUGGINGFACE
                 )
             } else {
                 listOf(
@@ -1014,7 +1068,7 @@ object AiStudioEngine {
                 )
             }
             for (p in cloudOrder) {
-                val c = loadConfigForProvider(context, p)
+                val c = loadConfigForProvider(context, p, mode)
                 if (!p.needsKey || c.apiKey.isNotBlank()) {
                     // Never allow an image-only FLUX model to hijack chat/vision commands in fallback chains
                     val safeModel = if (p == AiProvider.HUGGINGFACE && c.model.contains("FLUX", true)) p.defaultModel else c.model
@@ -1491,19 +1545,19 @@ CRITICAL RULES:
             }
         } else prompt
 
-        val primaryModel = sanitizeSavedModel(config.provider, config.model.ifBlank { config.provider.defaultModel })
+        val primaryModel = sanitizeSavedModel(config.provider, config.model.ifBlank { config.provider.defaultModel }, config.billingMode)
         val candidates = LinkedHashSet<String>()
         when (config.provider) {
             AiProvider.OPENROUTER -> {
-                val liveOr = discoverLiveOpenRouterFreeModels(wantVision = imgB64 != null)
-                if (imgB64 != null) {
-                    if (primaryModel != "openrouter/free" && !primaryModel.contains("gemini-2.0-flash-exp", true)) candidates.add(primaryModel)
+                if (config.billingMode == AiBillingMode.FREE) {
+                    val liveOr = discoverLiveOpenRouterFreeModels(wantVision = imgB64 != null)
+                    candidates.add(primaryModel)
+                    candidates.add("google/gemma-4-26b-a4b-it:free")
+                    candidates.add("nvidia/nemotron-3.5-super-vl:free")
                     candidates.addAll(liveOr)
                     candidates.add("openrouter/free")
                 } else {
                     candidates.add(primaryModel)
-                    candidates.addAll(liveOr)
-                    candidates.add("openrouter/free")
                 }
             }
             AiProvider.GROQ -> {
@@ -1700,73 +1754,333 @@ CRITICAL RULES:
         )
     }
 
-    suspend fun generateAiImage(config: AiConfig, prompt: String, targetW: Int = 1024, targetH: Int = 1024): Result<Bitmap> = withContext(Dispatchers.IO) {
+    private fun resolveEffectiveImageKey(context: Context?, config: AiConfig, targetProv: AiProvider): String {
+        if (config.provider == targetProv && config.apiKey.isNotBlank()) return config.apiKey.trim()
+        return context?.let { AiKeyStore.loadProviderKey(it, targetProv, config.billingMode) }?.trim().orEmpty()
+    }
+
+    private fun downloadPollinationsImage(
+        prompt: String,
+        targetW: Int,
+        targetH: Int,
+        model: String,
+        bearerKey: String
+    ): Bitmap {
+        val enc = URLEncoder.encode(prompt.take(450), "UTF-8")
+        val w = targetW.coerceIn(512, 1280)
+        val h = targetH.coerceIn(512, 1280)
+        val seed = kotlin.math.abs((System.currentTimeMillis() xor prompt.hashCode().toLong()) % 9_999_999L)
+        val urlStr = if (bearerKey.isNotBlank()) {
+            "https://gen.pollinations.ai/image/$enc?width=$w&height=$h&model=$model&seed=$seed&nologo=true"
+        } else {
+            "https://image.pollinations.ai/prompt/$enc?width=$w&height=$h&model=$model&seed=$seed&nologo=true"
+        }
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 14_000
+            readTimeout = 35_000
+            setRequestProperty("User-Agent", "LumaLab/2.0")
+            if (bearerKey.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $bearerKey")
+            }
+        }
+        val code = conn.responseCode
+        val bytes = (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+        conn.disconnect()
+        if (code !in 200..299) error("Pollinations HTTP $code: ${String(bytes).take(120)}")
+        return decodeAiBytesSafe(bytes) ?: error("Pollinations image decode failed")
+    }
+
+    private fun generateHfFluxImage(prompt: String, hfToken: String, hfModel: String): Bitmap {
+        val cleanMdl = if (hfModel.contains("FLUX", true)) hfModel else "black-forest-labs/FLUX.1-schnell"
+        val url = URL("https://router.huggingface.co/hf-inference/models/$cleanMdl")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 14_000
+            readTimeout = 35_000
+            setRequestProperty("Authorization", "Bearer ${hfToken.trim()}")
+            setRequestProperty("Content-Type", "application/json")
+        }
+        conn.outputStream.use { it.write(JSONObject().put("inputs", prompt).toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val bytes = (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+        conn.disconnect()
+        if (code !in 200..299) error("HF Image HTTP $code: ${String(bytes).take(140)}")
+        return decodeAiBytesSafe(bytes) ?: error("HF image decode failed")
+    }
+
+    private fun generateOpenAiImage(
+        apiKey: String,
+        modelId: String,
+        prompt: String,
+        targetW: Int,
+        targetH: Int,
+        transparentBg: Boolean = false
+    ): Bitmap {
+        val mdl = modelId.ifBlank { "gpt-image-1" }
+        val sizeStr = when {
+            mdl == "gpt-image-1" && targetW > targetH * 1.15f -> "1536x1024"
+            mdl == "gpt-image-1" && targetH > targetW * 1.15f -> "1024x1536"
+            mdl == "dall-e-3" && targetW > targetH * 1.15f -> "1792x1024"
+            mdl == "dall-e-3" && targetH > targetW * 1.15f -> "1024x1792"
+            else -> "1024x1024"
+        }
+        val body = JSONObject().apply {
+            put("model", mdl)
+            put("prompt", prompt)
+            put("n", 1)
+            put("size", sizeStr)
+            if (mdl == "gpt-image-1") {
+                if (transparentBg) put("background", "transparent")
+            } else {
+                put("response_format", "b64_json")
+            }
+        }
+        val resp = postJson(
+            URL("https://api.openai.com/v1/images/generations"),
+            body.toString(),
+            mapOf("Authorization" to "Bearer ${apiKey.trim()}")
+        )
+        val item = JSONObject(resp).getJSONArray("data").getJSONObject(0)
+        val b64 = item.optString("b64_json", "")
+        if (b64.isNotBlank()) {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            return decodeAiBytesSafe(bytes) ?: error("OpenAI image decode failed")
+        }
+        val imgUrl = item.optString("url", "")
+        if (imgUrl.isNotBlank()) {
+            val conn = (URL(imgUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000; readTimeout = 30_000
+            }
+            val bytes = conn.inputStream.readBytes()
+            conn.disconnect()
+            return decodeAiBytesSafe(bytes) ?: error("OpenAI URL image decode failed")
+        }
+        error("OpenAI returned no image payload")
+    }
+
+    suspend fun generateAiImage(
+        config: AiConfig,
+        prompt: String,
+        targetW: Int = 1024,
+        targetH: Int = 1024,
+        context: Context? = null,
+        transparentBackground: Boolean = false,
+        aspectRatio: String? = null,
+        resolution: String? = null
+    ): Result<Bitmap> = withContext(Dispatchers.IO) {
         runCatching {
             val allowPaid = config.billingMode == AiBillingMode.PAID
-            when {
-                allowPaid && config.provider == AiProvider.GEMINI && config.apiKey.isNotBlank() -> {
-                    GeminiApiClient.generateOrEditImageNative(
-                        apiKey = config.apiKey,
-                        prompt = prompt,
-                        baseUrl = config.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL }
-                    ).getOrThrow()
-                }
-                allowPaid && config.provider == AiProvider.OPENAI && config.apiKey.isNotBlank() -> {
-                    val url = URL("https://api.openai.com/v1/images/generations")
-                    val body = JSONObject().apply {
-                        put("model", "dall-e-3"); put("prompt", prompt); put("n", 1)
-                        put("size", "1024x1024"); put("response_format", "b64_json")
+            val imgProv = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
+            val imgMdl = config.imageModel.ifBlank { config.model }
+
+            if (allowPaid) {
+                val gemKey = resolveEffectiveImageKey(context, config, AiProvider.GEMINI)
+                val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
+                val polKey = resolveEffectiveImageKey(context, config, AiProvider.POLLINATIONS)
+                when {
+                    imgProv == AiProvider.OPENAI && oaiKey.isNotBlank() -> {
+                        return@runCatching generateOpenAiImage(oaiKey, imgMdl.ifBlank { "gpt-image-1" }, prompt, targetW, targetH, transparentBackground)
                     }
-                    val resp = postJson(url, body.toString(), mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
-                    val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    decodeAiBytesSafe(bytes) ?: error("Decode failed")
-                }
-                config.provider == AiProvider.TOGETHER && config.apiKey.isNotBlank() -> {
-                    // FLUX.1 Schnell Free on Together AI
-                    val url = URL("https://api.together.xyz/v1/images/generations")
-                    val body = JSONObject().apply {
-                        put("model", "black-forest-labs/FLUX.1-schnell-Free")
-                        put("prompt", prompt); put("width", ((targetW.coerceIn(512, 1280) + 31) / 32) * 32); put("height", ((targetH.coerceIn(512, 1280) + 31) / 32) * 32)
-                        put("steps", 4); put("n", 1); put("response_format", "b64_json")
+                    imgProv == AiProvider.GEMINI && gemKey.isNotBlank() -> {
+                        val pref = imgMdl.takeIf {
+                            it.contains("banana", true) || it.contains("image", true) || it.contains("imagen", true)
+                        } ?: "gemini-nano-banana-3"
+                        return@runCatching GeminiApiClient.generateOrEditImageNative(
+                            apiKey = gemKey,
+                            prompt = prompt,
+                            transparentBackground = transparentBackground,
+                            aspectRatio = aspectRatio,
+                            resolution = resolution,
+                            baseUrl = config.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL },
+                            preferredModel = pref
+                        ).getOrThrow()
                     }
-                    val resp = postJson(url, body.toString(), mapOf("Authorization" to "Bearer ${config.apiKey.trim()}"))
-                    val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    decodeAiBytesSafe(bytes) ?: error("Decode failed")
-                }
-                config.provider == AiProvider.HUGGINGFACE && config.apiKey.isNotBlank() -> {
-                    // FLUX.1 Schnell via Hugging Face Inference API
-                    val url = URL("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell")
-                    val conn = (url.openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"; doOutput = true; connectTimeout = 12000; readTimeout = 28000
-                        setRequestProperty("Authorization", "Bearer ${config.apiKey.trim()}")
-                        setRequestProperty("Content-Type", "application/json")
+                    imgProv == AiProvider.POLLINATIONS -> {
+                        return@runCatching downloadPollinationsImage(prompt, targetW, targetH, imgMdl.ifBlank { "flux" }, polKey)
                     }
-                    conn.outputStream.use { it.write(JSONObject().put("inputs", prompt).toString().toByteArray(Charsets.UTF_8)) }
-                    val code = conn.responseCode
-                    val bytes = (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
-                    conn.disconnect()
-                    if (code !in 200..299) error("HF Image HTTP $code: ${String(bytes).take(140)}")
-                    decodeAiBytesSafe(bytes) ?: error("Decode failed")
-                }
-                else -> {
-                    // Instant 100% Free FLUX.1 via Pollinations.ai (No API key needed!)
-                    val enc = URLEncoder.encode(prompt.take(400), "UTF-8")
-                    val mdl = if (config.provider == AiProvider.POLLINATIONS) config.model.ifBlank { "flux" } else "flux"
-                    val seed = (System.currentTimeMillis() % 999999L)
-                    val url = URL("https://image.pollinations.ai/prompt/$enc?width=${targetW.coerceIn(512, 1280)}&height=${targetH.coerceIn(512, 1280)}&model=$mdl&seed=$seed&nologo=true")
-                    val conn = (url.openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"; connectTimeout = 12000; readTimeout = 28000
-                        setRequestProperty("User-Agent", "LumaLab/2.0")
+                    imgProv == AiProvider.CUSTOM && config.customBaseUrl.isNotBlank() -> {
+                        val customKey = resolveEffectiveImageKey(context, config, AiProvider.CUSTOM)
+                        val body = JSONObject().apply {
+                            put("model", imgMdl.ifBlank { "gpt-image-1" })
+                            put("prompt", prompt)
+                            put("n", 1)
+                            put("size", "1024x1024")
+                            put("response_format", "b64_json")
+                        }
+                        val ep = config.customBaseUrl.trimEnd('/')
+                        val url = URL(if (ep.endsWith("/images/generations")) ep else "$ep/images/generations")
+                        val resp = postJson(url, body.toString(), if (customKey.isNotBlank()) mapOf("Authorization" to "Bearer $customKey") else emptyMap())
+                        val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
+                        return@runCatching decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("Decode failed")
                     }
-                    val code = conn.responseCode
-                    val bytes = (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
-                    conn.disconnect()
-                    if (code !in 200..299) error("Image HTTP $code")
-                    decodeAiBytesSafe(bytes) ?: error("Decode failed")
+                    gemKey.isNotBlank() -> {
+                        return@runCatching GeminiApiClient.generateOrEditImageNative(
+                            apiKey = gemKey,
+                            prompt = prompt,
+                            transparentBackground = transparentBackground,
+                            aspectRatio = aspectRatio,
+                            resolution = resolution,
+                            preferredModel = "gemini-nano-banana-3"
+                        ).getOrThrow()
+                    }
+                    oaiKey.isNotBlank() -> {
+                        return@runCatching generateOpenAiImage(oaiKey, "gpt-image-1", prompt, targetW, targetH, transparentBackground)
+                    }
                 }
             }
+
+            // FREE MODE IMAGE CHAIN (Pollinations Free Key -> HF Free FLUX -> Pollinations Classic Zero-Key)
+            val polFreeKey = context?.let { AiKeyStore.loadProviderKey(it, AiProvider.POLLINATIONS, AiBillingMode.FREE) }.orEmpty()
+            val hfFreeKey = if (imgProv == AiProvider.HUGGINGFACE && config.apiKey.isNotBlank()) config.apiKey.trim()
+            else context?.let { AiKeyStore.loadProviderKey(it, AiProvider.HUGGINGFACE, AiBillingMode.FREE) }.orEmpty()
+            val togKey = context?.let { AiKeyStore.loadProviderKey(it, AiProvider.TOGETHER, AiBillingMode.FREE) }.orEmpty()
+
+            val attempts = ArrayList<() -> Bitmap>()
+            if (imgProv == AiProvider.HUGGINGFACE && hfFreeKey.isNotBlank()) {
+                attempts.add { generateHfFluxImage(prompt, hfFreeKey, imgMdl) }
+            }
+            if (polFreeKey.isNotBlank()) {
+                attempts.add { downloadPollinationsImage(prompt, targetW, targetH, "flux", polFreeKey) }
+            }
+            if (imgProv != AiProvider.HUGGINGFACE && hfFreeKey.isNotBlank()) {
+                attempts.add { generateHfFluxImage(prompt, hfFreeKey, "black-forest-labs/FLUX.1-schnell") }
+            }
+            if (togKey.isNotBlank()) {
+                attempts.add {
+                    val body = JSONObject().apply {
+                        put("model", "black-forest-labs/FLUX.1-schnell-Free")
+                        put("prompt", prompt)
+                        put("width", ((targetW.coerceIn(512, 1280) + 31) / 32) * 32)
+                        put("height", ((targetH.coerceIn(512, 1280) + 31) / 32) * 32)
+                        put("steps", 4); put("n", 1); put("response_format", "b64_json")
+                    }
+                    val resp = postJson(URL("https://api.together.xyz/v1/images/generations"), body.toString(), mapOf("Authorization" to "Bearer $togKey"))
+                    val b64 = JSONObject(resp).getJSONArray("data").getJSONObject(0).getString("b64_json")
+                    decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("Together decode failed")
+                }
+            }
+            // Zero-key Pollinations Classic always available as reliable final Free fallback
+            attempts.add { downloadPollinationsImage(prompt, targetW, targetH, "flux", "") }
+
+            var lastErr: Throwable? = null
+            for (fn in attempts) {
+                try {
+                    return@runCatching fn()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    lastErr = t
+                }
+            }
+            throw (lastErr ?: IllegalStateException("Free image generation failed"))
+        }
+    }
+
+    suspend fun editAiImage(
+        context: Context,
+        config: AiConfig,
+        source: Bitmap,
+        instruction: String
+    ): Result<Bitmap> = withContext(Dispatchers.IO) {
+        runCatching {
+            val imgProv = config.imageProvider.takeIf { it != AiProvider.AUTO } ?: config.provider
+            val imgMdl = config.imageModel.ifBlank { config.model }
+
+            if (config.billingMode == AiBillingMode.PAID) {
+                val oaiKey = resolveEffectiveImageKey(context, config, AiProvider.OPENAI)
+                val gemKey = resolveEffectiveImageKey(context, config, AiProvider.GEMINI)
+                if (imgProv == AiProvider.OPENAI && oaiKey.isNotBlank()) {
+                    val pngOut = ByteArrayOutputStream()
+                    source.compress(Bitmap.CompressFormat.PNG, 92, pngOut)
+                    val pngBytes = pngOut.toByteArray()
+                    val boundary = "----LumaLabEdit${System.currentTimeMillis()}"
+                    val conn = (URL("https://api.openai.com/v1/images/edits").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"; doOutput = true; connectTimeout = 20_000; readTimeout = 60_000
+                        setRequestProperty("Authorization", "Bearer $oaiKey")
+                        setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    }
+                    DataOutputStream(conn.outputStream).use { dos ->
+                        dos.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n${imgMdl.ifBlank { "gpt-image-1" }}\r\n")
+                        dos.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n$instruction\r\n")
+                        dos.writeBytes("--$boundary\r\nContent-Disposition: form-data; name=\"image\"; filename=\"source.png\"\r\nContent-Type: image/png\r\n\r\n")
+                        dos.write(pngBytes)
+                        dos.writeBytes("\r\n--$boundary--\r\n")
+                        dos.flush()
+                    }
+                    val code = conn.responseCode
+                    val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    conn.disconnect()
+                    if (code !in 200..299) error("OpenAI Edit HTTP $code: ${respText.take(180)}")
+                    val item = JSONObject(respText).getJSONArray("data").getJSONObject(0)
+                    val b64 = item.optString("b64_json", "")
+                    if (b64.isNotBlank()) {
+                        return@runCatching decodeAiBytesSafe(Base64.decode(b64, Base64.DEFAULT)) ?: error("OpenAI edit decode failed")
+                    }
+                    error("OpenAI edit returned empty image")
+                }
+                if (gemKey.isNotBlank()) {
+                    val pref = imgMdl.takeIf { it.contains("banana", true) || it.contains("image", true) } ?: "gemini-nano-banana-3"
+                    return@runCatching GeminiApiClient.generateOrEditImageNative(
+                        apiKey = gemKey,
+                        prompt = instruction,
+                        sourceBitmap = source,
+                        baseUrl = config.customBaseUrl.ifBlank { GeminiApiClient.DEFAULT_BASE_URL },
+                        preferredModel = pref
+                    ).getOrThrow()
+                }
+                error("Add a Paid Gemini or OpenAI API key in AI Settings -> Paid API Keys to run Paid image editing.")
+            }
+
+            // FREE MODE IMAGE EDITING:
+            // 1) Try HF image-to-image if Free HF token exists
+            val hfToken = AiKeyStore.loadProviderKey(context, AiProvider.HUGGINGFACE, AiBillingMode.FREE)
+            if (hfToken.isNotBlank()) {
+                val hfImgTry = runCatching {
+                    val b64Src = bitmapToBase64Jpeg(source, 768f, 84)
+                    val url = URL("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-Kontext-dev")
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"; doOutput = true; connectTimeout = 14_000; readTimeout = 35_000
+                        setRequestProperty("Authorization", "Bearer $hfToken")
+                        setRequestProperty("Content-Type", "application/json")
+                    }
+                    val payload = JSONObject().apply {
+                        put("inputs", instruction)
+                        put("parameters", JSONObject().put("image", b64Src))
+                    }.toString()
+                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    val bytes = (if (code in 200..299) conn.inputStream else conn.errorStream)?.readBytes() ?: ByteArray(0)
+                    conn.disconnect()
+                    if (code !in 200..299) error("HF edit HTTP $code")
+                    decodeAiBytesSafe(bytes) ?: error("HF edit decode failed")
+                }.getOrNull()
+                if (hfImgTry != null && !hfImgTry.isRecycled) return@runCatching hfImgTry
+            }
+
+            // 2) Guided Vision + Free Re-generation (analyzes source image via Free Vision LLM, applies edit instruction, regenerates cleanly)
+            val srcB64 = bitmapToBase64Jpeg(source, 512f, 80)
+            val visionPromptRes = executeStructuredPrompt(
+                context = context,
+                config = config.copy(billingMode = AiBillingMode.FREE),
+                systemPrompt = "Output JSON ONLY: {\"prompt\": \"detailed image generation prompt\"}. Describe the attached image's exact subject, pose, framing, lighting, and palette, modified to satisfy the user's edit instruction.",
+                userPrompt = "Edit instruction: $instruction",
+                imageB64List = listOf(srcB64),
+                requireVision = true
+            )
+            val guidedPrompt = if (visionPromptRes.success) {
+                runCatching { AiToolExecutor.extractJsonObjectOrNull(visionPromptRes.rawText)?.optString("prompt", "") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: instruction
+            } else instruction
+
+            generateAiImage(
+                config = config.copy(billingMode = AiBillingMode.FREE),
+                prompt = guidedPrompt,
+                targetW = source.width.coerceIn(512, 1024),
+                targetH = source.height.coerceIn(512, 1024),
+                context = context
+            ).getOrThrow()
         }
     }
 
