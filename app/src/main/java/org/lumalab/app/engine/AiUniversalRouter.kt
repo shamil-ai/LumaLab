@@ -44,13 +44,20 @@ data class TextRemovalResult(
     val detectedRegions: Int
 )
 
+data class ExtractedGraphicItem(
+    val name: String,
+    val bitmap: Bitmap,
+    val rectNorm: RectF
+)
+
 data class OfflineDecomposeResult(
     val cleanBackground: Bitmap,
     val subjectCutout: Bitmap?,
     val subjectRectNorm: RectF?,
     val shapes: List<AiDesignAction.AddShape>,
     val texts: List<AiDesignAction.AddText>,
-    val summaryMessage: String
+    val summaryMessage: String,
+    val graphicElements: List<ExtractedGraphicItem> = emptyList()
 )
 
 /**
@@ -293,9 +300,12 @@ object AiUniversalRouter {
                     effortLevel = effortLevel
                 )
 
-                // 2. Separate foreground subject cutout via quality-first selector if 3%..85% coverage
+                // 2. Separate foreground subject cutout + keep full-frame alpha mask for exact silhouette inpainting
                 var subjBitmap: Bitmap? = null
                 var subjRectNorm: RectF? = null
+                var subjAlphaMask: ByteArray? = null
+                var subjMaskW = 0
+                var subjMaskH = 0
                 val cutRes = BestQualityEngineSelector.removeBackgroundBestQuality(
                     context = context,
                     source = work,
@@ -306,11 +316,13 @@ object AiUniversalRouter {
                     val cw = cutRes.bitmap.width
                     val ch = cutRes.bitmap.height
                     val px = IntArray(cw * ch).also { cutRes.bitmap.getPixels(it, 0, cw, 0, 0, cw, ch) }
+                    val alphaArr = ByteArray(cw * ch)
                     var minX = cw; var minY = ch; var maxX = -1; var maxY = -1; var fg = 0
                     for (y in 0 until ch) {
                         val row = y * cw
                         for (x in 0 until cw) {
                             val a = (px[row + x] ushr 24) and 0xFF
+                            alphaArr[row + x] = a.toByte()
                             if (a > 90) {
                                 fg++
                                 if (x < minX) minX = x
@@ -337,51 +349,79 @@ object AiUniversalRouter {
                             (maxX + 1).toFloat() / cw,
                             (maxY + 1).toFloat() / ch
                         )
+                        subjAlphaMask = alphaArr
+                        subjMaskW = cw
+                        subjMaskH = ch
                     } else if (!cutRes.bitmap.isRecycled) {
                         cutRes.bitmap.recycle()
                     }
                 }
 
-                // 3. Detect optional clean shapes
-                val shapes = LocalPosterDecomposer.detectOfflineShapesPublic(work, subjRectNorm).take(5)
+                // 3. Detect editable Shape layers + their exact bounding rects
+                val (shapes, shapeBoxes) = LocalPosterDecomposer.detectOfflineShapesWithBoxesPublic(work, subjRectNorm)
+                val keptShapes = shapes.take(8)
+                val keptShapeBoxes = shapeBoxes.take(8)
 
-                // 4. Inpaint extracted text regions (+ subject if separated) to produce clean base background
-                val eraseBoxes = ArrayList<RectF>(textBoxes.size + 1)
+                // 4. Detect distinct remaining graphic elements / icons / badges / illustrations
+                val occupied = ArrayList<RectF>(textBoxes.size + keptShapeBoxes.size + 1)
+                occupied.addAll(textBoxes)
+                occupied.addAll(keptShapeBoxes)
+                if (subjRectNorm != null) occupied.add(subjRectNorm)
+                val extractedGraphics = LocalPosterDecomposer.detectOfflineGraphicElementsPublic(
+                    source = work,
+                    occupiedBoxes = occupied,
+                    maxElements = 6
+                ).map { ExtractedGraphicItem(it.name, it.bitmap, it.rectNorm) }
+
+                // 5. Inpaint ALL detected text, shapes, graphic elements & exact subject silhouette from base background
+                val eraseBoxes = ArrayList<RectF>(textBoxes.size + keptShapeBoxes.size + extractedGraphics.size + 4)
                 eraseBoxes.addAll(textBoxes)
-                if (eraseBoxes.isEmpty()) {
-                    eraseBoxes.addAll(LocalPosterDecomposer.detectTextBoxesForRemoval(context, work, effortLevel))
-                }
-                if (subjRectNorm != null) {
+                eraseBoxes.addAll(LocalPosterDecomposer.detectTextBoxesForRemoval(context, work, effortLevel))
+                eraseBoxes.addAll(keptShapeBoxes)
+                extractedGraphics.forEach { eraseBoxes.add(it.rectNorm) }
+                if (subjRectNorm != null && subjAlphaMask == null) {
                     eraseBoxes.add(subjRectNorm)
                 }
-                val cleanBg = if (eraseBoxes.isNotEmpty()) {
-                    LocalPosterDecomposer.inpaintPosterBackgroundWithOpenCv(work, eraseBoxes, maxSide = safeEdge)
+                val cleanBg = if (eraseBoxes.isNotEmpty() || subjAlphaMask != null) {
+                    LocalPosterDecomposer.inpaintPosterBackgroundWithOpenCv(
+                        source = work,
+                        boxesNorm = eraseBoxes,
+                        maxSide = safeEdge,
+                        extraAlphaMask = subjAlphaMask,
+                        extraMaskW = subjMaskW,
+                        extraMaskH = subjMaskH
+                    )
                 } else {
                     work.copy(Bitmap.Config.ARGB_8888, false)
                 }
 
                 val subjCount = if (subjBitmap != null) 1 else 0
+                val gfxCount = extractedGraphics.size
                 val summary = when (lang) {
                     UserScriptLang.MALAYALAM -> "ഇമേജ് എഡിറ്റബിൾ ലെയറുകളാക്കി: 1 ക്ലീൻ ബാക്ക്ഗ്രൗണ്ട്" +
                         (if (subjCount > 0) " + 1 സബ്ജക്റ്റ് കട്ടൗട്ട്" else "") +
-                        (if (shapes.isNotEmpty()) " + ${shapes.size} ഷേപ്പ്" else "") +
+                        (if (gfxCount > 0) " + $gfxCount ഗ്രാഫിക്സ്" else "") +
+                        (if (keptShapes.isNotEmpty()) " + ${keptShapes.size} ഷേപ്പ്" else "") +
                         " + ${textActions.size} എഡിറ്റബിൾ ടെക്സ്റ്റ് ലെയറുകൾ."
                     UserScriptLang.URDU -> "تصویر کو ایڈیٹ ایبل لیئرز میں تبدیل کر دیا گیا: 1 کلین بیک گراؤنڈ" +
                         (if (subjCount > 0) " + 1 سبجیکٹ کٹ آؤٹ" else "") +
-                        (if (shapes.isNotEmpty()) " + ${shapes.size} شیپس" else "") +
+                        (if (gfxCount > 0) " + $gfxCount گرافکس" else "") +
+                        (if (keptShapes.isNotEmpty()) " + ${keptShapes.size} شیپس" else "") +
                         " + ${textActions.size} ایڈیٹ ایبل ٹیکسٹ لیئرز۔"
                     else -> "Converted into editable layers: 1 clean background" +
                         (if (subjCount > 0) " + 1 subject cutout" else "") +
-                        (if (shapes.isNotEmpty()) " + ${shapes.size} shape(s)" else "") +
+                        (if (gfxCount > 0) " + $gfxCount graphic(s)" else "") +
+                        (if (keptShapes.isNotEmpty()) " + ${keptShapes.size} shape(s)" else "") +
                         " + ${textActions.size} editable Text layer(s)."
                 }
                 OfflineDecomposeResult(
                     cleanBackground = cleanBg,
                     subjectCutout = subjBitmap,
                     subjectRectNorm = subjRectNorm,
-                    shapes = shapes,
+                    shapes = keptShapes,
                     texts = textActions,
-                    summaryMessage = summary
+                    summaryMessage = summary,
+                    graphicElements = extractedGraphics
                 )
             } finally {
                 if (!work.isRecycled) work.recycle()

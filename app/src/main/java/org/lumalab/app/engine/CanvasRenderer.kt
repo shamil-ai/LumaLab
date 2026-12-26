@@ -1875,10 +1875,18 @@ object CanvasRenderer {
                 }
             }
             is TextLayer -> {
+                val base = computeTextLocalTightBounds(layer, hw, hh)
+                val expanded = expandTextBoundsFor3DAndEffects(layer, base)
                 if (layer.psFilter.isActive() || layer.emboss.enabled || layer.is3dTextEnabled) {
-                    BitmapUtils.getCachedRenderedTightBounds(textRenderTightKey(layer))?.let { return it }
+                    val cached = BitmapUtils.getCachedRenderedTightBounds(textRenderTightKey(layer))
+                    if (cached != null &&
+                        cached.width() >= base.width() * 0.65f &&
+                        cached.height() >= base.height() * 0.65f
+                    ) {
+                        return RectF(cached).apply { union(base) }
+                    }
                 }
-                computeTextLocalTightBounds(layer, hw, hh)
+                expanded
             }
             else -> RectF(-hw, -hh, hw, hh)
         }
@@ -1923,6 +1931,7 @@ object CanvasRenderer {
             append(layer.wrapOutActive).append('|').append(layer.wrapOutSide.ordinal).append('|').append(layer.wrapOutContour.ordinal).append('|')
             append(layer.wrapInEnabled).append('|').append(layer.wrapInShape.ordinal).append('|').append(layer.wrapInTargetLayerId).append('|').append(layer.wrapInPadding).append('|')
             append(layer.columnCount).append('|').append(layer.columnGap).append('|').append(layer.columnDivider).append('|').append(layer.balanceColumns).append('|').append(layer.areaHeight)
+            append('|').append(layer.textPathPreset.ordinal).append('|').append(layer.texturePath)
             if (includeBoxAlign) {
                 append('|').append(layer.height).append('|').append(layer.verticalAlignment.ordinal).append('|')
                 append(layer.baselineShift).append('|').append(layer.antiAliasMode.ordinal).append('|')
@@ -1933,6 +1942,123 @@ object CanvasRenderer {
                 append(layer.fontSpans.hashCode())
             }
         }
+    }
+
+    private data class TextBoxVerticalMetrics(
+        val boxH: Float,
+        val contentTopY: Float,
+        val availW: Int,
+        val boxLeft: Float,
+        val vScale: Float,
+        val lineHeight: Float,
+        val effLeading: Float,
+        val totalHeight: Float
+    )
+
+    private fun computeTextBoxVerticalMetrics(
+        layer: TextLayer,
+        unscaledLayoutH: Float,
+        fillPaint: AndroidTextPaint
+    ): TextBoxVerticalMetrics {
+        val fm = fillPaint.fontMetrics
+        val vScale = layer.verticalScale.finiteOr(1f).coerceIn(0.25f, 3f)
+        val effLeading = (if (layer.autoLeading) 1.15f else layer.lineSpacing.finiteOr(1.15f)).coerceIn(0.4f, 6f)
+        val lineHeight = (fm.descent - fm.ascent) * effLeading
+        val safeLayerW = layer.width.finiteOr(320f).coerceAtLeast(32f)
+        val padH = layer.paddingH.finiteOr(0f)
+        val indL = layer.indentLeft.finiteOr(0f)
+        val indR = layer.indentRight.finiteOr(0f)
+        val availW = (safeLayerW - padH * 2f - indL - indR).roundToInt().coerceAtLeast(32)
+        val minBoxL = -safeLayerW / 2f
+        val maxBoxL = maxOf(minBoxL, safeLayerW / 2f - availW)
+        val boxLeft = (-safeLayerW / 2f + padH + indL).coerceIn(minBoxL, maxBoxL)
+        val scaledContentH = unscaledLayoutH * vScale
+        val boxH = if (layer.areaHeight > 0f) {
+            val naturalAutoH = (scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                .coerceAtLeast(lineHeight + layer.paddingV * 2f)
+            if (layer.flowGroupId.isNullOrBlank()) maxOf(layer.areaHeight, naturalAutoH)
+            else layer.areaHeight.coerceAtLeast(lineHeight + layer.paddingV * 2f)
+        } else if (layer.columnCount > 1) {
+            measureTextLayerHeight(layer)
+        } else {
+            val baseH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                .coerceAtLeast(lineHeight + layer.paddingV * 2f)
+            if (layer.wrapInEnabled) maxOf(safeLayerW * 0.85f, baseH) else baseH
+        }
+        val availTop = -boxH / 2f + layer.paddingV + layer.spaceBefore
+        val availBot = boxH / 2f - layer.paddingV - layer.spaceAfter
+        val scriptShift = when {
+            layer.isSuperscript -> -layer.fontSize * 0.32f
+            layer.isSubscript -> layer.fontSize * 0.16f
+            else -> 0f
+        }
+        val contentTopY = if (layer.areaHeight > 0f || layer.wrapInEnabled || layer.columnCount > 1) {
+            availTop - layer.baselineShift + scriptShift
+        } else {
+            when (layer.verticalAlignment) {
+                TextVerticalAlign.TOP, TextVerticalAlign.JUSTIFY_TOP, TextVerticalAlign.JUSTIFY_ALL -> availTop
+                TextVerticalAlign.MIDDLE, TextVerticalAlign.JUSTIFY_CENTER -> (availTop + availBot - scaledContentH) / 2f
+                TextVerticalAlign.BOTTOM, TextVerticalAlign.JUSTIFY_BOTTOM -> availBot - scaledContentH
+            } - layer.baselineShift + scriptShift
+        }
+        return TextBoxVerticalMetrics(boxH, contentTopY, availW, boxLeft, vScale, lineHeight, effLeading, scaledContentH)
+    }
+
+    private fun expandTextBoundsFor3DAndEffects(layer: TextLayer, baseRect: RectF): RectF {
+        val out = RectF(baseRect)
+        if (layer.is3dTextEnabled && layer.depth3d > 0.5f) {
+            val steps = (layer.depth3d * 1.4f).roundToInt().coerceIn(2, 90)
+            if (layer.is3dOblique) {
+                val obRad = Math.toRadians(layer.obliqueAngle3d.toDouble())
+                val dist = steps * 0.72f
+                val dx = cos(obRad).toFloat() * dist
+                val dy = sin(obRad).toFloat() * dist
+                out.union(baseRect.left + dx, baseRect.top + dy, baseRect.right + dx, baseRect.bottom + dy)
+            } else {
+                val s = (1f - (layer.depth3d / 100f) * 0.30f).coerceIn(0.62f, 1f)
+                val dy = steps * 0.32f
+                out.union(baseRect.left * s, baseRect.top * s + dy, baseRect.right * s, baseRect.bottom * s + dy)
+            }
+        }
+        if (layer.is3dTextEnabled && (layer.rotate3dX != 0f || layer.rotate3dY != 0f || layer.rotate3dZ != 0f)) {
+            val cam = Camera()
+            val m = Matrix()
+            cam.save()
+            cam.setLocation(0f, 0f, -14f)
+            cam.rotateX(layer.rotate3dX)
+            cam.rotateY(layer.rotate3dY)
+            cam.rotateZ(layer.rotate3dZ)
+            cam.getMatrix(m)
+            cam.restore()
+            val pts = floatArrayOf(
+                out.left, out.top,
+                out.right, out.top,
+                out.right, out.bottom,
+                out.left, out.bottom
+            )
+            m.mapPoints(pts)
+            val l = minOf(pts[0], pts[2], pts[4], pts[6])
+            val t = minOf(pts[1], pts[3], pts[5], pts[7])
+            val r = maxOf(pts[0], pts[2], pts[4], pts[6])
+            val b = maxOf(pts[1], pts[3], pts[5], pts[7])
+            if (l.isFinite() && t.isFinite() && r.isFinite() && b.isFinite()) {
+                out.set(l, t, r, b)
+            }
+        }
+        if (layer.reflectionEnabled && layer.reflectionOpacity > 0.01f) {
+            val refH = (baseRect.height() * 0.68f).coerceAtLeast(16f)
+            out.bottom = maxOf(out.bottom, baseRect.bottom + 10f + layer.reflectionOffsetY + refH)
+        }
+        val mat3dCfg = layer.psFilter.resolveEffectiveMaterial3D()
+        if (mat3dCfg != null) {
+            val bevelPad = (mat3dCfg.bevelDepth * 0.14f).coerceIn(1f, 8f)
+            val extPad = (mat3dCfg.extrusionDepth * 0.22f + bevelPad).coerceIn(2f, 18f)
+            out.left -= bevelPad
+            out.top -= bevelPad
+            out.right += extPad
+            out.bottom += extPad
+        }
+        return out
     }
 
     fun computeTextBaseTightBounds(layer: TextLayer): RectF {
@@ -2049,24 +2175,34 @@ object CanvasRenderer {
             } else {
                 val spannable = SpannableString(formatted)
                 val len = spannable.length
-                if (layer.indentFirstLine != 0f && len > 0) {
-                    spannable.setSpan(
-                        android.text.style.LeadingMarginSpan.Standard(layer.indentFirstLine.roundToInt().coerceAtLeast(0), 0),
-                        0,
-                        len,
-                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                    )
+                applyPhysicalParagraphAlignSpans(spannable, layer.alignment, layer.textDirection)
+                applyParagraphIndentSpans(spannable, layer, fillPaint)
+                val layoutAlign = resolveStaticLayoutAlignment(spannable, layer.alignment, layer.textDirection)
+                val dirHeuristic = resolveTextDirectionHeuristic(layer.textDirection)
+                val hyphFreq = if (layer.hyphenate && !isComplexUnicodeScript(rawText)) {
+                    Layout.HYPHENATION_FREQUENCY_FULL
+                } else {
+                    Layout.HYPHENATION_FREQUENCY_NONE
                 }
-                applyTextFontSpans(spannable, layer)
-                applyPhysicalParagraphAlignSpans(spannable, layer.alignment)
-                val layoutAlign = resolveStaticLayoutAlignment(spannable, layer.alignment)
-                val tempLayout = StaticLayout.Builder.obtain(spannable, 0, len, AndroidTextPaint(fillPaint), availW)
+                val isJustifyMode = layer.alignment == TextAlignMode.JUSTIFY ||
+                    layer.alignment == TextAlignMode.JUSTIFY_CENTER ||
+                    layer.alignment == TextAlignMode.JUSTIFY_RIGHT ||
+                    layer.alignment == TextAlignMode.JUSTIFY_ALL
+                val tempBuilder = StaticLayout.Builder.obtain(spannable, 0, len, AndroidTextPaint(fillPaint), availW)
                     .setAlignment(layoutAlign)
                     .setLineSpacing(0f, effLeading)
-                    .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                    .setTextDirection(dirHeuristic)
                     .setIncludePad(true)
-                    .setHyphenationFrequency(if (layer.hyphenate) Layout.HYPHENATION_FREQUENCY_NORMAL else Layout.HYPHENATION_FREQUENCY_NONE)
-                    .build()
+                    .setHyphenationFrequency(hyphFreq)
+                if (isJustifyMode) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        tempBuilder.setJustificationMode(android.graphics.text.LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
+                    } else {
+                        @Suppress("WrongConstant")
+                        tempBuilder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+                    }
+                }
+                val tempLayout = tempBuilder.build()
                 val unscaledHeight = if (layer.columnCount > 1) {
                     val cols = layer.columnCount.coerceIn(1, 20)
                     val gap = layer.columnGap.coerceIn(4f, 80f)
@@ -2074,8 +2210,9 @@ object CanvasRenderer {
                     val colLayout = StaticLayout.Builder.obtain(spannable, 0, len, AndroidTextPaint(fillPaint), colW)
                         .setAlignment(layoutAlign)
                         .setLineSpacing(0f, effLeading)
-                        .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                        .setTextDirection(dirHeuristic)
                         .setIncludePad(true)
+                        .setHyphenationFrequency(hyphFreq)
                         .build()
                     val colLineH = ((fillPaint.fontMetrics.descent - fillPaint.fontMetrics.ascent) * effLeading).coerceAtLeast(fillPaint.textSize * 0.9f)
                     val linesPerCol = kotlin.math.ceil(colLayout.lineCount.toFloat() / cols.toFloat()).toInt().coerceAtLeast(1)
@@ -2083,40 +2220,11 @@ object CanvasRenderer {
                 } else {
                     tempLayout.height.toFloat().coerceAtLeast(lineHeight)
                 }
-                val scaledContentH = unscaledHeight * vScale
-                val boxH = if (layer.areaHeight > 0f) {
-                    val naturalAutoH = (scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
-                        .coerceAtLeast(lineHeight + layer.paddingV * 2f)
-                    if (layer.flowGroupId.isNullOrBlank()) maxOf(layer.areaHeight, naturalAutoH)
-                    else layer.areaHeight.coerceAtLeast(lineHeight + layer.paddingV * 2f)
-                } else if (layer.columnCount > 1) {
-                    measureTextLayerHeight(layer)
-                } else {
-                    val baseH = (scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
-                        .coerceAtLeast(lineHeight + layer.paddingV * 2f)
-                    if (layer.wrapInEnabled) maxOf(layer.width * 0.85f, baseH) else baseH
-                }
-                val availTop = -boxH / 2f + layer.paddingV + layer.spaceBefore
-                val availBot = boxH / 2f - layer.paddingV - layer.spaceAfter
-                val scriptShift = when {
-                    layer.isSuperscript -> -layer.fontSize * 0.32f
-                    layer.isSubscript -> layer.fontSize * 0.16f
-                    else -> 0f
-                }
-                val contentTopY = if (layer.areaHeight > 0f || layer.wrapInEnabled || layer.columnCount > 1) {
-                    availTop - layer.baselineShift + scriptShift
-                } else {
-                    when (layer.verticalAlignment) {
-                        TextVerticalAlign.TOP, TextVerticalAlign.JUSTIFY_TOP, TextVerticalAlign.JUSTIFY_ALL -> availTop
-                        TextVerticalAlign.MIDDLE, TextVerticalAlign.JUSTIFY_CENTER -> (availTop + availBot - scaledContentH) / 2f
-                        TextVerticalAlign.BOTTOM, TextVerticalAlign.JUSTIFY_BOTTOM -> availBot - scaledContentH
-                    } - layer.baselineShift + scriptShift
-                }
+                val vMetrics = computeTextBoxVerticalMetrics(layer, unscaledHeight, fillPaint)
+                val scaledContentH = vMetrics.totalHeight
+                val contentTopY = vMetrics.contentTopY
 
-                val isAnyJustify = layer.alignment == TextAlignMode.JUSTIFY ||
-                    layer.alignment == TextAlignMode.JUSTIFY_CENTER ||
-                    layer.alignment == TextAlignMode.JUSTIFY_RIGHT ||
-                    layer.alignment == TextAlignMode.JUSTIFY_ALL
+                val isAnyJustify = isJustifyMode
                 val lineCount = tempLayout.lineCount
                 var minLX = Float.POSITIVE_INFINITY
                 var maxRX = Float.NEGATIVE_INFINITY
@@ -2146,8 +2254,10 @@ object CanvasRenderer {
                     } else {
                         inkRect.setEmpty()
                     }
-                    val tY = if (!inkRect.isEmpty) baseline + inkRect.top else tempLayout.getLineTop(i).toFloat()
-                    val bY = if (!inkRect.isEmpty) baseline + inkRect.bottom else tempLayout.getLineBottom(i).toFloat()
+                    val metricTop = minOf(tempLayout.getLineTop(i).toFloat(), baseline + fm.ascent)
+                    val metricBot = maxOf(tempLayout.getLineBottom(i).toFloat(), baseline + fm.descent)
+                    val tY = if (!inkRect.isEmpty) minOf(metricTop, baseline + inkRect.top) else metricTop
+                    val bY = if (!inkRect.isEmpty) maxOf(metricBot, baseline + inkRect.bottom) else metricBot
 
                     if (lX < minLX) minLX = lX
                     if (rX > maxRX) maxRX = rX
@@ -2214,17 +2324,117 @@ object CanvasRenderer {
         }
     }
 
+    /**
+     * Returns sorted character indices in `layer.text` where the canvas StaticLayout soft-wraps
+     * onto a new visual line (excluding explicit '\n' breaks already present in `layer.text`).
+     */
+    fun getCanvasSoftWrapBreaks(layer: TextLayer): IntArray {
+        if (layer.text.isEmpty() || layer.isVerticalText || abs(layer.curveAngle) > 0.5f) return IntArray(0)
+        return try {
+            val typeface = FontManager.resolveTypeface(layer.fontKey, layer.isBold, layer.isItalic, layer.fontWeight)
+            val formatted = buildFormattedText(layer)
+            val rawText = formatted.toString()
+            val fillPaint = AndroidTextPaint(Paint.ANTI_ALIAS_FLAG)
+            configureTextPaintForLayer(fillPaint, layer, typeface)
+            val fm = fillPaint.fontMetrics
+            val effLeading = (if (layer.autoLeading) 1.15f else layer.lineSpacing.finiteOr(1.15f)).coerceIn(0.4f, 6f)
+            val safeLayerW = layer.width.finiteOr(320f).coerceAtLeast(32f)
+            val availW = (safeLayerW - layer.paddingH * 2f - layer.indentLeft - layer.indentRight).roundToInt().coerceAtLeast(32)
+            val spannable = SpannableString(formatted)
+            val len = spannable.length
+            applyPhysicalParagraphAlignSpans(spannable, layer.alignment, layer.textDirection)
+            applyParagraphIndentSpans(spannable, layer, fillPaint)
+            val layoutAlign = resolveStaticLayoutAlignment(spannable, layer.alignment, layer.textDirection)
+            val dirHeuristic = resolveTextDirectionHeuristic(layer.textDirection)
+            val hyphFreq = if (layer.hyphenate && !isComplexUnicodeScript(rawText)) {
+                Layout.HYPHENATION_FREQUENCY_FULL
+            } else {
+                Layout.HYPHENATION_FREQUENCY_NONE
+            }
+            val effW = if (layer.columnCount > 1) {
+                val cols = layer.columnCount.coerceIn(1, 20)
+                val gap = layer.columnGap.coerceIn(4f, 80f)
+                ((availW - (cols - 1) * gap) / cols).roundToInt().coerceAtLeast(24)
+            } else availW
+            val layout = StaticLayout.Builder.obtain(spannable, 0, len, fillPaint, effW)
+                .setAlignment(layoutAlign)
+                .setLineSpacing(0f, effLeading)
+                .setTextDirection(dirHeuristic)
+                .setIncludePad(true)
+                .setHyphenationFrequency(hyphFreq)
+                .build()
+            if (layout.lineCount <= 1) return IntArray(0)
+            val prefixDiff = (rawText.length - layer.text.length).coerceAtLeast(0)
+            val out = ArrayList<Int>(layout.lineCount - 1)
+            for (i in 0 until layout.lineCount - 1) {
+                val rawEnd = layout.getLineEnd(i).coerceIn(0, rawText.length)
+                if (rawEnd > 0 && rawText[rawEnd - 1] == '\n') continue
+                val origEnd = (rawEnd - prefixDiff).coerceIn(1, layer.text.length)
+                if (origEnd < layer.text.length && layer.text[origEnd - 1] != '\n') {
+                    if (out.isEmpty() || out.last() != origEnd) out.add(origEnd)
+                }
+            }
+            out.toIntArray()
+        } catch (_: Throwable) {
+            IntArray(0)
+        }
+    }
+
     /** Returns `[TL, TR, BR, BL]` world canvas coordinates of the layer's tight visible bounds. */
-    fun computeWorldTightCorners(layer: CanvasLayer): List<PointF> {
+    fun computeWorldTightCorners(layer: CanvasLayer, includeTextSelectionPad: Boolean = false): List<PointF> {
+        if (layer.perspective.enabled && !layer.perspective.isIdentity()) {
+            val measuredH = if (layer is TextLayer) maxOf(layer.height, measureTextLayerHeight(layer)) else null
+            if (layer.perspective.mode == PerspectiveMode.FREE_WARP && layer.perspective.meshPoints.size == 32) {
+                val b = PerspectiveWarpEngine.computeExpandedCanvasBounds(layer, measuredH)
+                return listOf(PointF(b.left, b.top), PointF(b.right, b.top), PointF(b.right, b.bottom), PointF(b.left, b.bottom))
+            }
+            val lw = layer.width.finiteOr(100f) * layer.scaleX.finiteOr(1f)
+            val lh = (measuredH ?: layer.height).finiteOr(100f) * layer.scaleY.finiteOr(1f)
+            val rad = Math.toRadians(layer.rotation.finiteOr(0f).toDouble())
+            val cosA = cos(rad).toFloat()
+            val sinA = sin(rad).toFloat()
+            fun pCorner(nx: Float, ny: Float): PointF {
+                val lx = (nx - 0.5f) * lw
+                val ly = (ny - 0.5f) * lh
+                return PointF(layer.x + lx * cosA - ly * sinA, layer.y + lx * sinA + ly * cosA)
+            }
+            val p = layer.perspective
+            return listOf(
+                pCorner(p.tlX, p.tlY),
+                pCorner(p.trX, p.trY),
+                pCorner(p.brX, p.brY),
+                pCorner(p.blX, p.blY)
+            )
+        }
         val local = computeLocalTightBounds(layer)
-        val x0 = local.left * layer.scaleX
-        val x1 = local.right * layer.scaleX
-        val y0 = local.top * layer.scaleY
-        val y1 = local.bottom * layer.scaleY
+        val padX = if (includeTextSelectionPad && layer is TextLayer && !hasCachedText3DTightBounds(layer)) {
+            (layer.fontSize * 0.05f).coerceIn(3f, 7f)
+        } else if (includeTextSelectionPad && layer is TextLayer) 1.5f else 0f
+        val padY = if (includeTextSelectionPad && layer is TextLayer && !hasCachedText3DTightBounds(layer)) {
+            (layer.fontSize * 0.04f).coerceIn(3f, 5f)
+        } else if (includeTextSelectionPad && layer is TextLayer) 1.5f else 0f
+        val x0 = (local.left - padX) * layer.scaleX
+        val x1 = (local.right + padX) * layer.scaleX
+        val y0 = (local.top - padY) * layer.scaleY
+        val y1 = (local.bottom + padY) * layer.scaleY
         val l = minOf(x0, x1)
         val r = maxOf(x0, x1)
         val t = minOf(y0, y1)
         val b = maxOf(y0, y1)
+        val pts = floatArrayOf(l, t, r, t, r, b, l, b)
+        val rX = layer.rotateX.finiteOr(0f)
+        val rY = layer.rotateY.finiteOr(0f)
+        if (rX != 0f || rY != 0f) {
+            val cam = Camera()
+            val camM = Matrix()
+            cam.save()
+            cam.setLocation(0f, 0f, -12f)
+            cam.rotateX(rX)
+            cam.rotateY(rY)
+            cam.getMatrix(camM)
+            cam.restore()
+            camM.mapPoints(pts)
+        }
         val rad = Math.toRadians(layer.rotation.toDouble())
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
@@ -2232,7 +2442,12 @@ object CanvasRenderer {
             layer.x + lx * cosA - ly * sinA,
             layer.y + lx * sinA + ly * cosA
         )
-        return listOf(mapPt(l, t), mapPt(r, t), mapPt(r, b), mapPt(l, b))
+        return listOf(
+            mapPt(pts[0], pts[1]),
+            mapPt(pts[2], pts[3]),
+            mapPt(pts[4], pts[5]),
+            mapPt(pts[6], pts[7])
+        )
     }
 
     fun computeGroupWorldAabb(group: GroupLayer, layers: List<CanvasLayer>): RectF {
@@ -2367,8 +2582,40 @@ object CanvasRenderer {
         minHitSizeCanvas: Float = 44f
     ): CanvasLayer? {
         val byId = layers.associateBy { it.id }
-        val minHit = minHitSizeCanvas.coerceAtLeast(44f)
+        val minHit = minHitSizeCanvas.coerceIn(8f, 72f)
+        val tightPad = (minHit * 0.25f).coerceIn(4f, 14f)
+        val outerPad = (minHit * 0.50f).coerceIn(8f, 24f)
         var firstExpandedSmallHit: CanvasLayer? = null
+
+        fun pointInQuad(px: Float, py: Float, q: List<PointF>, pad: Float): Boolean {
+            if (q.size != 4) return false
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            for (c in q) {
+                if (c.x < minX) minX = c.x
+                if (c.y < minY) minY = c.y
+                if (c.x > maxX) maxX = c.x
+                if (c.y > maxY) maxY = c.y
+            }
+            if (px < minX - pad || px > maxX + pad || py < minY - pad || py > maxY + pad) return false
+            var pos = 0; var neg = 0
+            for (i in 0 until 4) {
+                val a = q[i]; val b = q[(i + 1) % 4]
+                val cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)
+                if (cross >= 0f) pos++ else neg++
+                if (pos > 0 && neg > 0) {
+                    // Check distance to edge segment within pad
+                    val ex = b.x - a.x; val ey = b.y - a.y
+                    val lenSq = ex * ex + ey * ey
+                    val t = if (lenSq > 1e-4f) (((px - a.x) * ex + (py - a.y) * ey) / lenSq).coerceIn(0f, 1f) else 0f
+                    val dx = px - (a.x + t * ex); val dy = py - (a.y + t * ey)
+                    if (dx * dx + dy * dy <= pad * pad) return true
+                }
+            }
+            return pos == 4 || neg == 4
+        }
 
         for (layer in layers.asReversed()) {
             if (layer is GroupLayer) continue
@@ -2392,10 +2639,10 @@ object CanvasRenderer {
                         val cy = bounds.centerY()
                         bounds.top = cy - 16f; bounds.bottom = cy + 16f
                     }
-                    val isTightHit = canvasX in (bounds.left - 12f)..(bounds.right + 12f) &&
-                        canvasY in (bounds.top - 12f)..(bounds.bottom + 12f)
+                    val isTightHit = canvasX in (bounds.left - tightPad)..(bounds.right + tightPad) &&
+                        canvasY in (bounds.top - tightPad)..(bounds.bottom + tightPad)
                     if (isTightHit) return layer
-                    bounds.inset(-24f, -24f)
+                    bounds.inset(-outerPad, -outerPad)
                     if (isSmallExpandable) {
                         val extraW = ((minHit - bounds.width()) * 0.5f).coerceAtLeast(0f)
                         val extraH = ((minHit - bounds.height()) * 0.5f).coerceAtLeast(0f)
@@ -2410,6 +2657,25 @@ object CanvasRenderer {
                     }
                     continue
                 }
+            }
+
+            val l3d = layer3dOf(layer)
+            val has3dCamera = layer.rotateX.finiteOr(0f) != 0f ||
+                layer.rotateY.finiteOr(0f) != 0f ||
+                (layer is TextLayer && layer.is3dTextEnabled && (layer.rotate3dX != 0f || layer.rotate3dY != 0f || layer.rotate3dZ != 0f)) ||
+                (l3d?.enabled == true && (l3d.rotateX != 0f || l3d.rotateY != 0f || l3d.rotateZ != 0f))
+
+            if (has3dCamera) {
+                val quad = computeWorldTightCorners(layer, includeTextSelectionPad = layer is TextLayer)
+                if (pointInQuad(canvasX, canvasY, quad, tightPad)) return layer
+                if (pointInQuad(canvasX, canvasY, quad, outerPad)) {
+                    if (isSmallExpandable) {
+                        if (firstExpandedSmallHit == null) firstExpandedSmallHit = layer
+                    } else {
+                        return firstExpandedSmallHit ?: layer
+                    }
+                }
+                continue
             }
 
             val lxPos = layer.x.finiteOr(0f)
@@ -2434,17 +2700,13 @@ object CanvasRenderer {
             val tightT = if (rawTightB - rawTightT < 32f) (rawTightT + rawTightB) * 0.5f - 16f else rawTightT
             val tightB = if (rawTightB - rawTightT < 32f) (rawTightT + rawTightB) * 0.5f + 16f else rawTightB
 
-            val l3d = layer3dOf(layer)
-            val has3dTransform = layer.rotateX.finiteOr(0f) != 0f ||
-                layer.rotateY.finiteOr(0f) != 0f ||
-                l3d?.enabled == true ||
-                (layer is TextLayer && layer.is3dTextEnabled)
+            val has3dTransform = l3d?.enabled == true || (layer is TextLayer && layer.is3dTextEnabled)
 
             if (layer is ImageLayer) {
-                val l = tightL - 24f
-                val r = tightR + 24f
-                val t = tightT - 24f
-                val b = tightB + 24f
+                val l = tightL - outerPad
+                val r = tightR + outerPad
+                val t = tightT - outerPad
+                val b = tightB + outerPad
                 if (localX in l..r && localY in t..b && (has3dTransform || isOpaqueImageHit(layer, localX, localY))) {
                     return firstExpandedSmallHit ?: layer
                 }
@@ -2458,14 +2720,14 @@ object CanvasRenderer {
                 if (l3d?.enabled == true) (l3d.depth * 0.5f + 12f).coerceIn(12f, 48f) else 0f,
                 if (layer is TextLayer && layer.is3dTextEnabled) (layer.depth3d * 0.5f + 12f).coerceIn(12f, 48f) else 0f
             )
-            val isTightHit = localX in (tightL - 12f - mat3dPad)..(tightR + 12f + mat3dPad) &&
-                localY in (tightT - 12f - mat3dPad)..(tightB + 12f + mat3dPad)
+            val isTightHit = localX in (tightL - tightPad - mat3dPad)..(tightR + tightPad + mat3dPad) &&
+                localY in (tightT - tightPad - mat3dPad)..(tightB + tightPad + mat3dPad)
             if (isTightHit) return layer
 
-            var l = tightL - 24f - mat3dPad
-            var r = tightR + 24f + mat3dPad
-            var t = tightT - 24f - mat3dPad
-            var b = tightB + 24f + mat3dPad
+            var l = tightL - outerPad - mat3dPad
+            var r = tightR + outerPad + mat3dPad
+            var t = tightT - outerPad - mat3dPad
+            var b = tightB + outerPad + mat3dPad
             if (isSmallExpandable) {
                 val curW = r - l
                 val curH = b - t
@@ -3902,33 +4164,11 @@ object CanvasRenderer {
             b.build().also { textLayoutCache.put(layoutCacheKey, it) }
         }
         val unscaledHeight = tempLayout.height.toFloat().coerceAtLeast(lineHeight)
-        val scaledContentH = unscaledHeight * vScale
-        val boxH = if (layer.areaHeight > 0f) {
-            layer.areaHeight.coerceAtLeast(lineHeight + layer.paddingV * 2f)
-        } else if (layer.columnCount > 1) {
-            measureTextLayerHeight(layer)
-        } else {
-            val baseH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
-            if (layer.wrapInEnabled) maxOf(layer.width * 0.85f, baseH) else baseH
-        }
+        val vMetrics = computeTextBoxVerticalMetrics(layer, unscaledHeight, fillPaint)
+        val boxH = vMetrics.boxH
         val hh = boxH / 2f
-        val availTop = -boxH / 2f + layer.paddingV + layer.spaceBefore
-        val availBot = boxH / 2f - layer.paddingV - layer.spaceAfter
-        val scriptShift = when {
-            layer.isSuperscript -> -layer.fontSize * 0.32f
-            layer.isSubscript -> layer.fontSize * 0.16f
-            else -> 0f
-        }
-        val contentTopY = if (layer.areaHeight > 0f || layer.wrapInEnabled || layer.columnCount > 1) {
-            availTop - layer.baselineShift + scriptShift
-        } else {
-            when (layer.verticalAlignment) {
-                TextVerticalAlign.TOP, TextVerticalAlign.JUSTIFY_TOP, TextVerticalAlign.JUSTIFY_ALL -> availTop
-                TextVerticalAlign.MIDDLE, TextVerticalAlign.JUSTIFY_CENTER -> (availTop + availBot - scaledContentH) / 2f
-                TextVerticalAlign.BOTTOM, TextVerticalAlign.JUSTIFY_BOTTOM -> availBot - scaledContentH
-            } - layer.baselineShift + scriptShift
-        }
-        val totalHeight = scaledContentH
+        val contentTopY = vMetrics.contentTopY
+        val totalHeight = vMetrics.totalHeight
         val maxLineW = (0 until tempLayout.lineCount).maxOfOrNull { tempLayout.getLineWidth(it) }?.coerceAtLeast(12f) ?: 12f
 
         // Optional tight text background box
@@ -3971,9 +4211,11 @@ object CanvasRenderer {
                 layer.texturePath,
                 layer.textureScale,
                 availW.toFloat(),
-                totalHeight,
+                unscaledHeight,
                 layer.textureMaintainRatio,
-                centered = false
+                centered = false,
+                layerScaleX = layer.scaleX,
+                layerScaleY = layer.scaleY
             )
         } else null
         if (mat3dCfg == null) {

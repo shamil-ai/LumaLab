@@ -596,6 +596,7 @@ fun ColorOrGradientSelector(
     textDirection: TextDirection = TextDirection.Content,
     fontFamily: FontFamily = FontFamily.Default,
     spanFontFamilies: List<Triple<Int, Int, FontFamily>> = emptyList(),
+    canvasSoftWrapBreaks: List<Int> = emptyList(),
     onSelectionRangeChange: ((Int, Int) -> Unit)? = null,
     onResetSpans: (() -> Unit)? = null,
     onRequestEyedropperBitmap: (() -> Bitmap?)? = null,
@@ -833,7 +834,8 @@ fun ColorOrGradientSelector(
                     spanFontFamilies = spanFontFamilies,
                     textAlign = textAlign,
                     textDirection = textDirection,
-                    maxPreviewHeight = 128.dp,
+                    canvasSoftWrapBreaks = canvasSoftWrapBreaks,
+                    maxPreviewHeight = 84.dp,
                     onRangeChange = onSelectionRangeChange
                 )
             }
@@ -1053,6 +1055,53 @@ private fun mapPositionToOffset(layout: TextLayoutResult, posInText: Offset, max
  * vertical scrolling for long paragraphs, word-tap selection, and Malayalam/Indic/Arabic
  * grapheme-cluster-safe Start/End teardrop handles anchored via TextLayoutResult.getCursorRect().
  */
+private data class PreviewDisplayLineMap(
+    val displayText: String,
+    val origToDisplay: IntArray,
+    val displayToOrig: IntArray
+)
+
+private fun buildPreviewDisplayLineMap(origText: String, softWrapBreaks: List<Int>): PreviewDisplayLineMap {
+    val n = origText.length
+    if (softWrapBreaks.isEmpty()) {
+        val identity = IntArray(n + 1) { it }
+        return PreviewDisplayLineMap(origText, identity, identity)
+    }
+    val breakSet = HashSet<Int>(softWrapBreaks.size)
+    for (b in softWrapBreaks) {
+        if (b in 1 until n && origText[b - 1] != '\n') {
+            breakSet.add(b)
+        }
+    }
+    if (breakSet.isEmpty()) {
+        val identity = IntArray(n + 1) { it }
+        return PreviewDisplayLineMap(origText, identity, identity)
+    }
+    val sb = StringBuilder(n + breakSet.size)
+    val origToDisp = IntArray(n + 1)
+    val dispToOrig = ArrayList<Int>(n + breakSet.size + 1)
+    for (i in 0..n) {
+        if (i in breakSet) {
+            if (origText[i - 1] == ' ' && sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+                sb.setCharAt(sb.length - 1, '\n')
+            } else {
+                dispToOrig.add(i)
+                sb.append('\n')
+            }
+        }
+        origToDisp[i] = sb.length
+        dispToOrig.add(i)
+        if (i < n) {
+            sb.append(origText[i])
+        }
+    }
+    return PreviewDisplayLineMap(
+        displayText = sb.toString(),
+        origToDisplay = origToDisp,
+        displayToOrig = dispToOrig.toIntArray()
+    )
+}
+
 @Composable
 fun MultiLineTextRangeSelector(
     text: String,
@@ -1063,7 +1112,8 @@ fun MultiLineTextRangeSelector(
     spanFontFamilies: List<Triple<Int, Int, FontFamily>> = emptyList(),
     textAlign: TextAlign = TextAlign.Start,
     textDirection: TextDirection = TextDirection.Content,
-    maxPreviewHeight: Dp = 128.dp,
+    canvasSoftWrapBreaks: List<Int> = emptyList(),
+    maxPreviewHeight: Dp = 88.dp,
     onRangeChange: (Int, Int) -> Unit
 ) {
     val rawText = remember(text) { text.ifEmpty { " " } }
@@ -1072,6 +1122,13 @@ fun MultiLineTextRangeSelector(
     val (safeS, safeE) = remember(rawText, graphemeBounds, startIndex, endIndex) {
         clampGraphemeRange(graphemeBounds, startIndex, endIndex, maxIdx)
     }
+    val lineMap = remember(rawText, canvasSoftWrapBreaks) {
+        buildPreviewDisplayLineMap(rawText, canvasSoftWrapBreaks)
+    }
+    val displayText = lineMap.displayText
+    val dispMaxIdx = displayText.length
+    val dispS = lineMap.origToDisplay[safeS.coerceIn(0, maxIdx)].coerceIn(0, dispMaxIdx)
+    val dispE = lineMap.origToDisplay[safeE.coerceIn(0, maxIdx)].coerceIn(dispS, dispMaxIdx)
 
     val resolvedStyle = remember(fontSize, fontFamily, textAlign, textDirection) {
         TextStyle(
@@ -1084,21 +1141,21 @@ fun MultiLineTextRangeSelector(
         )
     }
 
-    val annotatedSel = remember(rawText, safeS, safeE, spanFontFamilies) {
+    val annotatedSel = remember(displayText, dispS, dispE, spanFontFamilies, lineMap) {
         buildAnnotatedString {
-            append(rawText)
-            if (safeS > 0) {
-                addStyle(SpanStyle(color = Color(0xFF9E9E9E)), 0, safeS)
+            append(displayText)
+            if (dispS > 0) {
+                addStyle(SpanStyle(color = Color(0xFF9E9E9E)), 0, dispS)
             }
-            if (safeS < safeE) {
-                addStyle(SpanStyle(color = Color.White, background = Color(0x735B9BFF)), safeS, safeE)
+            if (dispS < dispE) {
+                addStyle(SpanStyle(color = Color.White, background = Color(0x735B9BFF)), dispS, dispE)
             }
-            if (safeE < rawText.length) {
-                addStyle(SpanStyle(color = Color(0xFF9E9E9E)), safeE, rawText.length)
+            if (dispE < displayText.length) {
+                addStyle(SpanStyle(color = Color(0xFF9E9E9E)), dispE, displayText.length)
             }
             for ((s0, e0, ff) in spanFontFamilies) {
-                val cs = s0.coerceIn(0, rawText.length)
-                val ce = e0.coerceIn(0, rawText.length)
+                val cs = lineMap.origToDisplay[s0.coerceIn(0, maxIdx)].coerceIn(0, dispMaxIdx)
+                val ce = lineMap.origToDisplay[e0.coerceIn(0, maxIdx)].coerceIn(0, dispMaxIdx)
                 if (cs < ce) {
                     addStyle(SpanStyle(fontFamily = ff), cs, ce)
                 }
@@ -1107,11 +1164,15 @@ fun MultiLineTextRangeSelector(
     }
 
     val scrollState = rememberScrollState()
-    var layoutResult by remember(rawText) { mutableStateOf<TextLayoutResult?>(null) }
+    var layoutResult by remember(displayText) { mutableStateOf<TextLayoutResult?>(null) }
     var viewportHeightPx by remember { mutableFloatStateOf(0f) }
     var contentWidthPx by remember { mutableFloatStateOf(1f) }
     var draggingHandle by remember { mutableIntStateOf(-1) } // 0=start, 1=end
     var autoScrollDir by remember { mutableIntStateOf(0) } // -1=up, 1=down
+    var autoScrollSpeedPx by remember { mutableFloatStateOf(8f) }
+    var dragViewportY by remember { mutableFloatStateOf(0f) }
+    var dragPointerX by remember { mutableFloatStateOf(0f) }
+    var dragGrabOff by remember { mutableStateOf(Offset.Zero) }
 
     val curStart by rememberUpdatedState(safeS)
     val curEnd by rememberUpdatedState(safeE)
@@ -1119,6 +1180,7 @@ fun MultiLineTextRangeSelector(
     val curViewportH by rememberUpdatedState(viewportHeightPx)
     val curContentW by rememberUpdatedState(contentWidthPx)
     val curOnRangeChange by rememberUpdatedState(onRangeChange)
+    val curLineMap by rememberUpdatedState(lineMap)
 
     val density = LocalDensity.current
     val hPadDp = 14.dp
@@ -1134,7 +1196,24 @@ fun MultiLineTextRangeSelector(
     LaunchedEffect(draggingHandle, autoScrollDir) {
         if (draggingHandle != -1 && autoScrollDir != 0) {
             while (true) {
-                scrollState.scrollBy(autoScrollDir * 12f)
+                val scrolled = scrollState.scrollBy(autoScrollDir * autoScrollSpeedPx)
+                val layout = curLayout
+                if (layout != null && kotlin.math.abs(scrolled) > 0.05f) {
+                    val lm = curLineMap
+                    val targetContentY = (dragViewportY + scrollState.value).coerceIn(0f, layout.size.height.toFloat() + topPadPx)
+                    val targetTextPos = Offset(dragPointerX, targetContentY) + dragGrabOff - Offset(hPadPx, topPadPx)
+                    val rawDispOff = mapPositionToOffset(layout, targetTextPos, lm.displayText.length)
+                    val rawOrigOff = lm.displayToOrig[rawDispOff.coerceIn(0, lm.displayToOrig.lastIndex)]
+                    if (draggingHandle == 0) {
+                        val maxStart = stepBoundaryBackward(graphemeBounds, curEnd)
+                        val snapped = snapOffsetToBoundary(graphemeBounds, rawOrigOff).coerceIn(0, maxStart)
+                        if (snapped != curStart) curOnRangeChange(snapped, curEnd)
+                    } else {
+                        val minEnd = stepBoundaryForward(graphemeBounds, curStart)
+                        val snapped = snapOffsetToBoundary(graphemeBounds, rawOrigOff).coerceIn(minEnd, maxIdx)
+                        if (snapped != curEnd) curOnRangeChange(curStart, snapped)
+                    }
+                }
                 kotlinx.coroutines.delay(16L)
             }
         }
@@ -1143,7 +1222,7 @@ fun MultiLineTextRangeSelector(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp, max = maxPreviewHeight)
+            .height(maxPreviewHeight)
             .clip(RoundedCornerShape(6.dp))
             .background(Color(0xFF0A0A0A))
             .border(1.dp, Color(0xFF262626), RoundedCornerShape(6.dp))
@@ -1154,17 +1233,20 @@ fun MultiLineTextRangeSelector(
             modifier = Modifier
                 .fillMaxWidth()
                 .onSizeChanged { contentWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                .pointerInput(rawText, graphemeBounds) {
+                .pointerInput(displayText, graphemeBounds) {
                     val touchSlop = viewConfiguration.touchSlop
                     val bulbHitRadius = 26.dp.toPx()
                     val tipHitRadius = 22.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val layout = curLayout?.takeIf { it.layoutInput.text.text == rawText }
+                        val layout = curLayout?.takeIf { it.layoutInput.text.text == displayText }
                         if (layout == null) return@awaitEachGesture
+                        val lm = curLineMap
+                        val dS = lm.origToDisplay[curStart.coerceIn(0, maxIdx)].coerceIn(0, lm.displayText.length)
+                        val dE = lm.origToDisplay[curEnd.coerceIn(0, maxIdx)].coerceIn(dS, lm.displayText.length)
 
-                        val sRect = safeCursorRect(layout, curStart)
-                        val eRect = safeCursorRect(layout, curEnd)
+                        val sRect = safeCursorRect(layout, dS)
+                        val eRect = safeCursorRect(layout, dE)
                         val sTipX = (hPadPx + sRect.left).coerceIn(clampMarginPx, (curContentW - clampMarginPx).coerceAtLeast(clampMarginPx))
                         val sTipY = topPadPx + sRect.bottom
                         val eTipX = (hPadPx + eRect.left).coerceIn(clampMarginPx, (curContentW - clampMarginPx).coerceAtLeast(clampMarginPx))
@@ -1183,7 +1265,6 @@ fun MultiLineTextRangeSelector(
                             distE <= bulbHitRadius -> 1
                             else -> -1
                         }
-                        val tappedOnBulb = distSBulb <= bulbHitRadius || distEBulb <= bulbHitRadius
                         val grabOffset = if (candidateHandle == 0) {
                             Offset(sTipX - down.position.x, (topPadPx + (sRect.top + sRect.bottom) * 0.5f) - down.position.y)
                         } else if (candidateHandle == 1) {
@@ -1191,6 +1272,7 @@ fun MultiLineTextRangeSelector(
                         } else {
                             Offset.Zero
                         }
+                        val tappedOnBulb = distSBulb <= bulbHitRadius || distEBulb <= bulbHitRadius
 
                         var maxDist = 0f
                         var lastPos = down.position
@@ -1218,28 +1300,43 @@ fun MultiLineTextRangeSelector(
                                 draggingHandle = candidateHandle
                                 change.consume()
 
+                                val vpY = change.position.y - scrollState.value
+                                dragPointerX = change.position.x
+                                dragViewportY = vpY
+                                dragGrabOff = grabOffset
+
                                 val targetTextPos = change.position + grabOffset - Offset(hPadPx, topPadPx)
-                                val rawOff = mapPositionToOffset(layout, targetTextPos, maxIdx)
+                                val rawDispOff = mapPositionToOffset(layout, targetTextPos, lm.displayText.length)
+                                val rawOrigOff = lm.displayToOrig[rawDispOff.coerceIn(0, lm.displayToOrig.lastIndex)]
                                 if (candidateHandle == 0) {
                                     val maxStart = stepBoundaryBackward(graphemeBounds, curEnd)
-                                    val snapped = snapOffsetToBoundary(graphemeBounds, rawOff).coerceIn(0, maxStart)
+                                    val snapped = snapOffsetToBoundary(graphemeBounds, rawOrigOff).coerceIn(0, maxStart)
                                     if (snapped != curStart) {
                                         curOnRangeChange(snapped, curEnd)
                                     }
                                 } else {
                                     val minEnd = stepBoundaryForward(graphemeBounds, curStart)
-                                    val snapped = snapOffsetToBoundary(graphemeBounds, rawOff).coerceIn(minEnd, maxIdx)
+                                    val snapped = snapOffsetToBoundary(graphemeBounds, rawOrigOff).coerceIn(minEnd, maxIdx)
                                     if (snapped != curEnd) {
                                         curOnRangeChange(curStart, snapped)
                                     }
                                 }
 
-                                val vpY = change.position.y - scrollState.value
-                                val edgeMargin = 18.dp.toPx()
-                                autoScrollDir = when {
-                                    vpY < edgeMargin && scrollState.value > 0 -> -1
-                                    curViewportH > 0f && vpY > curViewportH - edgeMargin && scrollState.value < scrollState.maxValue -> 1
-                                    else -> 0
+                                val edgeMargin = 20.dp.toPx()
+                                when {
+                                    vpY < edgeMargin && scrollState.value > 0 -> {
+                                        autoScrollDir = -1
+                                        val over = (edgeMargin - vpY).coerceAtLeast(1f)
+                                        autoScrollSpeedPx = ((over / edgeMargin) * 10f).coerceIn(4f, 15f)
+                                    }
+                                    curViewportH > 0f && vpY > curViewportH - edgeMargin && scrollState.value < scrollState.maxValue -> {
+                                        autoScrollDir = 1
+                                        val over = (vpY - (curViewportH - edgeMargin)).coerceAtLeast(1f)
+                                        autoScrollSpeedPx = ((over / edgeMargin) * 10f).coerceIn(4f, 15f)
+                                    }
+                                    else -> {
+                                        autoScrollDir = 0
+                                    }
                                 }
                             }
                         }
@@ -1249,8 +1346,9 @@ fun MultiLineTextRangeSelector(
 
                         if (!dragActive && !tappedOnBulb && maxDist < touchSlop && (lastUptime - down.uptimeMillis) < 450L) {
                             val tapInText = lastPos - Offset(hPadPx, topPadPx)
-                            val tapOff = mapPositionToOffset(layout, tapInText, maxIdx)
-                            val (ws, we) = findWordRangeAt(rawText, graphemeBounds, tapOff)
+                            val tapDispOff = mapPositionToOffset(layout, tapInText, lm.displayText.length)
+                            val tapOrigOff = lm.displayToOrig[tapDispOff.coerceIn(0, lm.displayToOrig.lastIndex)]
+                            val (ws, we) = findWordRangeAt(rawText, graphemeBounds, tapOrigOff)
                             curOnRangeChange(ws, we)
                         }
                     }
@@ -1269,9 +1367,9 @@ fun MultiLineTextRangeSelector(
             )
 
             Canvas(modifier = Modifier.matchParentSize()) {
-                val layout = layoutResult?.takeIf { it.layoutInput.text.text == rawText } ?: return@Canvas
-                val sRect = safeCursorRect(layout, safeS)
-                val eRect = safeCursorRect(layout, safeE)
+                val layout = layoutResult?.takeIf { it.layoutInput.text.text == displayText } ?: return@Canvas
+                val sRect = safeCursorRect(layout, dispS)
+                val eRect = safeCursorRect(layout, dispE)
 
                 fun drawHandle(rect: androidx.compose.ui.geometry.Rect, leanSign: Float) {
                     val rawX = hPadPx + rect.left

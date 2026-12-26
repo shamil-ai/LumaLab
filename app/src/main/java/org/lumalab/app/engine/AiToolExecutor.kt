@@ -653,6 +653,18 @@ object AiToolExecutor {
         context: Context? = null,
         pinnedFontKey: String? = null
     ): String {
+        if (context != null) {
+            return FontManager.matchSmartPosterFont(
+                context = context,
+                installedFonts = installedFonts,
+                text = text,
+                fontHint = fontHint,
+                isBold = bold,
+                isItalic = false,
+                weightHint = if (bold) 700 else 400,
+                pinnedFontKey = pinnedFontKey
+            )
+        }
         val hasMalayalam = text.any { it in '\u0D00'..'\u0D7F' }
         val hasArabic = text.any { it in '\u0600'..'\u06FF' }
         val hasHindi = text.any { it in '\u0900'..'\u097F' }

@@ -549,11 +549,13 @@ sealed interface AiDesignAction {
         val gradientHexEnd: String? = null,
         val strokeHex: String? = null,
         val strokeWidth: Float = 0f,
-        val shadowHex: String = "#AA000000"
+        val shadowHex: String = "#AA000000",
+        val weightHint: Int = if (isBold) 700 else 400
     ) : AiDesignAction
     data class AddShape(
         val shapeType: String, val xNorm: Float, val yNorm: Float, val widthNorm: Float, val heightNorm: Float,
-        val hexColor: String, val cornerRadius: Float = 0f, val opacity: Float = 1f, val rotation: Float = 0f
+        val hexColor: String, val cornerRadius: Float = 0f, val opacity: Float = 1f, val rotation: Float = 0f,
+        val gradientHexEnd: String? = null, val gradientAngle: Float = 90f
     ) : AiDesignAction
     data class UpdateSelectedText(
         val targetName: String? = null, val text: String? = null, val hexColor: String? = null,
@@ -1051,6 +1053,18 @@ object AiStudioEngine {
         return steps
     }
 
+    fun hasVisionCloudKey(context: Context, config: AiConfig): Boolean {
+        if (config.provider == AiProvider.LOCAL || config.provider == AiProvider.POLLINATIONS) return false
+        if (config.provider != AiProvider.AUTO) {
+            return config.apiKey.isNotBlank() || loadConfigForProvider(context, config.provider, config.billingMode).apiKey.isNotBlank()
+        }
+        val visionProviders = listOf(AiProvider.GEMINI, AiProvider.OPENAI, AiProvider.CLAUDE, AiProvider.OPENROUTER, AiProvider.GROQ)
+        return visionProviders.any { p ->
+            AiRouter.isProviderAllowedInMode(p, p.defaultModel, config.billingMode) &&
+                loadConfigForProvider(context, p, config.billingMode).apiKey.isNotBlank()
+        }
+    }
+
     private fun buildExecutionPlan(context: Context, primary: AiConfig): List<FallbackStep> {
         val plan = ArrayList<FallbackStep>()
         val seen = HashSet<String>()
@@ -1287,28 +1301,44 @@ Respond ONLY with valid JSON (no markdown fences):
 If a reference poster image is attached and user asks to match its alignment/layout onto the current design, use update_selected_transform & update_selected_text with targetName for each existing layer to reposition and restyle them accurately.
 """.trimIndent()
 
-    private fun buildFullEditableSystemPrompt(canvasW: Int, canvasH: Int): String = """
+    private fun buildFullEditableSystemPrompt(
+        canvasW: Int,
+        canvasH: Int,
+        shortlist: FontManager.InstalledFontShortlist? = null
+    ): String {
+        val fontCatalogHint = if (shortlist != null) {
+            """
+INSTALLED FONTS (pick the closest matching fontStyle/name from these real installed fonts — NEVER assign English/decorative fonts to Malayalam/Arabic):
+- Malayalam Unicode: ${shortlist.malayalamUnicode.joinToString(", ").ifBlank { "NotoSansMalayalam" }}
+- English: ${shortlist.english.joinToString(", ").ifBlank { "Poppins, Montserrat, Inter, Roboto" }}
+- Arabic/Urdu: ${shortlist.arabic.joinToString(", ").ifBlank { "Amiri, Cairo" }}
+- Hindi: ${shortlist.hindi.joinToString(", ").ifBlank { "NotoSansDevanagari" }}
+"""
+        } else ""
+        return """
 You are LumaLab Pro Poster Reverse-Engineering Vision AI (Canva + Photoshop Layer Decomposer).
 Target Canvas: ${canvasW}x${canvasH} px. ALL coordinates x, y, w, h are normalized 0.0..1.0 where (x, y) is the CENTER of each layer and (w, h) is its exact width & height!
-
-Your job: Decompose the attached poster image into 100% SEPARATE, SELECTABLE, EDITABLE LAYERS ordered strictly BOTTOM-TO-TOP:
+$fontCatalogHint
+Your job: Decompose the attached poster image into 100% SEPARATE, SELECTABLE, EDITABLE LAYERS ordered strictly BOTTOM-TO-TOP so NOTHING remains baked into the background:
 1. {"type": "clear_canvas"}
 2. {"type": "extract_poster_bg", "fallbackColor": "#HEX_DOMINANT_BG", "useGeminiClean": true}
-   (Creates a fully selectable, editable clean background layer with all text, boxes & foreground subject removed!)
-3. Every square, rectangle, rounded card, banner, ribbon, badge, circle, or color strip behind text or photos:
-   {"type": "add_shape", "shape": "RECTANGLE|ROUNDED_RECT|CIRCLE|TRIANGLE|STAR|HEART|ARCH|SHIELD", "x": 0.5, "y": 0.5, "w": 0.85, "h": 0.16, "color": "#HEX", "cornerRadius": 24, "opacity": 1.0, "rotation": 0}
-4. Every person, portrait, product, logo, or distinct photo object that the user should be able to move/resize independently:
-   {"type": "extract_poster_region", "name": "Subject / Portrait / Logo", "x": 0.28, "y": 0.65, "w": 0.48, "h": 0.56, "removeBg": true}
-   (Set removeBg=true for people/products/cutouts; set removeBg=false for rectangular embedded photos!)
-5. EVERY SINGLE TEXT BLOCK in the poster (preserve EXACT Malayalam, English, Arabic, Hindi, or Tamil Unicode text verbatim — NEVER translate or skip lines!):
-   {"type": "add_text", "text": "exact text here", "x": 0.65, "y": 0.25, "w": 0.55, "fontSize": 56, "color": "#HEX", "gradientEnd": "#OPTIONAL_HEX", "bold": true, "italic": false, "fontStyle": "sans-bold|serif|script|condensed|malayalam|arabic", "align": "LEFT|CENTER|RIGHT", "lineSpacing": 1.15, "letterSpacing": 0.0, "rotation": 0.0, "strokeColor": "#OPTIONAL", "strokeWidth": 0, "shadow": true, "shadowColor": "#AA000000"}
+   (Creates a standalone editable/removable clean base background layer with ALL text, boxes, badges, icons & foreground subjects cleanly erased!)
+3. Every square, rectangle, rounded card, banner, ribbon, badge, pill, circle, divider, or color strip behind text or photos:
+   {"type": "add_shape", "shape": "RECTANGLE|ROUNDED_RECT|CIRCLE|TRIANGLE|STAR|HEART|ARCH|SHIELD", "x": 0.5, "y": 0.5, "w": 0.85, "h": 0.16, "color": "#HEX", "gradientEnd": "#OPTIONAL_HEX", "gradientAngle": 90, "cornerRadius": 24, "opacity": 1.0, "rotation": 0}
+4. Every person, portrait, product, logo, icon, illustration, or distinct photo object that should be independently movable/deletable:
+   {"type": "extract_poster_region", "name": "Subject / Icon / Logo", "x": 0.28, "y": 0.65, "w": 0.48, "h": 0.56, "removeBg": true}
+   (Set removeBg=true for people/products/icons/illustrations/logos; set removeBg=false for rectangular embedded photos!)
+5. EVERY SINGLE TEXT BLOCK in the poster (preserve EXACT Malayalam, English, Arabic, Urdu, Hindi, or Tamil Unicode text verbatim with exact line breaks `\n` — NEVER translate or skip lines!):
+   {"type": "add_text", "text": "exact text here", "x": 0.65, "y": 0.25, "w": 0.55, "fontSize": 56, "color": "#HEX", "gradientEnd": "#OPTIONAL_HEX", "bold": true, "italic": false, "fontWeight": 700, "fontStyle": "exact installed font name or sans-serif|serif|display|condensed|script|malayalam|arabic", "align": "LEFT|CENTER|RIGHT", "lineSpacing": 1.15, "letterSpacing": 0.0, "rotation": 0.0, "strokeColor": "#OPTIONAL", "strokeWidth": 0, "shadow": true, "shadowColor": "#AA000000"}
 
 CRITICAL RULES:
-- Measure every x, y, w, h carefully from the image so every shape, subject cutout, and text lands in its EXACT original spot!
-- Sample exact fill colors (and gradientEnd if text uses a gradient), stroke outline, italic slant, rotation angle, and shadow!
+- Measure every x, y, w, h carefully from the image so every shape, graphic element, subject cutout, and text lands in its EXACT original spot!
+- Sample exact fill colors (and gradientEnd if text or shape uses a gradient), stroke outline, italic slant, rotation angle, letterSpacing, line breaks, and shadow!
+- Match fontStyle & fontWeight accurately (300=light, 400=regular, 500=medium, 700=bold, 900=black; sans-serif vs serif vs condensed vs script vs display).
 - Estimate fontSize proportional to canvas height (${canvasH}px): large headline ~80-130, subheading ~48-72, body ~30-46.
 - Respond ONLY with valid JSON: {"stepSummary": "Full Editable Layers Ready", "message": "Short helpful reply in user's language listing extracted layers", "actions": [...]}
 """.trimIndent()
+    }
 
     suspend fun runDesignCommand(
         context: Context,
@@ -1360,7 +1390,8 @@ CRITICAL RULES:
         }
 
         val sysPrompt = if (isFullEditable && attachedImage != null) {
-            buildFullEditableSystemPrompt(canvasW, canvasH)
+            val shortlist = runCatching { FontManager.buildAiInstalledFontShortlist(context, emptyList()) }.getOrNull()
+            buildFullEditableSystemPrompt(canvasW, canvasH, shortlist)
         } else {
             buildSystemPrompt(canvasW, canvasH, sceneSummary)
         }
@@ -2784,6 +2815,8 @@ CRITICAL RULES:
                     val rotRaw = a.optDouble("rotation", 0.0).toFloat()
                     val letSpRaw = a.optDouble("letterSpacing", 0.0).toFloat()
                     val stWRaw = a.optDouble("strokeWidth", 0.0).toFloat()
+                    val isBoldVal = a.optBoolean("bold", true)
+                    val wRaw = a.optInt("fontWeight", if (isBoldVal) 700 else 400).coerceIn(100, 950)
                     actions.add(
                         AiDesignAction.AddText(
                             text = a.optString("text", "Text"),
@@ -2792,7 +2825,7 @@ CRITICAL RULES:
                             widthNorm = a.optDouble("w", 0.8).toFloat().takeIf { it.isFinite() } ?: 0.8f,
                             fontSize = a.optDouble("fontSize", 72.0).toFloat().takeIf { it.isFinite() } ?: 72f,
                             hexColor = a.optString("color", "#FFFFFF"),
-                            isBold = a.optBoolean("bold", true),
+                            isBold = isBoldVal || wRaw >= 600,
                             alignment = a.optString("align", "CENTER"),
                             lineSpacing = a.optDouble("lineSpacing", 1.15).toFloat().takeIf { it.isFinite() } ?: 1.15f,
                             shadowEnabled = a.optBoolean("shadow", false),
@@ -2803,7 +2836,8 @@ CRITICAL RULES:
                             gradientHexEnd = a.optString("gradientEnd", "").takeIf { it.startsWith("#") },
                             strokeHex = a.optString("strokeColor", "").takeIf { it.startsWith("#") },
                             strokeWidth = if (stWRaw.isFinite()) stWRaw.coerceIn(0f, 36f) else 0f,
-                            shadowHex = a.optString("shadowColor", "#AA000000").ifBlank { "#AA000000" }
+                            shadowHex = a.optString("shadowColor", "#AA000000").ifBlank { "#AA000000" },
+                            weightHint = wRaw
                         )
                     )
                 }
@@ -2813,7 +2847,9 @@ CRITICAL RULES:
                         yNorm = a.optDouble("y", 0.5).toFloat(), widthNorm = a.optDouble("w", 0.5).toFloat(),
                         heightNorm = a.optDouble("h", 0.25).toFloat(), hexColor = a.optString("color", "#2680EB"),
                         cornerRadius = a.optDouble("cornerRadius", 0.0).toFloat(),
-                        opacity = a.optDouble("opacity", 1.0).toFloat(), rotation = a.optDouble("rotation", 0.0).toFloat()
+                        opacity = a.optDouble("opacity", 1.0).toFloat(), rotation = a.optDouble("rotation", 0.0).toFloat(),
+                        gradientHexEnd = a.optString("gradientEnd", "").takeIf { it.startsWith("#") },
+                        gradientAngle = a.optDouble("gradientAngle", 90.0).toFloat().takeIf { it.isFinite() } ?: 90f
                     )
                 )
                 "update_selected_text" -> actions.add(

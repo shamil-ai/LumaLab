@@ -1128,6 +1128,15 @@ fun LumaLabScreen(
             TextDirectionMode.RTL -> TextDirection.Rtl
             TextDirectionMode.AUTO -> TextDirection.Content
         }
+        val previewSoftWrapBreaksNow = remember(
+            selText?.text, selText?.width, selText?.fontSize, selText?.fontKey,
+            selText?.fontWeight, selText?.isBold, selText?.isItalic, selText?.letterSpacing,
+            selText?.horizontalScale, selText?.lineSpacing, selText?.allCaps, selText?.hyphenate,
+            selText?.paddingH, selText?.indentLeft, selText?.indentRight, selText?.columnCount,
+            selText?.fontSpans, selText?.alignment, selText?.textDirection
+        ) {
+            selText?.let { CanvasRenderer.getCanvasSoftWrapBreaks(it).toList() } ?: emptyList()
+        }
         FontPickerDialog(
             bundledFonts = ui.bundledFonts,
             userCustomFonts = ui.userCustomFonts,
@@ -1137,6 +1146,7 @@ fun LumaLabScreen(
             sampleText = sampleTextNow,
             previewTextAlign = previewAlignNow,
             previewTextDirection = previewDirNow,
+            previewSoftWrapBreaks = previewSoftWrapBreaksNow,
             isScanningFonts = ui.isScanningFonts,
             scannedFontCount = ui.scannedFontCount,
             hasAllFilesAccess = ui.hasAllFilesAccessForFonts,
@@ -2138,6 +2148,9 @@ private fun LumaCanvasWorkspaceHost(
     val onZoomPercentChangedCb = remember(vm) { { p: Int -> vm.updateZoomPercent(p) } }
     val onSelectLayerCb = remember(vm) { { id: String? -> vm.selectLayer(id) } }
     val onEditTextLayerCb = remember(vm) { { id: String -> vm.openTextEditor(id) } }
+    val onEditLayerPrimaryCb = remember(vm) { { id: String -> vm.openPrimaryEditForLayer(id) } }
+    val onCopyLayerCb = remember(vm) { { id: String -> vm.duplicateLayer(id) } }
+    val onDeleteLayerCb = remember(vm) { { id: String -> vm.deleteLayer(id) } }
     val onEditShapeOrVectorAsPenToolCb = remember(vm) { { id: String -> vm.convertLayerToBezierPenTool(id) } }
     val onBeginGestureCb = remember(vm) { { vm.beginGestureBatch() } }
     val onEndGestureCb = remember(vm) { { vm.endGestureBatch() } }
@@ -2221,6 +2234,9 @@ private fun LumaCanvasWorkspaceHost(
         resetZoomTrigger = ui.resetZoomTrigger,
         onSelectLayer = onSelectLayerCb,
         onEditTextLayer = onEditTextLayerCb,
+        onEditLayerPrimary = onEditLayerPrimaryCb,
+        onCopyLayer = onCopyLayerCb,
+        onDeleteLayer = onDeleteLayerCb,
         onEditShapeOrVectorAsPenTool = onEditShapeOrVectorAsPenToolCb,
         onBeginGesture = onBeginGestureCb,
         onEndGesture = onEndGestureCb,

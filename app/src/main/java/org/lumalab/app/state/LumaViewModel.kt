@@ -1942,6 +1942,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _ui.update { it.copy(showTextInputDialog = true, editingTextLayerId = layerId) }
     }
 
+    fun openPrimaryEditForLayer(layerId: String) {
+        val layer = _project.value.layers.firstOrNull { it.id == layerId } ?: return
+        selectLayer(layerId)
+        when (layer) {
+            is TextLayer -> openTextEditor(layer.id)
+            is ShapeLayer -> if (layer.inShapeText.enabled) openTextEditor(layer.id) else openToolForLayer(layer.id, ToolKey.SHAPE_PICKER)
+            is BezierLayer -> if (layer.textOnPathEnabled || layer.inShapeText.enabled) openTextEditor(layer.id) else openToolForLayer(layer.id, ToolKey.BEZIER_EDITOR)
+            is ArrowLayer -> openToolForLayer(layer.id, ToolKey.ARROW_EDITOR)
+            is VectorLayer -> openToolForLayer(layer.id, ToolKey.LAYER_COLOR)
+            is DrawingLayer -> enterDrawMode()
+            is ImageLayer -> openToolForLayer(layer.id, ToolKey.LAYER_ADJUST)
+            is GroupLayer -> openToolForLayer(layer.id, ToolKey.LAYER_POSITION)
+        }
+    }
+
     fun closeTextEditor() {
         _ui.update { it.copy(showTextInputDialog = false, editingTextLayerId = null) }
     }
@@ -6416,6 +6431,23 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 return
             }
+            if (intent == AiUniversalIntent.DECOMPOSE_EDITABLE &&
+                config.provider != AiProvider.LOCAL &&
+                config.provider != AiProvider.POLLINATIONS &&
+                GitHubAutoUpdater.isNetworkAvailable(ctx) &&
+                AiStudioEngine.hasVisionCloudKey(ctx, config) &&
+                (attachments.any { !it.bitmap.isRecycled } || stSnapshot.layers.any { it is ImageLayer } || stSnapshot.background is CanvasBackground.Image)
+            ) {
+                val attachedBmp = attachments.firstOrNull { !it.bitmap.isRecycled }?.bitmap
+                runAiDesignCommand(
+                    prompt = cleanPrompt.ifBlank { "Convert attached poster into 100% editable separate layers" },
+                    config = config,
+                    attachedImage = attachedBmp,
+                    fromSelectedLayer = stSnapshot.selectedLayer is ImageLayer,
+                    appendUserBubble = false
+                )
+                return
+            }
 
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
@@ -6631,7 +6663,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             return@launch
                         }
 
-                        _ui.update { it.copy(aiStatusMessage = "Decomposing image into editable layers offline...") }
+                        _ui.update { it.copy(aiStatusMessage = "Decomposing poster into full editable layers...") }
                         var targetW = st.canvasWidth
                         var targetH = st.canvasHeight
                         if (decomposeTargetLayer == null && attachedBmp != null && srcBmp.width > 0 && srcBmp.height > 0) {
@@ -6677,6 +6709,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                         val subjPath = data.subjectCutout?.let { sb ->
                             withContext(Dispatchers.IO) { BitmapUtils.saveBitmapAsProjectAsset(ctx, sb) }
                         }
+                        val savedGraphics = withContext(Dispatchers.IO) {
+                            data.graphicElements.mapNotNull { g ->
+                                val gp = BitmapUtils.saveBitmapAsProjectAsset(ctx, g.bitmap)
+                                if (!g.bitmap.isRecycled) g.bitmap.recycle()
+                                if (gp != null) Triple(g.name, gp, g.rectNorm) else null
+                            }
+                        }
                         val previewThumbDecomp = scaleAiBitmap(data.cleanBackground, 360)
                         if (!data.cleanBackground.isRecycled) data.cleanBackground.recycle()
                         data.subjectCutout?.let { if (!it.isRecycled) it.recycle() }
@@ -6715,6 +6754,51 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             added.add(bgLayer)
                             nextSelId = bgLayer.id
                         }
+                        data.shapes.forEach { act ->
+                            val sType = runCatching { ShapeType.valueOf(act.shapeType.uppercase()) }.getOrDefault(ShapeType.RECTANGLE)
+                            val (wx, wy) = mapPt(act.xNorm.coerceIn(0f, 1f), act.yNorm.coerceIn(0f, 1f))
+                            val fillCol = parseHexSafe(act.hexColor, 0xFF2680EB.toInt())
+                            val fillGrad = act.gradientHexEnd?.let { gEnd ->
+                                GradientConfig(
+                                    startColor = fillCol,
+                                    endColor = parseHexSafe(gEnd, fillCol),
+                                    type = GradientType.LINEAR,
+                                    angleDegrees = act.gradientAngle
+                                )
+                            }
+                            added.add(
+                                ShapeLayer(
+                                    name = sType.displayName,
+                                    x = wx,
+                                    y = wy,
+                                    width = (act.widthNorm.coerceIn(0.03f, 1.2f) * frameW),
+                                    height = (act.heightNorm.coerceIn(0.02f, 1.2f) * frameH),
+                                    rotation = act.rotation + frameRot,
+                                    opacity = (act.opacity * (decomposeTargetLayer?.opacity ?: 1f)).coerceIn(0.05f, 1f),
+                                    parentGroupId = decomposeTargetLayer?.parentGroupId,
+                                    shapeType = sType,
+                                    fillColor = fillCol,
+                                    fillGradient = fillGrad,
+                                    cornerRadius = act.cornerRadius.coerceIn(0f, 200f)
+                                )
+                            )
+                        }
+                        savedGraphics.forEach { (gName, gPath, gRect) ->
+                            val (gx, gy) = mapPt(gRect.centerX(), gRect.centerY())
+                            val gLayer = ImageLayer(
+                                name = gName,
+                                x = gx,
+                                y = gy,
+                                width = (gRect.width() * frameW).coerceAtLeast(24f),
+                                height = (gRect.height() * frameH).coerceAtLeast(24f),
+                                rotation = frameRot,
+                                opacity = decomposeTargetLayer?.opacity ?: 1f,
+                                parentGroupId = decomposeTargetLayer?.parentGroupId,
+                                imagePath = gPath
+                            )
+                            added.add(gLayer)
+                            nextSelId = gLayer.id
+                        }
                         if (subjPath != null && data.subjectRectNorm != null) {
                             val r = data.subjectRectNorm
                             val (sx, sy) = mapPt(r.centerX(), r.centerY())
@@ -6732,25 +6816,6 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             added.add(subjLayer)
                             nextSelId = subjLayer.id
                         }
-                        data.shapes.forEach { act ->
-                            val sType = runCatching { ShapeType.valueOf(act.shapeType.uppercase()) }.getOrDefault(ShapeType.RECTANGLE)
-                            val (wx, wy) = mapPt(act.xNorm.coerceIn(0f, 1f), act.yNorm.coerceIn(0f, 1f))
-                            added.add(
-                                ShapeLayer(
-                                    name = sType.displayName,
-                                    x = wx,
-                                    y = wy,
-                                    width = (act.widthNorm.coerceIn(0.03f, 1.2f) * frameW),
-                                    height = (act.heightNorm.coerceIn(0.02f, 1.2f) * frameH),
-                                    rotation = act.rotation + frameRot,
-                                    opacity = (act.opacity * (decomposeTargetLayer?.opacity ?: 1f)).coerceIn(0.05f, 1f),
-                                    parentGroupId = decomposeTargetLayer?.parentGroupId,
-                                    shapeType = sType,
-                                    fillColor = parseHexSafe(act.hexColor, 0xFF2680EB.toInt()),
-                                    cornerRadius = act.cornerRadius.coerceIn(0f, 200f)
-                                )
-                            )
-                        }
                         data.texts.forEach { act ->
                             val align = when (act.alignment.uppercase()) {
                                 "LEFT" -> TextAlignMode.LEFT
@@ -6758,6 +6823,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 else -> TextAlignMode.CENTER
                             }
                             val (wx, wy) = mapPt(act.xNorm.coerceIn(0.04f, 0.96f), act.yNorm.coerceIn(0.04f, 0.96f))
+                            val fillCol = parseHexSafe(act.hexColor, 0xFFFFFFFF.toInt())
+                            val gradCfg = act.gradientHexEnd?.let { gEnd ->
+                                GradientConfig(
+                                    startColor = fillCol,
+                                    endColor = parseHexSafe(gEnd, fillCol),
+                                    type = GradientType.LINEAR,
+                                    angleDegrees = 90f
+                                )
+                            }
+                            val strokeCfg = if (!act.strokeHex.isNullOrBlank() && act.strokeWidth > 0.4f) {
+                                StrokeConfig(enabled = true, color = parseHexSafe(act.strokeHex, 0xFF000000.toInt()), width = act.strokeWidth.coerceIn(1f, 36f))
+                            } else StrokeConfig()
                             val draft = TextLayer(
                                 name = act.text.lineSequence().firstOrNull()?.take(20) ?: "Extracted Text",
                                 x = wx,
@@ -6768,14 +6845,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 opacity = decomposeTargetLayer?.opacity ?: 1f,
                                 parentGroupId = decomposeTargetLayer?.parentGroupId,
                                 text = act.text,
-                                fontKey = matchAiFontKey(act.text, act.fontFamilyHint, act.isBold, act.isItalic),
+                                fontKey = matchAiFontKey(act.text, act.fontFamilyHint, act.isBold, act.isItalic, act.weightHint),
                                 fontSize = act.fontSize.coerceIn(14f, 320f),
-                                color = parseHexSafe(act.hexColor, 0xFFFFFFFF.toInt()),
+                                color = fillCol,
+                                gradient = gradCfg,
                                 isBold = act.isBold,
                                 isItalic = act.isItalic,
+                                fontWeight = act.weightHint,
                                 letterSpacing = act.letterSpacing,
                                 alignment = align,
-                                lineSpacing = act.lineSpacing.coerceIn(0.75f, 2.4f)
+                                lineSpacing = act.lineSpacing.coerceIn(0.75f, 2.4f),
+                                stroke = strokeCfg,
+                                shadow = if (act.shadowEnabled) ShadowConfig(enabled = true, blurRadius = 8f, offsetX = 0f, offsetY = 3f, color = parseHexSafe(act.shadowHex, 0xAA000000.toInt())) else ShadowConfig()
                             )
                             val measured = draft.copy(height = CanvasRenderer.measureTextLayerHeight(draft))
                             added.add(measured)
@@ -7693,43 +7774,24 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun matchAiFontKey(text: String, hint: String?, isBold: Boolean, isItalic: Boolean): String {
-        val hasMal = text.any { it.code in 0x0D00..0x0D7F }
-        val hasAra = text.any { it.code in 0x0600..0x06FF || it.code in 0xFE70..0xFEFF }
+    private fun matchAiFontKey(
+        text: String,
+        hint: String?,
+        isBold: Boolean,
+        isItalic: Boolean,
+        weightHint: Int = if (isBold) 700 else 400
+    ): String {
+        val ctx = getApplication<Application>()
         val allFonts = _ui.value.userCustomFonts + _ui.value.bundledFonts
-        val lowHint = hint.orEmpty().lowercase()
-
-        val scriptFiltered = when {
-            hasMal || "malayalam" in lowHint -> allFonts.filter {
-                it.languageCategory.equals("Malayalam", true) || it.folderGroup.equals("Malayalam", true) || it.displayName.contains("malayalam", true)
-            }
-            hasAra || "arabic" in lowHint -> allFonts.filter {
-                it.languageCategory.equals("Arabic", true) || it.folderGroup.equals("Arabic", true) || it.displayName.contains("arabic", true)
-            }
-            else -> allFonts
-        }
-        val pool = scriptFiltered.ifEmpty { allFonts }
-        val wantsSerif = "serif" in lowHint
-        val wantsScript = "script" in lowHint || "signature" in lowHint || "hand" in lowHint
-        val wantsCondensed = "condens" in lowHint || "narrow" in lowHint
-        val best = pool.maxByOrNull { f ->
-            var s = 0
-            val fn = "${f.displayName} ${f.folderGroup} ${f.styleCategory}".lowercase()
-            if (isBold && ("bold" in fn || "black" in fn || "heavy" in fn || "display" in fn || "poster" in fn)) s += 4
-            if (isItalic && ("italic" in fn || "oblique" in fn || "script" in fn)) s += 3
-            if (wantsSerif && "serif" in fn && "sans" !in fn) s += 5
-            if (wantsScript && ("script" in fn || "signature" in fn || "handwritten" in fn)) s += 5
-            if (wantsCondensed && "condens" in fn) s += 4
-            if (!f.isCustom && f.key.startsWith("asset:")) s += 1
-            s
-        }
-        if (best != null) return best.key
-        return when {
-            wantsSerif -> "system:serif"
-            wantsCondensed -> "system:condensed"
-            isBold -> "system:sans-bold"
-            else -> "system:sans"
-        }
+        return FontManager.matchSmartPosterFont(
+            context = ctx,
+            installedFonts = allFonts,
+            text = text,
+            fontHint = hint,
+            isBold = isBold,
+            isItalic = isItalic,
+            weightHint = weightHint
+        )
     }
 
     fun runAiDesignCommand(
@@ -8013,6 +8075,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 if (hasPosterExtract && effectiveAttachedImage != null && !effectiveAttachedImage.isRecycled) {
                     _ui.update { it.copy(aiStatusMessage = "Separating layers...") }
                     val eraseBoxes = ArrayList<android.graphics.RectF>()
+                    eraseBoxes.addAll(LocalPosterDecomposer.detectTextBoxesForRemoval(ctx, effectiveAttachedImage, config.effortLevel))
                     for (a in res.actions) {
                         when (a) {
                             is AiDesignAction.AddText -> {
@@ -8095,6 +8158,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             is AiDesignAction.AddShape -> {
                                 val sType = runCatching { ShapeType.valueOf(act.shapeType.uppercase()) }.getOrDefault(ShapeType.RECTANGLE)
                                 val (wx, wy) = mapWorldPoint(act.xNorm.coerceIn(0f, 1f), act.yNorm.coerceIn(0f, 1f))
+                                val fillCol = parseHexSafe(act.hexColor, 0xFF2680EB.toInt())
+                                val fillGrad = act.gradientHexEnd?.let { gEnd ->
+                                    GradientConfig(
+                                        startColor = fillCol,
+                                        endColor = parseHexSafe(gEnd, fillCol),
+                                        type = GradientType.LINEAR,
+                                        angleDegrees = act.gradientAngle
+                                    )
+                                }
                                 val sl = ShapeLayer(
                                     name = sType.displayName,
                                     x = wx,
@@ -8105,7 +8177,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                     opacity = (act.opacity * (decomposeTargetLayer?.opacity ?: 1f)).coerceIn(0.05f, 1f),
                                     parentGroupId = decomposeTargetLayer?.parentGroupId,
                                     shapeType = sType,
-                                    fillColor = parseHexSafe(act.hexColor, 0xFF2680EB.toInt()),
+                                    fillColor = fillCol,
+                                    fillGradient = fillGrad,
                                     cornerRadius = act.cornerRadius.coerceIn(0f, 200f)
                                 )
                                 if (decomposeTargetLayer != null) decomposedAdded.add(sl) else list.add(sl)
@@ -8135,7 +8208,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 val strokeCfg = if (!act.strokeHex.isNullOrBlank() && act.strokeWidth > 0.4f) {
                                     StrokeConfig(enabled = true, color = parseHexSafe(act.strokeHex, 0xFF000000.toInt()), width = act.strokeWidth.coerceIn(1f, 36f))
                                 } else StrokeConfig()
-                                val matchedFont = matchAiFontKey(act.text, act.fontFamilyHint, act.isBold, act.isItalic)
+                                val matchedFont = matchAiFontKey(act.text, act.fontFamilyHint, act.isBold, act.isItalic, act.weightHint)
                                 val draft = TextLayer(
                                     name = act.text.lineSequence().firstOrNull()?.take(20) ?: "AI Text",
                                     x = wx,
@@ -8152,6 +8225,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                     gradient = gradCfg,
                                     isBold = act.isBold,
                                     isItalic = act.isItalic,
+                                    fontWeight = act.weightHint,
                                     letterSpacing = act.letterSpacing,
                                     alignment = align,
                                     lineSpacing = act.lineSpacing.coerceIn(0.7f, 2.5f),

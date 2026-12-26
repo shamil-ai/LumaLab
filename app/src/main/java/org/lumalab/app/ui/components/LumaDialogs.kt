@@ -325,6 +325,7 @@ private fun FontDialogPreviewSection(
     previewStr: String,
     previewTextAlign: TextAlign,
     previewTextDirection: TextDirection,
+    previewSoftWrapBreaks: List<Int>,
     state: FontPreviewSelectionState
 ) {
     val textLen = previewStr.length.coerceAtLeast(1)
@@ -436,7 +437,8 @@ private fun FontDialogPreviewSection(
             spanFontFamilies = spanPreviewFamilies,
             textAlign = previewTextAlign,
             textDirection = previewTextDirection,
-            maxPreviewHeight = 116.dp,
+            canvasSoftWrapBreaks = previewSoftWrapBreaks,
+            maxPreviewHeight = 96.dp,
             onRangeChange = { s, e ->
                 state.selStart = s
                 state.selEnd = e
@@ -459,6 +461,7 @@ fun FontPickerDialog(
     sampleText: String,
     previewTextAlign: TextAlign = TextAlign.Start,
     previewTextDirection: TextDirection = TextDirection.Content,
+    previewSoftWrapBreaks: List<Int> = emptyList(),
     isScanningFonts: Boolean = false,
     scannedFontCount: Int = 0,
     hasAllFilesAccess: Boolean = true,
@@ -655,6 +658,7 @@ fun FontPickerDialog(
                     previewStr = previewStr,
                     previewTextAlign = previewTextAlign,
                     previewTextDirection = previewTextDirection,
+                    previewSoftWrapBreaks = previewSoftWrapBreaks,
                     state = previewState
                 )
 

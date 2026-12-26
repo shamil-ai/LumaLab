@@ -1384,6 +1384,157 @@ object FontManager {
         )
     }
 
+    /**
+     * Smart script + style + weight font matcher for AI poster decomposition & layout generation.
+     * Strictly enforces Unicode script safety (never assigns legacy ASCII FSL/FML/ML-TT fonts to Unicode Malayalam/Hindi)
+     * and avoids random decorative/grunge display fonts unless explicitly requested.
+     */
+    fun matchSmartPosterFont(
+        context: Context,
+        installedFonts: List<FontEntry>,
+        text: String,
+        fontHint: String? = null,
+        isBold: Boolean = false,
+        isItalic: Boolean = false,
+        weightHint: Int = if (isBold) 700 else 400,
+        pinnedFontKey: String? = null
+    ): String {
+        val poolAll = if (installedFonts.isNotEmpty()) installedFonts else (loadCachedCustomFontsIndex(context) + listBundledFonts(context))
+        val hasMalayalam = text.any { it in '\u0D00'..'\u0D7F' }
+        val hasArabic = text.any { it in '\u0600'..'\u06FF' || it in '\uFE70'..'\uFEFF' }
+        val hasHindi = text.any { it in '\u0900'..'\u097F' }
+        val targetScript = when {
+            hasMalayalam -> "Malayalam"
+            hasArabic -> "Arabic"
+            hasHindi -> "Hindi"
+            else -> "English"
+        }
+
+        fun isFontSafeForScript(entry: FontEntry): Boolean {
+            if (FontClassifier.isLegacyAsciiFontName(entry.displayName) || FontClassifier.isLegacyAsciiFontName(entry.key)) {
+                return false
+            }
+            if (targetScript == "English") {
+                if (entry.key.startsWith("system:")) return true
+                if (entry.languageCategory in setOf("Malayalam", "Arabic", "Urdu", "Hindi")) return false
+                if (entry.folderGroup in setOf("Malayalam", "Arabic")) return false
+                return true
+            }
+            return FontClassifier.hasTrueUnicodeScriptGlyphs(context, entry.key, targetScript)
+        }
+
+        if (!pinnedFontKey.isNullOrBlank()) {
+            val pinned = poolAll.firstOrNull { it.key == pinnedFontKey }
+            if (pinned != null && isFontSafeForScript(pinned)) return pinned.key
+            if (targetScript == "English" && pinnedFontKey.startsWith("system:")) return pinnedFontKey
+        }
+
+        val safePool = poolAll.filter { isFontSafeForScript(it) }
+        val lowHint = fontHint.orEmpty().lowercase(java.util.Locale.US)
+        val cleanHint = fontHint?.trim().orEmpty()
+        val normHint = lowHint.replace(Regex("[^a-z0-9]"), "")
+
+        // Exact / named font match if hint names a real font (not generic style token)
+        val genericHints = setOf(
+            "", "sans", "sansserif", "sansbold", "serif", "display", "condensed",
+            "script", "handwritten", "malayalam", "arabic", "urdu", "hindi", "english",
+            "thin", "light", "regular", "medium", "semibold", "bold", "black", "heavy"
+        )
+        if (cleanHint.isNotBlank() && normHint !in genericHints) {
+            safePool.firstOrNull { it.displayName.equals(cleanHint, ignoreCase = true) }?.let { return it.key }
+            safePool.firstOrNull {
+                val n = it.displayName.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]"), "")
+                n.isNotEmpty() && (n == normHint || n.contains(normHint) || normHint.contains(n))
+            }?.let { return it.key }
+        }
+
+        val wantsSerif = "serif" in lowHint && "sans" !in lowHint
+        val wantsScript = "script" in lowHint || "signature" in lowHint || "hand" in lowHint || "calligraph" in lowHint
+        val wantsCondensed = "condens" in lowHint || "narrow" in lowHint || "compress" in lowHint
+        val wantsMono = "mono" in lowHint
+        val wantsDisplay = "display" in lowHint || "poster" in lowHint
+        val targetWeight = when {
+            "black" in lowHint || "heavy" in lowHint || weightHint >= 850 -> 900
+            "extrabold" in lowHint || weightHint >= 800 -> 800
+            "bold" in lowHint || isBold || weightHint >= 650 -> 700
+            "semibold" in lowHint || weightHint >= 580 -> 600
+            "medium" in lowHint || weightHint >= 480 -> 500
+            "light" in lowHint || weightHint in 250..350 -> 300
+            "thin" in lowHint || weightHint in 100..249 -> 200
+            else -> 400
+        }
+
+        fun inferWeight(f: FontEntry): Int {
+            val s = "${f.displayName} ${f.styleCategory}".lowercase(java.util.Locale.US)
+            return when {
+                "black" in s || "heavy" in s || "ultra" in s -> 900
+                "extrabold" in s -> 800
+                "bold" in s -> 700
+                "semibold" in s || "demibold" in s -> 600
+                "medium" in s -> 500
+                "thin" in s || "hairline" in s -> 200
+                "light" in s -> 300
+                else -> 400
+            }
+        }
+
+        val decorativeBad = setOf("fancy", "grunge", "distress", "outline", "shadow", "3d", "comic", "cartoon", "horror", "pixel", "glitch", "dingbat", "icon", "stencil", "bubble")
+        val cleanSansFavorites = setOf("poppins", "montserrat", "inter", "roboto", "lato", "opensans", "dmsans", "plusjakarta", "outfit", "urbanist", "barlow", "rubik", "cleansans", "sansbold")
+
+        val best = safePool.maxByOrNull { f ->
+            val dn = "${f.displayName} ${f.styleCategory} ${f.folderGroup}".lowercase(java.util.Locale.US)
+            val normName = f.displayName.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]"), "")
+            var score = 0
+
+            val fw = inferWeight(f)
+            score -= kotlin.math.abs(fw - targetWeight) / 45
+
+            if (isItalic && ("italic" in dn || "oblique" in dn)) score += 8
+            if (!isItalic && ("italic" in dn || "oblique" in dn)) score -= 6
+
+            when {
+                wantsScript -> {
+                    if ("script" in dn || "signature" in dn || "handwritten" in dn || "calligraph" in dn) score += 28
+                    else score -= 12
+                }
+                wantsSerif -> {
+                    if ("serif" in dn && "sans" !in dn) score += 28
+                    else score -= 14
+                }
+                wantsCondensed -> {
+                    if ("condens" in dn || "narrow" in dn || "oswald" in dn || "bebas" in dn) score += 28
+                    else score -= 10
+                }
+                wantsMono -> {
+                    if ("mono" in dn) score += 28 else score -= 10
+                }
+                wantsDisplay -> {
+                    if ("display" in dn || "bold" in dn || "poster" in dn || "montserrat" in dn || "oswald" in dn) score += 18
+                    if (decorativeBad.any { it in dn }) score -= 24
+                }
+                else -> {
+                    if ("sans" in dn || cleanSansFavorites.any { it in normName }) score += 22
+                    if (cleanSansFavorites.any { it in normName }) score += 10
+                    if (decorativeBad.any { it in dn }) score -= 45
+                    if ("fancy" in f.folderGroup.lowercase(java.util.Locale.US)) score -= 35
+                    if ("signature" in f.folderGroup.lowercase(java.util.Locale.US)) score -= 25
+                }
+            }
+            if (f.key.startsWith("system:")) score += 4
+            score
+        }
+
+        if (best != null) return best.key
+        return when {
+            targetScript != "English" -> if (targetWeight >= 600) "system:sans-bold" else "system:sans"
+            wantsSerif -> "system:serif"
+            wantsCondensed -> "system:condensed"
+            wantsMono -> "system:mono"
+            targetWeight >= 600 -> "system:sans-bold"
+            else -> "system:sans"
+        }
+    }
+
     private fun resolveDisplayName(context: Context, uri: Uri): String? {
         return try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

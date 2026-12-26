@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -177,6 +178,9 @@ fun CanvasWorkspace(
     resetZoomTrigger: Int = 0,
     onSelectLayer: (String?) -> Unit,
     onEditTextLayer: (String) -> Unit,
+    onEditLayerPrimary: (String) -> Unit = onEditTextLayer,
+    onCopyLayer: (String) -> Unit = {},
+    onDeleteLayer: (String) -> Unit = {},
     onEditShapeOrVectorAsPenTool: (String) -> Unit = {},
     onBeginGesture: () -> Unit,
     onEndGesture: () -> Unit,
@@ -270,6 +274,7 @@ fun CanvasWorkspace(
     var draggedRulerGuide by remember { mutableStateOf<Triple<Boolean, Int, Float>?>(null) }
     var draggedRulerDeleteCue by remember { mutableStateOf(false) }
     var draggedRulerScreenPos by remember { mutableStateOf<Offset?>(null) }
+    var contextMenuLayerId by remember(project.projectId) { mutableStateOf<String?>(null) }
     var gestureResetToken by remember { mutableIntStateOf(0) }
 
     val layerIdsKey = remember(project.layers) { project.layers.map { it.id } }
@@ -328,7 +333,16 @@ fun CanvasWorkspace(
         draggedRulerGuide = null
         draggedRulerDeleteCue = false
         draggedRulerScreenPos = null
+        if (contextMenuLayerId != null && project.layers.none { it.id == contextMenuLayerId }) {
+            contextMenuLayerId = null
+        }
         gestureResetToken++
+    }
+
+    LaunchedEffect(isZoomMode, isDrawMode, isEraseLoupeActive, isPreviewMode, isMaskEditMode, isBezierLayerEditMode, isPerspectiveEditMode) {
+        if (isZoomMode || isDrawMode || isEraseLoupeActive || isPreviewMode || isMaskEditMode || isBezierLayerEditMode || isPerspectiveEditMode) {
+            contextMenuLayerId = null
+        }
     }
 
     LaunchedEffect(isZoomMode, isDrawMode, gridConfig.isMagnetSnapEnabled) {
@@ -1079,6 +1093,7 @@ fun CanvasWorkspace(
             }
             userZoom = clamped
             userPan = endPan
+            refinedZoomRevision++
         }
     }
 
@@ -1215,6 +1230,7 @@ fun CanvasWorkspace(
                 .pointerInput(project.projectId) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    contextMenuLayerId = null
                     val downScreen = down.position
                     val proj = currentProject
                     val layersNow = currentLayers
@@ -1676,9 +1692,9 @@ fun CanvasWorkspace(
                             bestHandle = ActiveHandle.ROTATE
                             bestDist = distToRotate
                         } else {
-                            // Full-length edge line hit-testing (anywhere along entire vertical left/right & horizontal bottom lines)
-                            val minEdgeLenPx = with(density) { 14.dp.toPx() }
-                            val minCrossPx = with(density) { 12.dp.toPx() }
+                            // Full-length edge line hit-testing (Text: right-side width pill ONLY; Shape: all 4 edges; others: right edge)
+                            val minEdgeLenPx = with(density) { 10.dp.toPx() }
+                            val minCrossPx = with(density) { 10.dp.toPx() }
                             val edgeCandidates = ArrayList<Pair<ActiveHandle, Float>>(4)
 
                             if (hScreen >= minEdgeLenPx && wScreen >= minCrossPx) {
@@ -1687,7 +1703,6 @@ fun CanvasWorkspace(
                                 when (selected) {
                                     is TextLayer -> {
                                         edgeCandidates.add(ActiveHandle.TEXT_BOX_WIDTH to distRight)
-                                        edgeCandidates.add(ActiveHandle.TEXT_BOX_WIDTH_LEFT to distLeft)
                                     }
                                     is ShapeLayer -> {
                                         edgeCandidates.add(ActiveHandle.RESIZE_RIGHT to distRight)
@@ -1733,7 +1748,7 @@ fun CanvasWorkspace(
 
                     // 2. Check existing Ruler Guides & Layer hit
                     if (mode == ActiveHandle.NONE && !(currentGridOn && currentGridEditMode)) {
-                        val minHitCanvas = (minTouchTargetPx / curTotalScale().coerceAtLeast(0.05f)).coerceAtLeast(44f)
+                        val minHitCanvas = (minTouchTargetPx / curTotalScale().coerceAtLeast(0.05f)).coerceIn(8f, 64f)
                         val rawHit = hitTestLayer3DWith2DFallback(layersNow, downCanvas.x, downCanvas.y, minHitCanvas)
                         val hit = resolveCanvasHitWithGroup(layersNow, rawHit, selected)
 
@@ -1972,10 +1987,42 @@ fun CanvasWorkspace(
                     var prevSnappedV: Float? = null
                     var prevSnappedH: Float? = null
                     var prevCardinalSnap: Float? = null
+                    var longPressTriggered = false
+                    val canLongPress = mode == ActiveHandle.MOVE && target != null && !target.isLocked &&
+                        !currentPreviewMode && !currentMaskMode && !currentBezierLayerEdit &&
+                        !currentPerspectiveMode && !currentFilterBrushInteractive && !currentLiquifyInteractive &&
+                        !(currentGridOn && currentGridEditMode)
+                    val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis.coerceIn(380L, 600L)
+                    val longPressSlopPx = viewConfiguration.touchSlop.coerceAtLeast(8f)
 
                     try {
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val event = if (canLongPress && !moved && !longPressTriggered && !multiTouchLocked) {
+                            val rem = (longPressTimeoutMs - (android.os.SystemClock.uptimeMillis() - gestureStartMs)).coerceAtLeast(1L)
+                            withTimeoutOrNull(rem) { awaitPointerEvent() }
+                        } else {
+                            awaitPointerEvent()
+                        }
+                        if (event == null) {
+                            longPressTriggered = true
+                            mode = ActiveHandle.NONE
+                            pendingEmptyDeselect = false
+                            pendingSelectLayerId = null
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (target != null) {
+                                if (target.id != currentSelectedLayerId) {
+                                    onSelectLayer(target.id)
+                                    onSelectRulerGuide(null)
+                                }
+                                contextMenuLayerId = target.id
+                            }
+                            while (true) {
+                                val drain = awaitPointerEvent()
+                                drain.changes.forEach { it.consume() }
+                                if (drain.changes.none { it.pressed }) break
+                            }
+                            break
+                        }
                         if (gestureResetToken != gestureStartToken) {
                             mode = ActiveHandle.NONE
                             moved = false
@@ -2047,7 +2094,8 @@ fun CanvasWorkspace(
                             val curScreen = change.position
                             val curScaleNow = curTotalScale()
                             val curOriginNow = curArtboardOrigin()
-                            if (!moved && hypot(curScreen.x - downScreen.x, curScreen.y - downScreen.y) > 4f) {
+                            val startSlop = if (canLongPress) longPressSlopPx else 4f
+                            if (!moved && hypot(curScreen.x - downScreen.x, curScreen.y - downScreen.y) > startSlop) {
                                 moved = true
                                 moveOriginScreen = curScreen
                                 if (isDirectTransformMode && target != null && !target.isLocked) {
@@ -4168,30 +4216,19 @@ fun CanvasWorkspace(
                             if (isOffset) {
                                 drawLine(Color(0xAAFFFFFF), corners[3], cornerPt, strokeWidth = 1.1.dp.toPx())
                             }
-                            // Exact PixelLab Text Selection: Bottom-Left white circle (Scale) + Left & Right vertical white pills (Wrap Width)
+                            // Exact PixelLab Text Selection: Bottom-Left white circle (Scale) + Right-side vertical white pill (Wrap Width)
                             drawCircle(Color(0x88000000), radius = circleR + 1.4.dp.toPx(), center = cornerPt)
                             drawCircle(Color.White, radius = circleR, center = cornerPt)
 
-                            if (hScreen >= 20.dp.toPx()) {
+                            if (hScreen >= 12.dp.toPx()) {
                                 val rEdge = corners[2] - corners[1]
                                 val rLen = hypot(rEdge.x, rEdge.y).coerceAtLeast(1f)
                                 val rDir = Offset(rEdge.x / rLen, rEdge.y / rLen)
-                                val rHalf = (minOf(10.dp.toPx(), rLen * 0.30f)).coerceAtLeast(4.dp.toPx())
+                                val rHalf = (minOf(10.dp.toPx(), rLen * 0.28f)).coerceAtLeast(3.dp.toPx())
                                 val rpStart = rightMid - rDir * rHalf
                                 val rpEnd = rightMid + rDir * rHalf
                                 drawLine(Color(0x88000000), rpStart, rpEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
                                 drawLine(Color.White, rpStart, rpEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
-
-                                if (wScreen >= 18.dp.toPx()) {
-                                    val lEdge = corners[3] - corners[0]
-                                    val lLen = hypot(lEdge.x, lEdge.y).coerceAtLeast(1f)
-                                    val lDir = Offset(lEdge.x / lLen, lEdge.y / lLen)
-                                    val lHalf = (minOf(10.dp.toPx(), lLen * 0.30f)).coerceAtLeast(4.dp.toPx())
-                                    val lpStart = leftMid - lDir * lHalf
-                                    val lpEnd = leftMid + lDir * lHalf
-                                    drawLine(Color(0x88000000), lpStart, lpEnd, strokeWidth = 7.2.dp.toPx(), cap = StrokeCap.Round)
-                                    drawLine(Color.White, lpStart, lpEnd, strokeWidth = 4.6.dp.toPx(), cap = StrokeCap.Round)
-                                }
                             }
                         } else if (selected is ShapeLayer) {
                             val (cornerPt, isOffset) = computeOutwardCornerHandle(
@@ -4773,6 +4810,123 @@ fun CanvasWorkspace(
             }
         }
 
+        val ctxMenuId = contextMenuLayerId
+        val ctxMenuLayer = if (ctxMenuId != null && !isZoomMode && !isDrawMode && !isEraseLoupeActive && !isPreviewMode) {
+            project.layers.firstOrNull { it.id == ctxMenuId && it.isVisible }
+        } else null
+        if (ctxMenuLayer != null && viewportSize.width > 0 && viewportSize.height > 0) {
+            val menuCorners = computeLayerScreenCorners(ctxMenuLayer) { canvasToScreen(it) }
+            CanvasLongPressContextMenu(
+                corners = menuCorners,
+                viewportSize = viewportSize,
+                onEdit = {
+                    contextMenuLayerId = null
+                    onEditLayerPrimary(ctxMenuLayer.id)
+                },
+                onCopy = {
+                    contextMenuLayerId = null
+                    onCopyLayer(ctxMenuLayer.id)
+                },
+                onDelete = {
+                    contextMenuLayerId = null
+                    onDeleteLayer(ctxMenuLayer.id)
+                }
+            )
+        }
+
+    }
+}
+
+@Composable
+private fun CanvasLongPressContextMenu(
+    corners: List<Offset>,
+    viewportSize: IntSize,
+    onEdit: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val density = LocalDensity.current
+    val menuW = 148.dp
+    val menuH = 126.dp
+    val menuWpx = with(density) { menuW.toPx() }
+    val menuHpx = with(density) { menuH.toPx() }
+    val padPx = with(density) { 10.dp.toPx() }
+
+    val minX = corners.minOfOrNull { it.x } ?: (viewportSize.width * 0.5f)
+    val maxX = corners.maxOfOrNull { it.x } ?: (viewportSize.width * 0.5f)
+    val minY = corners.minOfOrNull { it.y } ?: (viewportSize.height * 0.5f)
+    val maxY = corners.maxOfOrNull { it.y } ?: (viewportSize.height * 0.5f)
+
+    val centerX = (minX + maxX) * 0.5f
+    val xPx = (centerX - menuWpx * 0.5f).coerceIn(padPx, (viewportSize.width - menuWpx - padPx).coerceAtLeast(padPx))
+    val aboveY = minY - menuHpx - padPx
+    val belowY = maxY + padPx
+    val yPx = when {
+        aboveY >= padPx -> aboveY
+        belowY + menuHpx <= viewportSize.height - padPx -> belowY
+        else -> (minY + maxY - menuHpx) * 0.5f
+    }.coerceIn(padPx, (viewportSize.height - menuHpx - padPx).coerceAtLeast(padPx))
+
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = Modifier
+            .offset { IntOffset(xPx.roundToInt(), yPx.roundToInt()) }
+            .width(menuW)
+            .shadow(12.dp, shape)
+            .clip(shape)
+            .background(Color(0xF51E1E1E))
+            .border(1.dp, Color(0xFF3A3A3A), shape)
+            .padding(vertical = 4.dp)
+    ) {
+        CanvasContextMenuItem(
+            label = "Edit",
+            icon = LumaLabIcons.Edit,
+            tint = Color.White,
+            onClick = onEdit
+        )
+        CanvasContextMenuItem(
+            label = "Copy",
+            icon = LumaLabIcons.Copy,
+            tint = Color.White,
+            onClick = onCopy
+        )
+        CanvasContextMenuItem(
+            label = "Delete",
+            icon = LumaLabIcons.Delete,
+            tint = Color(0xFFF87171),
+            onClick = onDelete
+        )
+    }
+}
+
+@Composable
+private fun CanvasContextMenuItem(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(17.dp)
+        )
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
@@ -4966,41 +5120,7 @@ private fun computeOutwardCornerHandle(
 }
 
 private fun computePixelLabLayerCanvasCorners(layer: CanvasLayer): List<Offset> {
-    if (layer is TextLayer) {
-        val tight = CanvasRenderer.computeLocalTightBounds(layer)
-        val hasCached3d = CanvasRenderer.hasCachedText3DTightBounds(layer)
-        val padX = if (hasCached3d) 1.5f else (layer.fontSize * 0.05f).coerceIn(3f, 7f)
-        val padY = if (hasCached3d) 1.5f else (layer.fontSize * 0.04f).coerceIn(3f, 5f)
-        val mat3dCfg = if (hasCached3d) null else layer.psFilter.resolveEffectiveMaterial3D()
-        val bevelPad = if (mat3dCfg != null) (mat3dCfg.bevelDepth * 0.12f).coerceIn(1f, 6f) else 0f
-        val extRight = if (mat3dCfg != null) (mat3dCfg.extrusionDepth * 0.18f + bevelPad).coerceIn(2f, 14f) else 0f
-        val extBot = if (mat3dCfg != null) (mat3dCfg.extrusionDepth * 0.18f + bevelPad).coerceIn(2f, 14f) else 0f
-        val text3dPad = if (!hasCached3d && layer.is3dTextEnabled && layer.depth3d > 0.5f) {
-            (layer.depth3d * 0.25f).coerceIn(2f, 14f)
-        } else 0f
-        val x1 = (tight.left - padX - bevelPad) * layer.scaleX
-        val x2 = (tight.right + padX + extRight + text3dPad) * layer.scaleX
-        val y1 = (tight.top - padY - bevelPad) * layer.scaleY
-        val y2 = (tight.bottom + padY + extBot + text3dPad) * layer.scaleY
-        val l = minOf(x1, x2)
-        val r = maxOf(x1, x2)
-        val t = minOf(y1, y2)
-        val b = maxOf(y1, y2)
-        val rad = Math.toRadians(layer.rotation.toDouble())
-        val cs = cos(rad).toFloat()
-        val sn = sin(rad).toFloat()
-        fun rotPt(lx: Float, ly: Float) = Offset(
-            layer.x + lx * cs - ly * sn,
-            layer.y + lx * sn + ly * cs
-        )
-        return listOf(
-            rotPt(l, t),
-            rotPt(r, t),
-            rotPt(r, b),
-            rotPt(l, b)
-        )
-    }
-    return CanvasRenderer.computeWorldTightCorners(layer).map { pt -> Offset(pt.x, pt.y) }
+    return CanvasRenderer.computeWorldTightCorners(layer, includeTextSelectionPad = true).map { pt -> Offset(pt.x, pt.y) }
 }
 
 private fun computeLayerScreenCorners(
@@ -5178,61 +5298,14 @@ private fun hitTestLayer3DWith2DFallback(
     val rendererHit = runCatching {
         CanvasRenderer.hitTestLayer(layers, canvasX, canvasY, minHitSizeCanvas)
     }.getOrNull()
+    if (rendererHit != null) return rendererHit
     val byId = layers.associateBy { it.id }
-    val cam = android.graphics.Camera()
-    val fwd = android.graphics.Matrix()
-    val inv = android.graphics.Matrix()
-    val pt = FloatArray(2)
     for (layer in layers.asReversed()) {
         if (layer is GroupLayer) continue
         if (!LayerGroupUtils.isEffectivelyVisible(layer, byId) || LayerGroupUtils.isEffectivelyLocked(layer, byId)) continue
-        val l3d = layer3DConfigOf(layer)
-        val rX = (if (layer.rotateX.isFinite()) layer.rotateX else 0f) +
-            (if (l3d.enabled && l3d.rotateX.isFinite()) l3d.rotateX else 0f)
-        val rY = (if (layer.rotateY.isFinite()) layer.rotateY else 0f) +
-            (if (l3d.enabled && l3d.rotateY.isFinite()) l3d.rotateY else 0f)
-        val rZ = if (l3d.enabled && l3d.rotateZ.isFinite()) l3d.rotateZ else 0f
-        if (rX != 0f || rY != 0f || rZ != 0f) {
-            val lx = if (layer.x.isFinite()) layer.x else 0f
-            val ly = if (layer.y.isFinite()) layer.y else 0f
-            val rot = if (layer.rotation.isFinite()) layer.rotation else 0f
-            val sx = if (layer.scaleX.isFinite() && abs(layer.scaleX) >= 0.01f) abs(layer.scaleX) else 1f
-            val sy = if (layer.scaleY.isFinite() && abs(layer.scaleY) >= 0.01f) abs(layer.scaleY) else 1f
-            val w = (if (layer.width.isFinite()) layer.width else 100f).coerceAtLeast(1f) * sx
-            val rawH = if (layer is TextLayer) maxOf(layer.height, CanvasRenderer.measureTextLayerHeight(layer)) else layer.height
-            val h = (if (rawH.isFinite()) rawH else 100f).coerceAtLeast(1f) * sy
-            val hw = maxOf(w * 0.5f, minHitSizeCanvas * 0.5f)
-            val hh = maxOf(h * 0.5f, minHitSizeCanvas * 0.5f)
-
-            fwd.reset()
-            cam.save()
-            cam.setLocation(0f, 0f, -12f)
-            cam.rotateX(rX)
-            cam.rotateY(rY)
-            if (rZ != 0f) cam.rotateZ(rZ)
-            cam.getMatrix(fwd)
-            cam.restore()
-            fwd.postRotate(rot)
-            fwd.postTranslate(lx, ly)
-            pt[0] = canvasX
-            pt[1] = canvasY
-            val inverted = fwd.invert(inv)
-            if (inverted) {
-                inv.mapPoints(pt)
-                if (pt[0].isFinite() && pt[1].isFinite()) {
-                    if (pt[0] in -hw..hw && pt[1] in -hh..hh) return layer
-                    continue
-                }
-            }
-            // 3D matrix inversion failed or returned NaN -> fall back to standard 2D hit-test
-            if (hitTestLayer2DFallback(layer, canvasX, canvasY, minHitSizeCanvas)) return layer
-        } else if (rendererHit?.id == layer.id) {
-            return layer
-        } else if (rendererHit == null && hitTestLayer2DFallback(layer, canvasX, canvasY, minHitSizeCanvas)) {
-            return layer
-        }
+        if (hitTestLayer2DFallback(layer, canvasX, canvasY, minHitSizeCanvas)) return layer
     }
-    return rendererHit
+    return null
 }
 
 private fun resolveCanvasHitWithGroup(

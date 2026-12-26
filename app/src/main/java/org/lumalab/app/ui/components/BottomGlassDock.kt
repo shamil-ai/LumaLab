@@ -2601,6 +2601,16 @@ private fun ToolTextParameterContent(
                 return out
             }
 
+            val wrapBreaks = remember(
+                textLayer.text, textLayer.width, textLayer.fontSize, textLayer.fontKey,
+                textLayer.fontWeight, textLayer.isBold, textLayer.isItalic, textLayer.letterSpacing,
+                textLayer.horizontalScale, textLayer.lineSpacing, textLayer.allCaps, textLayer.hyphenate,
+                textLayer.paddingH, textLayer.indentLeft, textLayer.indentRight, textLayer.columnCount,
+                textLayer.fontSpans, textLayer.alignment, textLayer.textDirection
+            ) {
+                CanvasRenderer.getCanvasSoftWrapBreaks(textLayer).toList()
+            }
+
             ColorOrGradientSelector(
                 selectedColor = textLayer.color,
                 selectedGradient = textLayer.gradient,
@@ -2611,6 +2621,7 @@ private fun ToolTextParameterContent(
                 textDirection = previewDir,
                 fontFamily = baseFontFamily,
                 spanFontFamilies = spanFontFamilies,
+                canvasSoftWrapBreaks = wrapBreaks,
                 onSelectionRangeChange = { s, e -> selStart = s; selEnd = e },
                 onResetSpans = { onUpdateText(false) { it.copy(colorSpans = emptyList()) } },
                 onRequestEyedropperBitmap = renderEyedropperBitmap,

@@ -1008,6 +1008,12 @@ object BitmapUtils {
                 processedLayerCache.remove(k)
             }
         }
+        val tightKeys = renderedTightBoundsCache.snapshot().keys
+        for (tk in tightKeys) {
+            if (tk.contains(layerId)) {
+                renderedTightBoundsCache.remove(tk)
+            }
+        }
     }
 
     fun evictCache(path: String) {
