@@ -105,8 +105,8 @@ object DeviceTierManager {
         val maxGlTex = maxGlTexOverride.coerceIn(2048, 4096)
 
         val tier = when {
-            isLowRamFlag || totalRamMb <= 3200L || maxHeapMb <= 256L -> DevicePerformanceTier.LOW
-            totalRamMb < 7200L || maxHeapMb < 448L -> DevicePerformanceTier.MID
+            isLowRamFlag || totalRamMb <= 2300L || maxHeapMb <= 256L -> DevicePerformanceTier.LOW
+            totalRamMb <= 4600L || maxHeapMb < 384L -> DevicePerformanceTier.MID
             else -> DevicePerformanceTier.HIGH
         }
 
@@ -118,12 +118,12 @@ object DeviceTierManager {
                 cpuCores = cpuCores,
                 displayDensity = density,
                 maxGlTextureSize = maxGlTex,
-                bitmapLruCapKb = 32 * 1024, // 32 MB
+                bitmapLruCapKb = 24 * 1024, // 24 MB strict <=2GB RAM budget
                 workerConcurrency = 1,
-                maxEffectBitmapEdgePx = 1280.coerceAtMost(maxGlTex),
-                maxViewportTileEdgePx = 1024.coerceAtMost(maxGlTex),
-                max3dBakeEdgePx = 768.coerceAtMost(maxGlTex),
-                maxWorkingProxyEdgePx = 1024.coerceAtMost(maxGlTex)
+                maxEffectBitmapEdgePx = 1024.coerceAtMost(maxGlTex),
+                maxViewportTileEdgePx = 768.coerceAtMost(maxGlTex),
+                max3dBakeEdgePx = 640.coerceAtMost(maxGlTex),
+                maxWorkingProxyEdgePx = 896.coerceAtMost(maxGlTex)
             )
             DevicePerformanceTier.MID -> DeviceTierProfile(
                 tier = tier,
@@ -132,12 +132,12 @@ object DeviceTierManager {
                 cpuCores = cpuCores,
                 displayDensity = density,
                 maxGlTextureSize = maxGlTex,
-                bitmapLruCapKb = 64 * 1024, // 64 MB
+                bitmapLruCapKb = 56 * 1024, // 56 MB 3-4GB RAM budget
                 workerConcurrency = 2,
-                maxEffectBitmapEdgePx = 2048.coerceAtMost(maxGlTex),
-                maxViewportTileEdgePx = 1536.coerceAtMost(maxGlTex),
-                max3dBakeEdgePx = 1100.coerceAtMost(maxGlTex),
-                maxWorkingProxyEdgePx = 1440.coerceAtMost(maxGlTex)
+                maxEffectBitmapEdgePx = 1600.coerceAtMost(maxGlTex),
+                maxViewportTileEdgePx = 1280.coerceAtMost(maxGlTex),
+                max3dBakeEdgePx = 1024.coerceAtMost(maxGlTex),
+                maxWorkingProxyEdgePx = 1280.coerceAtMost(maxGlTex)
             )
             DevicePerformanceTier.HIGH -> DeviceTierProfile(
                 tier = tier,
@@ -146,7 +146,7 @@ object DeviceTierManager {
                 cpuCores = cpuCores,
                 displayDensity = density,
                 maxGlTextureSize = maxGlTex,
-                bitmapLruCapKb = 112 * 1024, // 112 MB
+                bitmapLruCapKb = 96 * 1024, // 96 MB 6GB+ RAM budget
                 workerConcurrency = 2,
                 maxEffectBitmapEdgePx = 2560.coerceAtMost(maxGlTex),
                 maxViewportTileEdgePx = 2048.coerceAtMost(maxGlTex),

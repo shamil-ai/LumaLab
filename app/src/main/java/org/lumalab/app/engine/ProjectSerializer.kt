@@ -307,7 +307,7 @@ object ProjectSerializer {
                 rawLower.endsWith(".eps") -> "eps"
                 rawLower.endsWith(".plp") -> "plp"
                 rawLower.endsWith(".pst") -> "pst"
-                rawLower.endsWith(".lb") || rawLower.endsWith(".lumalab") -> "lumalab"
+                rawLower.endsWith(".lb") || rawLower.endsWith(".lumalab") || rawLower.endsWith(".luma") -> "lumalab"
                 else -> "tmp"
             }
             val tempFile = File(context.cacheDir, "uri_import_${java.util.UUID.randomUUID()}.$guessedExt")
@@ -401,7 +401,7 @@ object ProjectSerializer {
                         val eName = rawEntryName.trimStart('/')
                         val base = eName.substringAfterLast('/')
                         when {
-                            eName.equals("lumalab.json", true) || eName.equals("lumalab_ext.json", true) || (eName.endsWith(".lb", true) || eName.endsWith(".lumalab", true)) -> {
+                            eName.equals("lumalab.json", true) || eName.equals("lumalab_ext.json", true) || (eName.endsWith(".lb", true) || eName.endsWith(".lumalab", true) || eName.endsWith(".luma", true)) -> {
                                 val clean = data.toString(Charsets.UTF_8).trim().removePrefix("\uFEFF")
                                 val j = runCatching { JSONObject(clean) }.getOrNull()
                                 if (j != null && (j.has("layers") || j.has("pages"))) {
@@ -645,11 +645,11 @@ object ProjectSerializer {
             }
         }
 
-        val topW = json.optInt("canvasWidth", 1080).coerceIn(100, 4096)
-        val topH = json.optInt("canvasHeight", 1080).coerceIn(100, 4096)
+        val topW = (json.optInt("canvasWidth", 0).takeIf { it > 0 } ?: json.optInt("width", 1080)).coerceIn(100, 4096)
+        val topH = (json.optInt("canvasHeight", 0).takeIf { it > 0 } ?: json.optInt("height", 1080)).coerceIn(100, 4096)
         val topBg = parseBackgroundField(json)
         val topEffects = json.optJSONObject("globalEffects")?.let { jsonToEffects(it) } ?: GlobalEffects()
-        val topLayers = parseLayers(json.optJSONArray("layers"))
+        val topLayers = parseLayers(json.optJSONArray("layers") ?: json.optJSONArray("objects"))
 
         val pagesArr = json.optJSONArray("pages")
         val rawIdx = when {
@@ -700,7 +700,7 @@ object ProjectSerializer {
             projectName = json.optString("projectName", "Untitled LumaLab"),
             canvasWidth = activePage?.canvasWidth ?: topW,
             canvasHeight = activePage?.canvasHeight ?: topH,
-            background = activePage?.background ?: topBg ?: CanvasBackground.SolidColor(0xFF0D0E12.toInt()),
+            background = activePage?.background ?: topBg ?: CanvasBackground.SolidColor(0xFFFFFFFF.toInt()),
             layers = activePage?.layers ?: topLayers,
             selectedLayerId = null,
             globalEffects = activePage?.globalEffects ?: topEffects,
@@ -722,10 +722,22 @@ object ProjectSerializer {
             }
         }
         if (container.has("backgroundColor")) {
-            return CanvasBackground.SolidColor(container.optInt("backgroundColor", 0xFF0D0E12.toInt()))
+            val rawBg = container.opt("backgroundColor")
+            val parsedBg = when (rawBg) {
+                is Number -> rawBg.toInt()
+                is String -> runCatching { android.graphics.Color.parseColor(rawBg.trim()) }.getOrDefault(0xFFFFFFFF.toInt())
+                else -> 0xFFFFFFFF.toInt()
+            }
+            return CanvasBackground.SolidColor(parsedBg)
         }
         if (container.has("bgColor")) {
-            return CanvasBackground.SolidColor(container.optInt("bgColor", 0xFF0D0E12.toInt()))
+            val rawBg = container.opt("bgColor")
+            val parsedBg = when (rawBg) {
+                is Number -> rawBg.toInt()
+                is String -> runCatching { android.graphics.Color.parseColor(rawBg.trim()) }.getOrDefault(0xFFFFFFFF.toInt())
+                else -> 0xFFFFFFFF.toInt()
+            }
+            return CanvasBackground.SolidColor(parsedBg)
         }
         return null
     }
@@ -749,7 +761,7 @@ object ProjectSerializer {
         val normType = json.optString("type").trim().lowercase()
         return when {
             normType == "solid" || normType == "solidcolor" || normType == "color" ->
-                CanvasBackground.SolidColor(json.optInt("color", 0xFF0D0E12.toInt()))
+                CanvasBackground.SolidColor(json.optInt("color", 0xFFFFFFFF.toInt()))
             normType == "gradient" -> CanvasBackground.Gradient(
                 json.optJSONObject("gradient")?.let { jsonToGradient(it) }
                     ?: GradientConfig(0xFF101522.toInt(), 0xFF0A0C12.toInt())
@@ -771,8 +783,8 @@ object ProjectSerializer {
                 if (path.isNotBlank()) CanvasBackground.Image(path)
                 else CanvasBackground.SolidColor(0xFFFFFFFF.toInt())
             }
-            json.has("color") -> CanvasBackground.SolidColor(json.optInt("color", 0xFF0D0E12.toInt()))
-            else -> CanvasBackground.SolidColor(0xFF0D0E12.toInt())
+            json.has("color") -> CanvasBackground.SolidColor(json.optInt("color", 0xFFFFFFFF.toInt()))
+            else -> CanvasBackground.SolidColor(0xFFFFFFFF.toInt())
         }
     }
 
@@ -1996,15 +2008,21 @@ object ProjectSerializer {
         val parentGroupId = if (json.has("parentGroupId")) json.optString("parentGroupId").takeIf { it.isNotBlank() } else null
         val linkUrl = if (json.has("linkUrl")) json.optString("linkUrl").takeIf { it.isNotBlank() } else null
 
-        val parsed: CanvasLayer? = when (json.optString("type").trim().lowercase().removeSuffix("layer")) {
+        val rawType = json.optString("type").trim().lowercase().removeSuffix("layer")
+        val normLayerType = when (rawType) {
+            "txt", "label" -> "text"
+            "img", "photo", "bitmap", "sticker" -> "image"
+            else -> rawType
+        }
+        val parsed: CanvasLayer? = when (normLayerType) {
             "text" -> TextLayer(
                 id = id, name = name, x = x, y = y, width = width, height = height,
                 scaleX = scaleX, scaleY = scaleY, rotation = rotation, opacity = opacity,
                 isVisible = isVisible, isLocked = isLocked, rotateX = rotateX, rotateY = rotateY,
                 perspectiveX = perspectiveX, perspectiveY = perspectiveY, perspective = perspective, shadow = shadow, stroke = stroke, emboss = emboss,
                 isClippedToBelow = isClippedToBelow, blendMode = blendMode,
-                text = json.optString("text", "Text"),
-                fontKey = json.optString("fontKey", "system:sans-bold"),
+                text = json.optString("text").ifBlank { json.optString("content").ifBlank { json.optString("value", "Text") } },
+                fontKey = json.optString("fontKey", "system:sans-bold").ifBlank { "system:sans-bold" },
                 fontSize = json.optDouble("fontSize", 84.0).toFloat(),
                 color = json.optInt("color", 0xFFFFFFFF.toInt()),
                 gradient = json.optJSONObject("gradient")?.let { jsonToGradient(it) },

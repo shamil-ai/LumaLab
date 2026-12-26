@@ -201,13 +201,18 @@ object OpenCvEraseEngine {
         val w = workingBitmap.width
         val h = workingBitmap.height
         val r = brushRadiusPx.coerceAtLeast(4f)
-        val stepDist = maxOf(2f, r * 0.28f)
+        val stepDist = maxOf(1.5f, r * 0.20f)
         val centers = if (prevPt == null) listOf(currPt) else {
+            val midCtrl = PointF((prevPt.x + currPt.x) * 0.5f, (prevPt.y + currPt.y) * 0.5f)
             val dist = hypot(currPt.x - prevPt.x, currPt.y - prevPt.y)
-            val steps = ceil(dist / stepDist).toInt().coerceIn(1, 90)
+            val steps = ceil(dist / stepDist).toInt().coerceIn(1, 110)
             List(steps) { i ->
                 val t = (i + 1).toFloat() / steps
-                PointF(prevPt.x + (currPt.x - prevPt.x) * t, prevPt.y + (currPt.y - prevPt.y) * t)
+                val u = 1f - t
+                PointF(
+                    u * u * prevPt.x + 2f * u * t * midCtrl.x + t * t * currPt.x,
+                    u * u * prevPt.y + 2f * u * t * midCtrl.y + t * t * currPt.y
+                )
             }
         }
 
@@ -1507,8 +1512,13 @@ object OpenCvEraseEngine {
         }
         val path = Path().apply {
             moveTo(targetStroke[0].x, targetStroke[0].y)
-            for (i in 1 until targetStroke.size) lineTo(targetStroke[i].x, targetStroke[i].y)
+            for (i in 1 until targetStroke.size) {
+                val p0 = targetStroke[i - 1]
+                val p1 = targetStroke[i]
+                quadTo(p0.x, p0.y, (p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+            }
             if (targetStroke.size == 1) lineTo(targetStroke[0].x + 0.5f, targetStroke[0].y + 0.5f)
+            else lineTo(targetStroke.last().x, targetStroke.last().y)
         }
         mCanvas.drawPath(path, mPaint)
 

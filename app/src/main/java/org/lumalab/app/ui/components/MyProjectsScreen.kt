@@ -535,9 +535,17 @@ fun MyProjectsScreen(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(24.dp)
                     ) {
+                        if (isScanning) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                color = Color.White,
+                                trackColor = Color(0xFF262626),
+                                strokeWidth = 2.6.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                         Text(
                             text = when {
                                 isScanning -> "Scanning presets in /LumaLab/ & /PixelLab/..."

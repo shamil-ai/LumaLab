@@ -32,6 +32,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -486,14 +488,28 @@ fun ModernEraseScreen(
 
                 if (activeStrokePreview.isNotEmpty()) {
                     val p = Path()
-                    val f = activeStrokePreview[0]
-                    p.moveTo(imgOrigin.x + f.x * totalScale, imgOrigin.y + f.y * totalScale)
+                    var prevPt = Offset(imgOrigin.x + activeStrokePreview[0].x * totalScale, imgOrigin.y + activeStrokePreview[0].y * totalScale)
+                    p.moveTo(prevPt.x, prevPt.y)
                     for (i in 1 until activeStrokePreview.size) {
-                        val pt = activeStrokePreview[i]
-                        p.lineTo(imgOrigin.x + pt.x * totalScale, imgOrigin.y + pt.y * totalScale)
+                        val pt = Offset(imgOrigin.x + activeStrokePreview[i].x * totalScale, imgOrigin.y + activeStrokePreview[i].y * totalScale)
+                        p.quadraticTo(prevPt.x, prevPt.y, (prevPt.x + pt.x) * 0.5f, (prevPt.y + pt.y) * 0.5f)
+                        prevPt = pt
                     }
-                    val col = if (activeMode == PatchToolMode.RED_EYE) Color(0x88FFFFFF) else Color(0x99EF4444)
-                    drawPath(path = p, color = col, style = Stroke(width = brushSizePx * 2f * totalScale))
+                    if (activeStrokePreview.size == 1) {
+                        drawCircle(
+                            color = if (activeMode == PatchToolMode.RED_EYE) Color(0x88FFFFFF) else Color(0x99EF4444),
+                            radius = brushSizePx * totalScale,
+                            center = prevPt
+                        )
+                    } else {
+                        p.lineTo(prevPt.x, prevPt.y)
+                        val col = if (activeMode == PatchToolMode.RED_EYE) Color(0x88FFFFFF) else Color(0x99EF4444)
+                        drawPath(
+                            path = p,
+                            color = col,
+                            style = Stroke(width = brushSizePx * 2f * totalScale, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                    }
                 }
 
                 if (lassoLoop.size >= 2) {
@@ -560,8 +576,8 @@ fun ModernEraseScreen(
             }
 
             if (isProcessing) {
-                Box(modifier = Modifier.fillMaxSize().background(Color(0x55000000)), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = lrBlue)
+                Box(modifier = Modifier.fillMaxSize().background(Color(0x66000000)), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White, trackColor = Color(0xFF262626), strokeWidth = 2.8.dp)
                 }
             }
         }

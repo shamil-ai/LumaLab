@@ -1769,9 +1769,8 @@ private fun TextToolsStrip(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (selectedText == null) {
-            ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
-        } else {
+        ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
+        if (selectedText != null) {
             if (selectedText.parentGroupId != null) {
                 ToolStripVectorButton("parent grp", LumaLabIcons.GroupWorkspaces, false) {
                     onSelectParentGroup(selectedText.id)
@@ -1798,6 +1797,7 @@ private fun TextToolsStrip(
             ToolStripButton("format", R.drawable.pl_controls_style, activeTool == ToolKey.TEXT_FORMAT) { onToggleTool(ToolKey.TEXT_FORMAT) }
             ToolStripButton("curve", R.drawable.pl_controls_text_curve, activeTool == ToolKey.TEXT_CURVE) { onToggleTool(ToolKey.TEXT_CURVE) }
             ToolStripButton("background", R.drawable.pl_controls_text_bg, activeTool == ToolKey.TEXT_BACKGROUND) { onToggleTool(ToolKey.TEXT_BACKGROUND) }
+            ToolStripVectorButton("align", LumaLabIcons.AlignCenter, activeTool == ToolKey.TEXT_ALIGN) { onToggleTool(ToolKey.TEXT_ALIGN) }
             ToolStripButton("spacing", R.drawable.pl_controls_letter_spacing, activeTool == ToolKey.TEXT_SPACING) { onToggleTool(ToolKey.TEXT_SPACING) }
             ToolStripButton("line sp", R.drawable.pl_controls_line_spacing, activeTool == ToolKey.TEXT_LINE_SPACING) { onToggleTool(ToolKey.TEXT_LINE_SPACING) }
             ToolStripButton("stroke", R.drawable.pl_controls_stroke, activeTool == ToolKey.TEXT_STROKE) { onToggleTool(ToolKey.TEXT_STROKE) }
@@ -1812,7 +1812,6 @@ private fun TextToolsStrip(
             ToolStripButton("3d shadow", R.drawable.pl_shadow_3d, activeTool == ToolKey.TEXT_3D_SHADOW || selectedText.shadow3dEnabled) { onToggleTool(ToolKey.TEXT_3D_SHADOW) }
             ToolStripButton("reflection", R.drawable.pl_controls_reflection, activeTool == ToolKey.TEXT_REFLECTION || selectedText.reflectionEnabled) { onToggleTool(ToolKey.TEXT_REFLECTION) }
             ToolStripVectorButton("columns", LumaLabIcons.PagesIcon, activeTool == ToolKey.TEXT_COLUMNS || selectedText.columnCount > 1 || !selectedText.flowGroupId.isNullOrBlank()) { onToggleTool(ToolKey.TEXT_COLUMNS) }
-            ToolStripButton("+ text", R.drawable.pl_ic_add, onClick = onAddText)
         }
     }
 }
@@ -2597,13 +2596,20 @@ private fun ToolParameterContent(
             }
         }
         ToolKey.TEXT_SPACING -> if (textLayer != null) {
-            PixelLabSlider("spacing", textLayer.letterSpacing * 100f, -10f..60f, "${(textLayer.letterSpacing * 100).roundToInt()}", nudgeStep = 1f, onValueChangeFinished = onEndGesture) {
-                onBeginGesture(); onUpdateText(false) { l -> l.copy(letterSpacing = it / 100f) }
+            PixelLabSlider("spacing", textLayer.letterSpacing * 100f, -10f..60f, "${(textLayer.letterSpacing * 100).roundToInt()}", nudgeStep = 1f, resetValue = 0f, onValueChangeFinished = onEndGesture) {
+                onBeginGesture(); onUpdateText(false) { l ->
+                    val u = l.copy(letterSpacing = it / 100f)
+                    if (u.areaHeight <= 0f) u.copy(height = CanvasRenderer.measureTextLayerHeight(u)) else u
+                }
             }
         }
         ToolKey.TEXT_LINE_SPACING -> if (textLayer != null) {
-            PixelLabSlider("line spacing", textLayer.lineSpacing * 100f, 70f..240f, "${(textLayer.lineSpacing * 100).roundToInt()}", nudgeStep = 2f, onValueChangeFinished = onEndGesture) {
-                onBeginGesture(); onUpdateText(false) { l -> l.copy(lineSpacing = it / 100f) }
+            val effLeadingNow = if (textLayer.autoLeading) 1.15f else textLayer.lineSpacing
+            PixelLabSlider("line spacing", effLeadingNow * 100f, 70f..240f, "${(effLeadingNow * 100).roundToInt()}", nudgeStep = 2f, resetValue = 115f, onValueChangeFinished = onEndGesture) {
+                onBeginGesture(); onUpdateText(false) { l ->
+                    val u = l.copy(autoLeading = false, lineSpacing = it / 100f)
+                    if (u.areaHeight <= 0f) u.copy(height = CanvasRenderer.measureTextLayerHeight(u)) else u
+                }
             }
         }
         ToolKey.TEXT_BACKGROUND -> if (textLayer != null) {
@@ -2668,8 +2674,10 @@ private fun ToolParameterContent(
         )
         ToolKey.TEXT_TEXTURE, ToolKey.LAYER_TEXTURE -> if (selected != null) {
             val (curTex, curScale, curMaintain) = UniversalLayerToolHelper.getTexture(selected)
-            val texBmp = remember(curTex) {
-                curTex?.let { BitmapUtils.getCachedBitmap(it, 256) }
+            val texBmp by produceState<Bitmap?>(initialValue = null, key1 = curTex) {
+                value = if (curTex.isNullOrBlank()) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    BitmapUtils.getCachedBitmap(curTex, 256, allowSyncDecode = true)
+                }
             }
 
             // PixelLab Texture UI: preview thumbnail + [Pick/Change] & [Delete] icons
@@ -2686,9 +2694,10 @@ private fun ToolParameterContent(
                         .clickable(onClick = onPickTexture),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (texBmp != null && !texBmp.isRecycled) {
+                    val loadedTex = texBmp
+                    if (loadedTex != null && !loadedTex.isRecycled) {
                         Image(
-                            bitmap = texBmp.asImageBitmap(),
+                            bitmap = loadedTex.asImageBitmap(),
                             contentDescription = "Texture",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

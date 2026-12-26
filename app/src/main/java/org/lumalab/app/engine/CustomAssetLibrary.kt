@@ -52,11 +52,13 @@ object CustomAssetLibrary {
 
     fun importTexture(ctx: Context, uri: Uri, label: String = "Texture"): CustomTexturePreset? {
         return runCatching {
+            val bmp = BitmapUtils.decodeBoundedUri(ctx, uri, DeviceTierManager.maxWorkingProxyEdgePx) ?: return null
+            val sw = BitmapUtils.ensureSoftwareArgb8888(bmp)
             val id = "${label.replace(Regex("[^A-Za-z0-9_-]"), "_")}_${UUID.randomUUID().toString().take(6)}.png"
             val dst = File(texDir(ctx), id)
-            ctx.contentResolver.openInputStream(uri)?.use { ins ->
-                dst.outputStream().use { outs -> ins.copyTo(outs) }
-            }
+            dst.outputStream().use { out -> sw.compress(android.graphics.Bitmap.CompressFormat.PNG, 96, out) }
+            if (sw !== bmp && !bmp.isRecycled) bmp.recycle()
+            if (!sw.isRecycled) sw.recycle()
             if (dst.exists() && dst.length() > 0) CustomTexturePreset(id, label, dst.absolutePath) else null
         }.getOrNull()
     }

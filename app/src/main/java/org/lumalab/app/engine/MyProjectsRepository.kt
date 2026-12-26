@@ -349,9 +349,19 @@ object MyProjectsRepository {
             return null
         }
 
+        fun isJunkOrApkName(name: String): Boolean {
+            val low = name.lowercase()
+            return low.startsWith(".") ||
+                low.startsWith("staged_") ||
+                low.endsWith(".apk") ||
+                low.endsWith(".tmp") ||
+                low.endsWith(".bak") ||
+                low.endsWith(".part")
+        }
+
         fun addPresetDir(dir: File, source: ProjectSource): Boolean {
             return try {
-                if (dir.name.lowercase() in ignoredSystemDirs) return false
+                if (isJunkOrApkName(dir.name) || dir.name.lowercase() in ignoredSystemDirs) return false
                 if (!dir.exists() || !dir.isDirectory) return false
                 val canonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }.lowercase()
                 if (canonical in seenCanonical) return true
@@ -397,8 +407,9 @@ object MyProjectsRepository {
             try {
                 if (!file.exists() || !file.isFile || file.length() == 0L) return
                 val lower = file.name.lowercase()
+                if (isJunkOrApkName(lower)) return
                 val isPlp = lower.endsWith(".plp")
-                val isLumalab = lower.endsWith(".lb") || lower.endsWith(".lumalab")
+                val isLumalab = lower.endsWith(".lb") || lower.endsWith(".lumalab") || lower.endsWith(".luma")
                 val isPsd = lower.endsWith(".psd") || lower.endsWith(".psb")
                 val isAi = lower.endsWith(".ai") || lower.endsWith(".eps")
                 val isSvg = lower.endsWith(".svg")
@@ -442,10 +453,11 @@ object MyProjectsRepository {
             if (depth > 8) return
             try {
                 if (!dir.exists() || !dir.isDirectory) return
-                if (dir.name.lowercase() in ignoredSystemDirs) return
+                if (isJunkOrApkName(dir.name) || dir.name.lowercase() in ignoredSystemDirs) return
                 val entries = dir.listFiles() ?: return
                 for (entry in entries) {
                     try {
+                        if (isJunkOrApkName(entry.name)) continue
                         if (entry.isDirectory) {
                             if (entry.name.lowercase() in ignoredSystemDirs) continue
                             val registeredAsPreset = addPresetDir(entry, source)
@@ -454,7 +466,7 @@ object MyProjectsRepository {
                             }
                         } else if (entry.isFile) {
                             val lower = entry.name.lowercase()
-                            if (lower.endsWith(".plp") || (includeLumalabFiles && (lower.endsWith(".lb") || lower.endsWith(".lumalab") || lower.endsWith(".psd") || lower.endsWith(".psb") || lower.endsWith(".ai") || lower.endsWith(".eps") || lower.endsWith(".svg")))) {
+                            if (lower.endsWith(".plp") || (includeLumalabFiles && (lower.endsWith(".lb") || lower.endsWith(".lumalab") || lower.endsWith(".luma") || lower.endsWith(".psd") || lower.endsWith(".psb") || lower.endsWith(".ai") || lower.endsWith(".eps") || lower.endsWith(".svg")))) {
                                 addPresetFile(entry, source)
                             }
                         }

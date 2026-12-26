@@ -169,6 +169,9 @@ object MaskRenderer {
         return target.absolutePath
     }
 
+    private data class SmoothStrokeState(var lastX: Float, var lastY: Float, var midX: Float, var midY: Float)
+    private val smoothStrokeStates = java.util.concurrent.ConcurrentHashMap<Int, SmoothStrokeState>()
+
     fun paintMaskStroke(
         maskBitmap: Bitmap,
         nx0: Float,
@@ -192,6 +195,7 @@ object MaskRenderer {
 
         val c = Canvas(maskBitmap)
         val dist = kotlin.math.hypot(x1 - x0, y1 - y0)
+        val key = System.identityHashCode(maskBitmap)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             if (eraseMode) {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
@@ -199,20 +203,45 @@ object MaskRenderer {
             } else {
                 color = Color.WHITE
             }
-            val blurR = ((1f - hardness.coerceIn(0f, 1f)) * radius * 0.75f).coerceAtMost(32f)
-            if (blurR >= 1f) {
-                maskFilter = BlurMaskFilter(blurR.coerceAtLeast(0.5f), BlurMaskFilter.Blur.NORMAL)
+            val blurR = ((1f - hardness.coerceIn(0f, 1f)) * radius * 0.85f).coerceAtMost(40f)
+            if (blurR >= 0.8f) {
+                maskFilter = BlurMaskFilter(blurR, BlurMaskFilter.Blur.NORMAL)
             }
         }
         if (dist < 1f) {
-            p.style = Paint.Style.FILL
-            c.drawCircle(x0, y0, radius, p)
+            val prevState = smoothStrokeStates.remove(key)
+            if (prevState != null && kotlin.math.hypot(x1 - prevState.midX, y1 - prevState.midY) >= 0.5f) {
+                p.style = Paint.Style.STROKE
+                p.strokeCap = Paint.Cap.ROUND
+                p.strokeJoin = Paint.Join.ROUND
+                p.strokeWidth = radius * 2f
+                val tailPath = Path().apply {
+                    moveTo(prevState.midX, prevState.midY)
+                    lineTo(x1, y1)
+                }
+                c.drawPath(tailPath, p)
+            } else {
+                p.style = Paint.Style.FILL
+                c.drawCircle(x0, y0, radius, p)
+                smoothStrokeStates[key] = SmoothStrokeState(x0, y0, x0, y0)
+            }
         } else {
+            val midX = (x0 + x1) * 0.5f
+            val midY = (y0 + y1) * 0.5f
+            val prevState = smoothStrokeStates[key]
+            val isContiguous = prevState != null && kotlin.math.hypot(prevState.lastX - x0, prevState.lastY - y0) <= radius * 3.5f + 8f
+            val startX = if (isContiguous) prevState!!.midX else x0
+            val startY = if (isContiguous) prevState!!.midY else y0
             p.style = Paint.Style.STROKE
             p.strokeCap = Paint.Cap.ROUND
             p.strokeJoin = Paint.Join.ROUND
             p.strokeWidth = radius * 2f
-            c.drawLine(x0, y0, x1, y1, p)
+            val smoothPath = Path().apply {
+                moveTo(startX, startY)
+                quadTo(x0, y0, midX, midY)
+            }
+            c.drawPath(smoothPath, p)
+            smoothStrokeStates[key] = SmoothStrokeState(x1, y1, midX, midY)
         }
     }
 
@@ -850,11 +879,18 @@ object MaskRenderer {
                         val segNorm = kotlin.math.hypot(pt.x - prev.x, pt.y - prev.y)
                         if (segNorm > 0.002f && segNorm < 0.16f) {
                             val px0 = prev.x * w; val py0 = prev.y * h
-                            val distPx = kotlin.math.hypot(cx - px0, cy - py0)
-                            val steps = (distPx / (rPx * 0.32f)).roundToInt().coerceIn(1, 24)
+                            val pPrevX = if (idx >= 2) (pts[idx - 2].x * w + px0) * 0.5f else px0
+                            val pPrevY = if (idx >= 2) (pts[idx - 2].y * h + py0) * 0.5f else py0
+                            val midEndX = (px0 + cx) * 0.5f
+                            val midEndY = (py0 + cy) * 0.5f
+                            val distPx = kotlin.math.hypot(midEndX - pPrevX, midEndY - pPrevY)
+                            val steps = (distPx / (rPx * 0.22f)).roundToInt().coerceIn(1, 32)
                             for (s in 1..steps) {
-                                val frac = s.toFloat() / steps
-                                stampBrush(px0 + (cx - px0) * frac, py0 + (cy - py0) * frac)
+                                val t = s.toFloat() / steps
+                                val u = 1f - t
+                                val bx = u * u * pPrevX + 2f * u * t * px0 + t * t * midEndX
+                                val by = u * u * pPrevY + 2f * u * t * py0 + t * t * midEndY
+                                stampBrush(bx, by)
                             }
                             continue
                         }

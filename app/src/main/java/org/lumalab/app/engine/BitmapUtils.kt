@@ -7,10 +7,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
 import android.opengl.EGL14
@@ -18,6 +20,8 @@ import android.opengl.EGLConfig
 import android.opengl.GLES20
 import android.os.Build
 import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.util.LruCache
 import com.caverock.androidsvg.SVG
 import kotlinx.coroutines.*
@@ -859,7 +863,8 @@ object BitmapUtils {
     }
 
     /**
-     * Scans [bitmap] row-by-row for pixels with alpha > 0 without allocating a full-image IntArray.
+     * Scans [bitmap] row-by-row for visible pixels (alpha > 12) without allocating a full-image IntArray.
+     * Downscales internally to <=256px when large so scanning finishes in <1ms.
      * Returns normalized tight bounding box in [0f..1f] coordinates.
      */
     fun computeAlphaTightBoundsSync(bitmap: Bitmap): RectF {
@@ -881,7 +886,7 @@ object BitmapUtils {
             var rowLastX = -1
             var x = 0
             while (x < w) {
-                if (((row[x] ushr 24) and 0xFF) > 0) {
+                if (((row[x] ushr 24) and 0xFF) > 12) {
                     if (!rowHasOpaque) {
                         rowHasOpaque = true
                         rowFirstX = x
@@ -949,7 +954,7 @@ object BitmapUtils {
             ?: memoryCache.get("$path@$MAX_PREVIEW_DIM")
             ?: memoryCache.get("$path@$MAX_DISPLAY_PROXY_DIM")
 
-        pendingAlphaScans[path] = decodeScope.launch(decodeDispatcher) {
+        pendingAlphaScans[path] = decodeScope.launch(DeviceTierManager.effectWorkerDispatcher) {
             try {
                 val targetBmp = if (existing != null && !existing.isRecycled && existing.width > 0 && existing.height > 0) {
                     existing
@@ -981,13 +986,34 @@ object BitmapUtils {
 
     /**
      * Copies the full-resolution source stream to disk (zero full-res Bitmap held in RAM)
-     * so final Export reads 100% original resolution while editing uses only a tier-capped proxy.
+     * preserving true format extension (svg/pdf/png/jpg/webp/heic/gif/bmp) so final Export
+     * reads 100% original resolution while editing uses only a tier-capped proxy.
      */
     suspend fun importUriOriginalToFile(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         val imagesDir = File(context.filesDir, "images").apply { mkdirs() }
-        val outFile = File(imagesDir, "img_${UUID.randomUUID()}.img")
+        val cr = context.contentResolver
+        val mime = runCatching { cr.getType(uri).orEmpty().lowercase() }.getOrDefault("")
+        var displayName = ""
+        runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) displayName = c.getString(0).orEmpty()
+            }
+        }
+        val lowName = (displayName.ifBlank { uri.lastPathSegment.orEmpty() }).lowercase()
+        val ext = when {
+            mime.contains("svg") || lowName.endsWith(".svg") -> "svg"
+            mime.contains("pdf") || lowName.endsWith(".pdf") -> "pdf"
+            mime.contains("png") || lowName.endsWith(".png") -> "png"
+            mime.contains("webp") || lowName.endsWith(".webp") -> "webp"
+            mime.contains("gif") || lowName.endsWith(".gif") -> "gif"
+            mime.contains("heic") || mime.contains("heif") || lowName.endsWith(".heic") || lowName.endsWith(".heif") -> "heic"
+            mime.contains("bmp") || lowName.endsWith(".bmp") -> "bmp"
+            mime.contains("jpeg") || mime.contains("jpg") || lowName.endsWith(".jpg") || lowName.endsWith(".jpeg") -> "jpg"
+            else -> "img"
+        }
+        val outFile = File(imagesDir, "img_${UUID.randomUUID()}.$ext")
         try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            cr.openInputStream(uri)?.use { input ->
                 FileOutputStream(outFile).use { output ->
                     input.copyTo(output)
                 }
@@ -995,6 +1021,20 @@ object BitmapUtils {
             if (!outFile.exists() || outFile.length() <= 0L) {
                 outFile.delete()
                 return@withContext null
+            }
+            if (ext == "img") {
+                val sniff = ByteArray(16)
+                val n = runCatching { FileInputStream(outFile).use { it.read(sniff) } }.getOrDefault(0)
+                val head = if (n > 0) String(sniff, 0, n, Charsets.ISO_8859_1) else ""
+                val detected = when {
+                    head.startsWith("%PDF") -> "pdf"
+                    head.trimStart().startsWith("<svg", true) || head.contains("<svg", true) -> "svg"
+                    else -> null
+                }
+                if (detected != null) {
+                    val renamed = File(imagesDir, "${outFile.nameWithoutExtension}.$detected")
+                    if (outFile.renameTo(renamed)) return@withContext renamed.absolutePath
+                }
             }
             outFile.absolutePath
         } catch (_: Throwable) {
@@ -1120,17 +1160,65 @@ object BitmapUtils {
         }
     }
 
+    fun decodePdfFirstPage(file: File, maxDim: Int): Bitmap? {
+        return runCatching {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    if (renderer.pageCount <= 0) return@runCatching null
+                    renderer.openPage(0).use { page ->
+                        val pw = page.width.coerceAtLeast(1)
+                        val ph = page.height.coerceAtLeast(1)
+                        val scale = maxDim.toFloat() / maxOf(pw, ph).toFloat()
+                        val outW = (pw * scale).roundToInt().coerceIn(64, maxDim.coerceAtLeast(64))
+                        val outH = (ph * scale).roundToInt().coerceIn(64, maxDim.coerceAtLeast(64))
+                        val bmp = safeCreateBitmap(outW, outH)
+                        bmp.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun decodeWithImageDecoderFallback(file: File, maxDim: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return runCatching {
+            val src = ImageDecoder.createSource(file)
+            val decoded = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                val iw = info.size.width.coerceAtLeast(1)
+                val ih = info.size.height.coerceAtLeast(1)
+                val maxSide = maxOf(iw, ih)
+                if (maxSide > maxDim) {
+                    val s = maxDim.toFloat() / maxSide.toFloat()
+                    decoder.setTargetSize(
+                        (iw * s).roundToInt().coerceAtLeast(1),
+                        (ih * s).roundToInt().coerceAtLeast(1)
+                    )
+                }
+            }
+            ensureSoftwareArgb8888(downscaleIfNeeded(decoded, maxDim))
+        }.getOrNull()
+    }
+
     fun decodeFileSafe(path: String, maxDim: Int = DeviceTierManager.maxWorkingProxyEdgePx, preferRgb565: Boolean = false): Bitmap? {
         val file = File(path)
-        if (!file.exists() || !file.isFile) return null
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
         if (path.endsWith(".svg", ignoreCase = true)) {
             val svg = getCachedSvg(path, allowSyncDecode = true) ?: return null
             return renderSvgToBitmap(svg, maxDim)
         }
+        if (path.endsWith(".pdf", ignoreCase = true)) {
+            return decodePdfFirstPage(file, maxDim)
+        }
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             FileInputStream(file).use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return decodeWithImageDecoderFallback(file, maxDim)
+            }
 
             val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
             val use565 = preferRgb565 && (bounds.outMimeType == "image/jpeg" || !path.endsWith(".png", true))
@@ -1145,7 +1233,7 @@ object BitmapUtils {
             }
             val raw = FileInputStream(file).use {
                 BitmapFactory.decodeStream(it, null, opts)
-            } ?: return null
+            } ?: return decodeWithImageDecoderFallback(file, maxDim)
 
             val orientation = try {
                 FileInputStream(file).use {
@@ -1162,7 +1250,7 @@ object BitmapUtils {
             val capped = downscaleIfNeeded(oriented, maxDim)
             if (use565 && capped.config == Bitmap.Config.RGB_565) capped else ensureSoftwareArgb8888(capped)
         } catch (_: Throwable) {
-            null
+            decodeWithImageDecoderFallback(file, maxDim)
         }
     }
 

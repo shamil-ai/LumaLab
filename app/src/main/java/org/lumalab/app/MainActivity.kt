@@ -304,9 +304,9 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
                     }
                     val durMs = runCatching { player.duration }.getOrDefault(0)
                     if (durMs > 0) {
-                        adaptiveWatchdogMs = (durMs + 450L).coerceIn(1000L, 3200L)
+                        adaptiveWatchdogMs = (durMs + 800L).coerceIn(1500L, 4200L)
                     }
-                    // logo_animation.mp4 is pre-compressed with 1.5x speed baked in; play natively at 1.0f
+                    // logo_animation.mp4 is pre-compressed with 1.5x speed baked in (~2.99s); play natively at 1.0f (no static pre-flash)
                     runCatching { player.start() }.onFailure { triggerCodecFallback() }
                 }
                 setOnCompletionListener { finishSplash() }
@@ -361,17 +361,15 @@ private fun SplashIntroOverlay(onFinished: () -> Unit) {
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        // Frame 0 instant logo mark visible at 0ms (zero black startup gap before MediaPlayer starts)
-        Image(
-            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground),
-            contentDescription = "LumaLab",
-            modifier = Modifier
-                .size(116.dp)
-                .graphicsLayer {
-                    alpha = if (showFallbackLogo) fallbackAlpha.value else instantLogoAlpha
-                }
-        )
-        if (!showFallbackLogo) {
+        if (showFallbackLogo) {
+            Image(
+                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = "LumaLab",
+                modifier = Modifier
+                    .size(116.dp)
+                    .graphicsLayer { alpha = fallbackAlpha.value }
+            )
+        } else {
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth(0.62f)
@@ -613,7 +611,28 @@ private fun BoxScope.LumaEditorFullScreenToolsOverlay(
                     }
                 }
             } else {
-                CircularProgressIndicator(color = LumaColors.AccentBlue)
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1A1A1A))
+                        .border(1.dp, Color(0xFF333333), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 22.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        trackColor = Color(0xFF262626),
+                        strokeWidth = 2.8.dp,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = "Processing...",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }

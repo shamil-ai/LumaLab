@@ -270,10 +270,14 @@ object CanvasRenderer {
                     mi = mj
                 }
                 for (mg in memberClipGroups) {
+                    val hasHeavyFx = psFilterOf(mg.base)?.isActive() == true ||
+                        mg.base.emboss.enabled ||
+                        adjustmentsOf(mg.base)?.isIdentity() == false ||
+                        mg.clipped.any { psFilterOf(it)?.isActive() == true || it.emboss.enabled }
                     if (mg.clipped.isEmpty()) {
-                        drawLayer(activeCanvas, mg.base, maxDim, synchronous = true)
+                        drawLayer(activeCanvas, mg.base, maxDim, synchronous = !hasHeavyFx)
                     } else {
-                        drawClippingGroupOnCanvas(activeCanvas, mg.base, mg.clipped, w, h, maxDim, synchronous = true)
+                        drawClippingGroupOnCanvas(activeCanvas, mg.base, mg.clipped, w, h, maxDim, synchronous = !hasHeavyFx)
                     }
                 }
                 val baseSX = if (abs(activeLayer.scaleX) < 0.05f) 1f else activeLayer.scaleX
@@ -319,7 +323,16 @@ object CanvasRenderer {
         val prevLayers = activeProjectLayers.get()
         activeProjectLayers.set(state.layers)
         try {
-        val belowBmp = BitmapUtils.safeCreateBitmap(cw, ch)
+        val psCfg = psFilterOf(activeLayer)
+        val glassCfg = psCfg?.takeIf { it.isGlassLiquid() }
+        val isCustomPixelBlend = activeLayer.blendMode != LayerBlendMode.NORMAL
+        val needLiveCompositeBuffers = glassCfg != null || isCustomPixelBlend
+        val useRgb565Below = state.background !is CanvasBackground.Transparent && !needLiveCompositeBuffers
+        val belowBmp = if (useRgb565Below) {
+            Bitmap.createBitmap(cw.coerceIn(1, 4096), ch.coerceIn(1, 4096), Bitmap.Config.RGB_565)
+        } else {
+            BitmapUtils.safeCreateBitmap(cw, ch)
+        }
         val belowState = state.copy(layers = belowLayers)
         val belowCanvas = Canvas(belowBmp)
         belowCanvas.save()
@@ -344,10 +357,6 @@ object CanvasRenderer {
             }
             aboveCanvas.restore()
         }
-
-        val psCfg = psFilterOf(activeLayer)
-        val glassCfg = psCfg?.takeIf { it.isGlassLiquid() }
-        val isCustomPixelBlend = activeLayer.blendMode != LayerBlendMode.NORMAL
 
         // Render active layer once at max `maxDim` in its local unrotated space (using cached proxies/filters!)
         val rawEffH = if (activeLayer is TextLayer) {
@@ -384,9 +393,14 @@ object CanvasRenderer {
         } else {
             activeLayer.withTransform(x = 0f, y = 0f, rotation = 0f)
         }
-        drawLayer(activeCanvas, renderTarget, maxDim, synchronous = true)
+        val hasHeavyActiveFx = glassCfg == null && (
+            psCfg?.isActive() == true ||
+                activeLayer.emboss.enabled ||
+                adjustmentsOf(activeLayer)?.isIdentity() == false ||
+                activeLayer is ImageLayer
+            )
+        drawLayer(activeCanvas, renderTarget, maxDim, synchronous = !hasHeavyActiveFx)
 
-        val needLiveCompositeBuffers = glassCfg != null || isCustomPixelBlend
         val liveMax = if (glassCfg != null) 220 else 640
         val liveScale = (liveMax.toFloat() / maxOf(totalW, totalH).coerceAtLeast(1f)).coerceAtMost(1f)
         val liveW = (totalW * liveScale).roundToInt().coerceIn(24, liveMax)
@@ -1690,7 +1704,24 @@ object CanvasRenderer {
                 }
                 val w = hw * 2f
                 val h = hh * 2f
-                RectF(-hw + u0 * w, -hh + v0 * h, -hw + u1 * w, -hh + v1 * h)
+                var l = -hw + u0 * w
+                var t = -hh + v0 * h
+                var r = -hw + u1 * w
+                var b = -hh + v1 * h
+                val mat3dCfg = layer.psFilter.resolveEffectiveMaterial3D()
+                if (mat3dCfg != null) {
+                    val bevelPad = (mat3dCfg.bevelDepth * 0.22f).coerceIn(2f, 16f)
+                    val extPad = (mat3dCfg.extrusionDepth * 0.42f + bevelPad).coerceIn(4f, 44f)
+                    l -= bevelPad
+                    t -= bevelPad
+                    r += extPad
+                    b += extPad
+                }
+                if (layer.stroke.enabled && layer.stroke.width > 0f) {
+                    val sp = layer.stroke.width.coerceAtLeast(0f)
+                    l -= sp; t -= sp; r += sp; b += sp
+                }
+                RectF(l, t, r, b)
             }
             is DrawingLayer -> {
                 val nonEraser = layer.strokes.filter { !it.isEraser && it.points.isNotEmpty() }
@@ -1986,12 +2017,34 @@ object CanvasRenderer {
                     .setAlignment(layoutAlign)
                     .setLineSpacing(0f, effLeading)
                     .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
-            .setIncludePad(true)
+                    .setIncludePad(true)
                     .setHyphenationFrequency(if (layer.hyphenate) Layout.HYPHENATION_FREQUENCY_NORMAL else Layout.HYPHENATION_FREQUENCY_NONE)
                     .build()
-                val unscaledHeight = tempLayout.height.toFloat().coerceAtLeast(lineHeight)
+                val unscaledHeight = if (layer.columnCount > 1) {
+                    val cols = layer.columnCount.coerceIn(1, 20)
+                    val gap = layer.columnGap.coerceIn(4f, 80f)
+                    val colW = ((availW - (cols - 1) * gap) / cols).roundToInt().coerceAtLeast(24)
+                    val colLayout = StaticLayout.Builder.obtain(spannable, 0, len, AndroidTextPaint(fillPaint), colW)
+                        .setAlignment(layoutAlign)
+                        .setLineSpacing(0f, effLeading)
+                        .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                        .setIncludePad(true)
+                        .build()
+                    val colLineH = ((fillPaint.fontMetrics.descent - fillPaint.fontMetrics.ascent) * effLeading).coerceAtLeast(fillPaint.textSize * 0.9f)
+                    val linesPerCol = kotlin.math.ceil(colLayout.lineCount.toFloat() / cols.toFloat()).toInt().coerceAtLeast(1)
+                    (linesPerCol * colLineH).coerceAtLeast(lineHeight)
+                } else {
+                    tempLayout.height.toFloat().coerceAtLeast(lineHeight)
+                }
                 val scaledContentH = unscaledHeight * vScale
-                val boxH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                val boxH = if (layer.areaHeight > 0f) {
+                    layer.areaHeight.coerceAtLeast(lineHeight + layer.paddingV * 2f)
+                } else if (layer.columnCount > 1) {
+                    measureTextLayerHeight(layer)
+                } else {
+                    val baseH = maxOf(layer.height, scaledContentH + layer.paddingV * 2f + layer.spaceBefore + layer.spaceAfter)
+                    if (layer.wrapInEnabled) maxOf(layer.width * 0.85f, baseH) else baseH
+                }
                 val availTop = -boxH / 2f + layer.paddingV + layer.spaceBefore
                 val availBot = boxH / 2f - layer.paddingV - layer.spaceAfter
                 val scriptShift = when {
@@ -1999,11 +2052,15 @@ object CanvasRenderer {
                     layer.isSubscript -> layer.fontSize * 0.16f
                     else -> 0f
                 }
-                val contentTopY = when (layer.verticalAlignment) {
-                    TextVerticalAlign.TOP, TextVerticalAlign.JUSTIFY_TOP, TextVerticalAlign.JUSTIFY_ALL -> availTop
-                    TextVerticalAlign.MIDDLE, TextVerticalAlign.JUSTIFY_CENTER -> (availTop + availBot - scaledContentH) / 2f
-                    TextVerticalAlign.BOTTOM, TextVerticalAlign.JUSTIFY_BOTTOM -> availBot - scaledContentH
-                } - layer.baselineShift + scriptShift
+                val contentTopY = if (layer.areaHeight > 0f || layer.wrapInEnabled || layer.columnCount > 1) {
+                    availTop - layer.baselineShift + scriptShift
+                } else {
+                    when (layer.verticalAlignment) {
+                        TextVerticalAlign.TOP, TextVerticalAlign.JUSTIFY_TOP, TextVerticalAlign.JUSTIFY_ALL -> availTop
+                        TextVerticalAlign.MIDDLE, TextVerticalAlign.JUSTIFY_CENTER -> (availTop + availBot - scaledContentH) / 2f
+                        TextVerticalAlign.BOTTOM, TextVerticalAlign.JUSTIFY_BOTTOM -> availBot - scaledContentH
+                    } - layer.baselineShift + scriptShift
+                }
 
                 val isAnyJustify = layer.alignment == TextAlignMode.JUSTIFY ||
                     layer.alignment == TextAlignMode.JUSTIFY_CENTER ||
@@ -2048,6 +2105,22 @@ object CanvasRenderer {
                 }
                 if (!minLX.isFinite() || maxRX <= minLX || maxBY <= minTY) {
                     RectF(-hw, -hh, hw, hh)
+                } else if (layer.columnCount > 1) {
+                    var tightL = boxLeft - strokePad
+                    var tightR = boxLeft + availW + italicOverhang + strokePad
+                    var tightT = contentTopY - strokePad
+                    var tightB = contentTopY + scaledContentH + strokePad
+                    if (layer.textBgColor != null || layer.textBgGradient != null) {
+                        val padL = layer.paddingLeft.coerceAtLeast(0f)
+                        val padR = layer.paddingRight.coerceAtLeast(0f)
+                        val padT = layer.paddingTop.coerceAtLeast(0f)
+                        val padB = layer.paddingBottom.coerceAtLeast(0f)
+                        tightL = minOf(tightL, boxLeft - padL)
+                        tightR = maxOf(tightR, boxLeft + availW + padR)
+                        tightT = minOf(tightT, contentTopY - padT)
+                        tightB = maxOf(tightB, contentTopY + scaledContentH + padB)
+                    }
+                    RectF(tightL, tightT, tightR, tightB)
                 } else {
                     var tightL = boxLeft + minLX - strokePad
                     var tightR = boxLeft + maxRX + italicOverhang + strokePad

@@ -2547,12 +2547,12 @@ fun StorageFilePickerDialog(
             runCatching {
                 val list = currentDir.listFiles()?.toList().orEmpty()
                 val filtered = list.filter { f ->
-                    if (f.name.startsWith(".")) return@filter false
+                    val low = f.name.lowercase()
+                    if (low.startsWith(".") || low.startsWith("staged_") || low.endsWith(".apk") || low.endsWith(".tmp")) return@filter false
                     val matchesName = searchQuery.isBlank() || f.name.contains(searchQuery, ignoreCase = true)
                     if (f.isDirectory) matchesName
                     else {
-                        val low = f.name.lowercase()
-                        matchesName && (low.endsWith(".lb") || low.endsWith(".plp") || low.endsWith(".psd") || low.endsWith(".psb") || low.endsWith(".ai") || low.endsWith(".svg") || low.endsWith(".eps") || low.endsWith(".lumalab") || low.endsWith(".plab") || low == "lumalab_ext.json")
+                        matchesName && (low.endsWith(".lb") || low.endsWith(".luma") || low.endsWith(".plp") || low.endsWith(".psd") || low.endsWith(".psb") || low.endsWith(".ai") || low.endsWith(".svg") || low.endsWith(".eps") || low.endsWith(".lumalab") || low.endsWith(".plab") || low == "lumalab_ext.json")
                     }
                 }
                 filtered.sortedWith(compareBy<java.io.File>({ !it.isDirectory }, { it.name.lowercase() }))
